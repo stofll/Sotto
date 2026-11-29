@@ -69,23 +69,33 @@ def test_preserve_clipboard_is_independent_of_auto_paste(app, page):
     ],
 )
 def test_unsaved_dictation_can_be_recovered(app, page, locale, theme, title, dismiss):
-    ui = app(config={"ui_language": locale, "theme": theme})
-    text = "Синтетическая диктовка. A second line.\nИ ещё одна строка."
-    ui.emit("dictation-recovery", text)
-
+    first = {"session_id": 5, "text": "Синтетическая диктовка.\nИ ещё одна строка."}
+    second = {"session_id": 6, "text": "A second unsaved dictation."}
+    ui = app(config={"ui_language": locale, "theme": theme}, unsavedDictations=[first])
     main = page.get_by_role("main")
-    disclosure = main.get_by_text(title, exact=True)
-    expect(disclosure).to_be_visible()
+    disclosures = main.get_by_text(title, exact=True)
+    expect(disclosures).to_have_count(1)
     recovered = main.get_by_role("textbox", name=title)
     expect(recovered).to_be_hidden()
-    disclosure.focus()
-    expect(disclosure).to_be_focused()
-    disclosure.press("Enter")
-    expect(recovered).to_be_visible()
-    expect(recovered).to_have_value(text)
+    disclosures.first.focus()
+    expect(disclosures.first).to_be_focused()
+    disclosures.first.press("Enter")
+    expect(recovered).to_have_value(first["text"])
     expect(recovered).not_to_be_editable()
-    main.get_by_role("button", name=dismiss).click()
-    expect(disclosure).to_have_count(0)
+
+    page.evaluate(
+        "entry => window.__sottoTest.state.unsavedDictations.push(entry)", second
+    )
+    ui.emit("dictation-recovery")
+    expect(disclosures).to_have_count(2)
+    expect(recovered).to_have_value(first["text"])
+    main.get_by_role("button", name=dismiss).first.click()
+    expect(disclosures).to_have_count(1)
+
+    page.reload()
+    expect(disclosures).to_have_count(1)
+    disclosures.first.press("Enter")
+    expect(recovered).to_have_value(second["text"])
 
 
 def test_setting_failure_and_retry(app, page):

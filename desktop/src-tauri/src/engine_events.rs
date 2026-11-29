@@ -353,7 +353,10 @@ impl Dispatcher {
         delivery: crate::clipboard::DeliveryOptions,
         history: History,
     ) {
-        let history_unsaved = delivery.history_only() && history == History::Unsaved;
+        let history_unsaved = history == History::Unsaved;
+        let history_only_unsaved = delivery.history_only() && history_unsaved;
+        // Scheduling may fail before the job can use the transcript it owns.
+        let unsaved_if_rejected = history_unsaved.then(|| paste.text.clone());
         let history_saved = history == History::Saved;
         let delivery = delivery.after_history_write(history != History::Unsaved);
         let success = if delivery.auto_paste {
@@ -373,8 +376,8 @@ impl Dispatcher {
             // Measured on the text that is actually going in: `whisper-done`
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
-            match crate::clipboard::deliver(app.clone(), paste.text, delivery, history_saved) {
-                Ok(()) if history_unsaved => {
+            match crate::clipboard::deliver(app.clone(), &paste.text, delivery, history_saved) {
+                Ok(()) if history_only_unsaved => {
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
                     let _ = app.emit(
                         "paste-failed",
@@ -399,23 +402,11 @@ impl Dispatcher {
                     );
                     paste.telemetry.record(&recorder, length, success);
                 }
-                Err(crate::clipboard::DeliveryError {
-                    message: e,
-                    recovery_text,
-                }) => {
+                Err(e) => {
                     log::error!("paste failed: {e}");
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
-                    let recovery_available = recovery_text.is_some_and(|text| {
-                        app.emit_to("main", "dictation-recovery", text).is_ok()
-                    });
-                    let cause = if recovery_available {
-                        crate::ui_text::t(
-                            "Не удалось сохранить текст в историю. Откройте Sotto, чтобы скопировать диктовку.",
-                        )
-                    } else if history_unsaved {
-                        crate::ui_text::t(
-                            "Не удалось сохранить текст в историю или скопировать его.",
-                        )
+                    let cause = if history_unsaved {
+                        crate::dictation_recovery::keep(&app, session_id, paste.text)
                     } else {
                         crate::ui_text::t("Не удалось вставить текст в активное окно.")
                     };
@@ -450,8 +441,8 @@ impl Dispatcher {
             return;
         }
         if crate::clipboard::run_delivery(&self.app, job).is_err() {
-            let message = if history_unsaved {
-                crate::ui_text::t("Не удалось сохранить текст в историю или скопировать его.")
+            let message = if let Some(text) = unsaved_if_rejected {
+                crate::dictation_recovery::keep(&self.app, session_id, text)
             } else {
                 crate::ui_text::t("Не удалось вставить текст в активное окно.")
             };

@@ -1,3 +1,8 @@
+export interface UnsavedDictation {
+  session_id: number;
+  text: string;
+}
+
 /** What happens to an LLM answer that misses the timeout (`llm_late_answer`). */
 export type LateAnswerMode = "notify" | "silent" | "off";
 /** How much a reasoning model may think; see `ReasoningMode` in ai/model_params.rs. */

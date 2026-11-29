@@ -31,8 +31,6 @@ use enigo::{Enigo, Settings};
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use crate::clipboard_preserve::{self, PasteError};
-
 #[cfg(any(target_os = "macos", test))]
 const MAC_V_KEYCODE: u16 = 0x09;
 
@@ -201,50 +199,21 @@ fn queue_delivery(job: DeliveryJob) -> Result<(), String> {
         .map_err(|_| "delivery thread has stopped".to_string())
 }
 
-pub(crate) struct DeliveryError {
-    pub(crate) message: String,
-    pub(crate) recovery_text: Option<String>,
-}
-
-impl From<String> for DeliveryError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            recovery_text: None,
-        }
-    }
-}
-
-impl DeliveryError {
-    fn preserving_paste(error: PasteError, text: String, history_saved: bool) -> Self {
-        match error {
-            // A failed preparation may be protecting a newer copy. Keep the
-            // transcript available in Sotto without another clipboard write.
-            PasteError::Prepare(message) if !history_saved => Self {
-                message,
-                recovery_text: Some(text),
-            },
-            PasteError::Prepare(message) | PasteError::Send(message) => message.into(),
-        }
-    }
-}
-
 /// Hand the finished text to the user according to `options`.
 ///
 /// `history_saved`: the text is known to be in the history. Only read with
 /// the clipboard preserved, where the dispatcher waits for that write.
-/// An unsaved transcript is available for recovery if preparation fails.
-/// Once the text reaches the clipboard, a failed paste leaves it there if
-/// the history write failed.
+/// If the text reached the clipboard and never made it to history, leave it
+/// there when the keystroke fails. The dispatcher also keeps a recovery copy.
 ///
 /// Runs inside [`run_delivery`], like [`paste_text`].
-pub(crate) fn deliver(
+pub fn deliver(
     app: AppHandle,
-    text: String,
+    text: &str,
     options: DeliveryOptions,
     history_saved: bool,
-) -> Result<(), DeliveryError> {
-    let text = apply_delivery_text(&text, options);
+) -> Result<(), String> {
+    let text = apply_delivery_text(text, options);
     if !options.auto_paste {
         // With the clipboard preserved there is nothing to deliver to: the
         // text stays in the history.
@@ -259,7 +228,7 @@ pub(crate) fn deliver(
         // the window captured by an older session.
         #[cfg(windows)]
         crate::windows_util::clear_captured_hwnd();
-        return result.map_err(Into::into);
+        return result;
     }
     if !options.preserve_clipboard {
         paste_text(app, text)?;
@@ -275,22 +244,16 @@ pub(crate) fn deliver(
         let error = crate::ui_text::t(
             "Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.",
         );
-        return Err(DeliveryError::preserving_paste(
-            PasteError::Prepare(error),
-            text,
-            history_saved,
-        ));
+        return Err(error);
     }
-    let result = clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
+    let result = crate::clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
         send_paste(&app, &text).map_err(|error| {
             if history_saved {
                 // The old clipboard comes back after this, so the text is
                 // not left there to paste by hand.
                 format!("{error}; the text is saved in the history")
             } else {
-                format!(
-                    "{error}; saving it in the history failed too, so the text is left on the clipboard"
-                )
+                error
             }
         })?;
         submit_if_requested(options);
@@ -299,7 +262,7 @@ pub(crate) fn deliver(
     // The paste may not have run at all; see the copy-only branch.
     #[cfg(windows)]
     crate::windows_util::clear_captured_hwnd();
-    result.map_err(|error| DeliveryError::preserving_paste(error, text, history_saved))
+    result
 }
 
 fn submit_if_requested(options: DeliveryOptions) {
@@ -745,31 +708,6 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
 mod delivery_tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn failed_clipboard_preparation_keeps_the_unsaved_dictation_for_recovery() {
-        let error = DeliveryError::preserving_paste(
-            PasteError::Prepare("the clipboard changed".into()),
-            "диктовка".into(),
-            false,
-        );
-        assert_eq!(error.message, "the clipboard changed");
-        assert_eq!(error.recovery_text.as_deref(), Some("диктовка"));
-    }
-
-    #[test]
-    fn failed_pastes_with_text_in_history_or_on_the_clipboard_need_no_recovery() {
-        for (error, history_saved) in [
-            (PasteError::Prepare("the clipboard changed".into()), true),
-            (
-                PasteError::Send("the target could not be focused".into()),
-                false,
-            ),
-        ] {
-            let delivery = DeliveryError::preserving_paste(error, "диктовка".into(), history_saved);
-            assert!(delivery.recovery_text.is_none());
-        }
-    }
 
     #[test]
     fn defaults_paste_without_space_or_submit() {

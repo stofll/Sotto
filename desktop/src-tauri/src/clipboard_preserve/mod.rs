@@ -6,10 +6,9 @@
 //! application. So the previous contents are captured, the text is put on the
 //! clipboard for the keystroke, and the capture is put back afterwards.
 //!
-//! Every step runs inside one clipboard [`Session`]: the check that the
-//! clipboard still holds what Sotto put there and the write it guards happen
-//! together, so a copy made by another application in between is never
-//! overwritten with older contents.
+//! Windows holds the clipboard through each guarded write. macOS checks
+//! the pasteboard change count just before writing, and the portable Linux
+//! backend compares text for restore. See `docs/privacy.md` for the limits.
 //!
 //! The restore waits [`RESTORE_DELAY`]: the keystroke is queued input, and the
 //! target reads the clipboard only when it gets to it. It runs through
@@ -52,14 +51,12 @@ const RESTORE_DELAY: Duration = Duration::from_millis(500);
 /// user's contents back instead of capturing the dictated text as theirs.
 const MAX_RESTORE_ATTEMPTS: u32 = 3;
 
-/// The clipboard, held for a sequence of operations that must not be split
-/// by another application's write.
+/// A sequence of clipboard operations with platform-specific write guards.
 trait Session {
     /// Everything a restore needs to put back.
     type Snapshot;
-    /// Identifies the clipboard's current contents. Read in the session that
-    /// wrote them, it compares equal later only while nobody else has
-    /// written since; every write, ours included, produces a new one.
+    /// Identifies the clipboard's current contents for guarded writes.
+    /// The portable backend can identify contents only by comparing text.
     type Stamp: PartialEq;
     fn stamp(&self) -> Self::Stamp;
     /// The current contents. Fails, without changing anything, when a
@@ -280,11 +277,6 @@ type NativePreserver = Preserver<SnapshotOf<native::Clipboard>, StampOf<native::
 
 static STATE: std::sync::Mutex<NativePreserver> = std::sync::Mutex::new(Preserver::new());
 
-pub(crate) enum PasteError {
-    Prepare(String),
-    Send(String),
-}
-
 /// Run `paste` with `text` on the clipboard, then put the user's contents
 /// back. Runs inside `run_delivery`, like `clipboard::paste_text`.
 ///
@@ -295,12 +287,12 @@ pub(crate) enum PasteError {
 /// fails. Off when the text has no other copy: it is then left on the
 /// clipboard to paste by hand. The capture stays pending, so the next
 /// preserving paste over that text still puts the user's contents back.
-pub(crate) fn paste_preserving(
+pub fn paste_preserving(
     app: &AppHandle,
     text: &str,
     restore_after_failure: bool,
     paste: impl FnOnce() -> Result<(), String>,
-) -> Result<(), PasteError> {
+) -> Result<(), String> {
     let store = native::Clipboard::new(app);
     let begun = crate::mutex_recover::lock(&STATE).begin(&store, text);
     let generation = match begun {
@@ -309,9 +301,9 @@ pub(crate) fn paste_preserving(
             if let Some(generation) = retry {
                 schedule_restore(app, generation, 1);
             }
-            return Err(PasteError::Prepare(format!(
+            return Err(format!(
                 "could not prepare the clipboard, nothing pasted: {error}"
-            )));
+            ));
         }
     };
     // Dropped on every way out of `paste`, a panic included.
@@ -324,7 +316,7 @@ pub(crate) fn paste_preserving(
     if result.is_err() && !restore_after_failure {
         restore.armed = false;
     }
-    result.map_err(PasteError::Send)
+    result
 }
 
 struct ScheduledRestore {

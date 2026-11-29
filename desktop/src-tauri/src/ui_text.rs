@@ -123,9 +123,6 @@ fn en(key: &str) -> Option<&'static str> {
         "Не удалось сохранить текст в историю. Откройте Sotto, чтобы скопировать диктовку." => {
             "Couldn't save the text to the history. Open Sotto to copy the dictation."
         }
-        "Не удалось сохранить текст в историю или скопировать его." => {
-            "Couldn't save the text to the history or copy it."
-        }
         // Transcription of an attached file: the decoder, the gates and the
         // refusals.
         "Аудио" => "Audio",

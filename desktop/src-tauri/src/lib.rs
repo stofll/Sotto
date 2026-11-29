@@ -38,6 +38,7 @@ pub mod config;
 mod db;
 mod debug;
 mod dictation;
+mod dictation_recovery;
 mod dictionaries;
 mod engine_events;
 mod external_link;
@@ -1701,6 +1702,7 @@ pub fn run() {
                 engine_current_model,
             );
             app.manage(engine_state);
+            app.manage(dictation_recovery::Recovery::default());
             // Before any recording can duck again: queued first on the worker.
             crate::output_volume::recover();
             spawn_model_autoload(app.handle().clone());
@@ -1784,6 +1786,8 @@ pub fn run() {
             history::apply_history_ai_processing,
             late_answer::copy_history_entry,
             late_answer::open_history_entry,
+            dictation_recovery::list_unsaved_dictations,
+            dictation_recovery::dismiss_unsaved_dictation,
             // Settings.
             config::get_config,
             config::save_config,

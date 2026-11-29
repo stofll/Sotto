@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { emit } from "@tauri-apps/api/event";
-import { invoke, subscribe, onRecordingStateChange, type RecordingState } from "./bridge";
+import { invoke, on, subscribe, onRecordingStateChange, type RecordingState } from "./bridge";
 import { getStats } from "./bridge/stats";
-import type { ApiKeyStatus, AppVersionResult, ConfigChange, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult, StatsResult } from "./bridge/types";
+import type { ApiKeyStatus, AppVersionResult, ConfigChange, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult, StatsResult, UnsavedDictation } from "./bridge/types";
 import { Card, Sidebar, TitleBar, type TabId, type DownloadProgress } from "./components/Shell";
 import { Icon } from "./components/Icon";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
@@ -187,7 +187,7 @@ export function MainWindow() {
   // Release notes wait for the next launch once the introduction was shown.
   const [introductionShown, setIntroductionShown] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [recoveryText, setRecoveryText] = useState<string | null>(null);
+  const [unsavedDictations, setUnsavedDictations] = useState<UnsavedDictation[]>([]);
   const [recordingState, setRecordingState] = useState<RecordingState>("idle");
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [autoCollapsed, setAutoCollapsed] = useState(() =>
@@ -297,6 +297,14 @@ export function MainWindow() {
     await startupLoaders.current.stats?.();
   }
 
+  async function dismissUnsavedDictation(sessionId: number) {
+    try {
+      await invoke("dismiss_unsaved_dictation", { sessionId });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }
+
   async function startOnboarding() {
     const saved = await onConfigChanged((current) => ({
       onboarding_completed: false, onboarding_step: 0, onboarding_model: current.model ?? "turbo",
@@ -308,9 +316,6 @@ export function MainWindow() {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
-    unlisteners.push(subscribe<string>("dictation-recovery", (text) => {
-      if (mounted) setRecoveryText(text);
-    }));
     // Native `app-error` events with `kind === "permission"` carry
     // a TCC-denial hint (macOS Privacy panes). We surface them as a dedicated
     // dismissable banner with a deep-link into System Settings, instead of
@@ -465,6 +470,15 @@ export function MainWindow() {
     };
     startupLoaders.current = { models: loadModels, microphones: loadMicrophones, stats: loadStats, keys: loadKeys };
 
+    // Register first so a newly retained dictation cannot fall between
+    // the first read and the subscription.
+    const loadRecovery = () => load("list_unsaved_dictations", () => invoke<UnsavedDictation[]>("list_unsaved_dictations"), setUnsavedDictations);
+    void on<null>("dictation-recovery", () => { void loadRecovery(); }).then((stop) => {
+      if (!mounted) { stop(); return; }
+      unlisteners.push(stop);
+      void loadRecovery();
+    }).catch(() => { void loadRecovery(); });
+
     void load("app_version", () => invoke<AppVersionResult>("app_version"), (value) => setVersion(value.version));
     void loadModels();
     void loadMicrophones();
@@ -528,15 +542,17 @@ export function MainWindow() {
           {!onboardingActive && <Sidebar tab={tab} onTab={setTab} recordingState={recordingState} pipelineMode={config?.ai_processing?.pipeline_mode} loadedModel={actualModelLabel(runtime, "")} loadsOnDemand={runtime?.model_loads_on_demand} theme={theme} onToggleTheme={() => void toggleTheme()} downloadProgress={downloadProgress} collapsed={collapsed}/>}
           <main className="win__main" data-testid="main-content">
             {!loading && !onboardingActive && <AccessibilityNotice/>}
-            {recoveryText !== null && <Card pad="rows" className="window-banner window-banner--stacked">
-              <details className="window-banner__copy">
-                <summary>{t("Несохранённая диктовка")}</summary>
-                <textarea className="field" aria-label={t("Несохранённая диктовка")} rows={3} value={recoveryText} readOnly/>
-              </details>
-              <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => setRecoveryText(null)}>
-                <Icon name="x" size={14}/>
-              </button>
-            </Card>}
+            {unsavedDictations.map((entry) => (
+              <Card key={entry.session_id} pad="rows" className="window-banner window-banner--stacked">
+                <details className="window-banner__copy">
+                  <summary>{t("Несохранённая диктовка")}</summary>
+                  <textarea className="field" aria-label={t("Несохранённая диктовка")} rows={3} value={entry.text} readOnly/>
+                </details>
+                <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => void dismissUnsavedDictation(entry.session_id)}>
+                  <Icon name="x" size={14}/>
+                </button>
+              </Card>
+            ))}
             {permissions.length > 0 && permissions.map((p) => (
               <Card key={p.permission} pad="rows" className="window-banner window-banner--stacked permission-notice">
                 <div className="window-banner__copy" role="alert">
