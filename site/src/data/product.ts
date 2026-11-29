@@ -58,6 +58,7 @@ const englishWhisper = (name: string, size: string): Model => ({
 /** The built-in catalog, in the order the page lists it. */
 export const models: Model[] = [
   { name: 'GigaAM v3', engine: 'sherpa-onnx · NeMo CTC', languages: ['ru'], groups: ['ru'], size: '214 MB', punctuation: true },
+  { name: 'GigaAM v4', engine: 'sherpa-onnx · NeMo CTC', languages: ['ru', 'en'], groups: ['ru', 'en'], size: '231 MB', punctuation: true },
   { name: 'GigaAM Multilingual', engine: 'sherpa-onnx · NeMo CTC', languages: ['ru', 'en', 'kk', 'ky', 'uz'], groups: ['ru', 'en'], size: '214 MB' },
   { name: 'GigaAM Multilingual Large', engine: 'sherpa-onnx · NeMo CTC', languages: ['ru', 'en', 'kk', 'ky', 'uz'], groups: ['ru', 'en'], size: '564 MB' },
   { name: 'Nemotron 3.5', engine: 'sherpa-onnx · transducer', languages: ['ru', 'en', 'zh', 'ja', 'ko', '+'], groups: ['ru', 'en', 'cjk'], size: '651 MB', streaming: true, punctuation: true },
