@@ -48,6 +48,16 @@ def cpu_name(system):
 
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
             return winreg.QueryValueEx(key, "ProcessorNameString")[0]
+    if system == "Linux":
+        try:
+            cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            return ""
+        for line in cpuinfo.splitlines():
+            key, _, value = line.partition(":")
+            if key.strip().lower() == "model name":
+                return value.strip()
+        return ""
     return platform.processor()
 
 
@@ -72,7 +82,14 @@ def run(args):
         if row["split"] != args.split or row["language"] not in {"ru", "en"} or not row["audio"]:
             raise ValueError("Use prepared RU/EN audio from the selected split")
 
-    threads = min(os.cpu_count() or 1, 8)
+    system = platform.system()
+    affinity_cpus = None
+    if system == "Linux":
+        try:
+            affinity_cpus = len(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            pass
+    threads = min(affinity_cpus or os.cpu_count() or 1, 8)
     torch.set_num_threads(threads)
     torch.set_num_interop_threads(1)
     repository, model_files = MODELS[args.model]
@@ -93,7 +110,6 @@ def run(args):
         text = model.model.decode(encoded, lengths)["e2e"][0]
         return {"text": text, "elapsed_ms": (time.perf_counter() - started) * 1000}
 
-    system = platform.system()
     with args.output.open("x", encoding="utf-8", newline="\n") as output:
         def write(row):
             output.write(json.dumps(row, ensure_ascii=False) + "\n")

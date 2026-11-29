@@ -71,6 +71,35 @@ class GigaAMBenchmarkTest(unittest.TestCase):
         self.assertEqual((metadata["os"], metadata["cpu"]), ("macos", "Apple M4"))
         self.assertEqual(record["audio_seconds"], 1.0000005)
 
+    def test_records_linux_cpu_brand_and_affinity(self):
+        self.write_selection(1.0)
+        cpuinfo = "processor\t: 0\nmodel name\t: Fixture CPU\n\nprocessor\t: 1\nmodel name\t: Another CPU\n"
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch("platform.processor", return_value=""),
+            patch.object(Path, "read_text", return_value=cpuinfo),
+            patch("os.cpu_count", return_value=16),
+            patch("os.sched_getaffinity", return_value={2, 4}, create=True),
+        ):
+            run(self.args)
+
+        metadata = json.loads(self.args.output.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual((metadata["cpu"], metadata["threads"]), ("Fixture CPU", 2))
+        self.torch.set_num_threads.assert_called_once_with(2)
+
+    def test_linux_handles_unavailable_cpuinfo_and_affinity(self):
+        self.write_selection(1.0)
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch.object(Path, "read_text", side_effect=FileNotFoundError),
+            patch("os.cpu_count", return_value=16),
+            patch("os.sched_getaffinity", side_effect=OSError, create=True),
+        ):
+            run(self.args)
+
+        metadata = json.loads(self.args.output.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual((metadata["cpu"], metadata["threads"]), ("", 8))
+
     def test_rejects_duration_mismatch_before_inference(self):
         self.write_selection(2.0)
         with self.assertRaisesRegex(ValueError, "Duration mismatch"):

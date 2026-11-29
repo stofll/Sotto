@@ -44,6 +44,8 @@ Use Python 3.11 or later in an isolated environment with CPU PyTorch and matchin
 
 Prepare a fixed JSONL selection from one split of the frozen dataset with RU or EN clips up to 25 seconds. Pass the same selection to the native baseline with `--input` and use the same annotation overlay when scoring both runs. Run each model on an idle machine. Native and PyTorch timings describe the respective CPU implementations and artifact precisions.
 
+On Linux, use the same CPU affinity for both runs. A cgroup CPU quota can reduce the native runner's thread count further, and the comparison requires the recorded counts to match.
+
 ```powershell
 python scripts/gigaam_benchmark.py --model gigaam-v4 --dataset $dataset --input "$results/short-ru.jsonl" --weights "$models/GigaAM-v4" --split development --output "$results/gigaam-v4-ru.jsonl"
 python scripts/speech_eval.py --dataset $dataset --results "$results/gigaam-v4-ru.jsonl" --output "$results/gigaam-v4-ru-report.json"
