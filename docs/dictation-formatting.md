@@ -34,6 +34,7 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | `размеры восемь на восемь` | `размеры 8 х 8` |
 | `8,8 мм` | `8,8 мм` |
 | `8/8 мм` | `8/8 мм` |
+| `перешли с 5 на 8 мм` | `перешли с 5 на 8 мм` |
 | `умножить восемь на восемь` with only dimensions enabled | unchanged |
 
 Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases are not combined. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
@@ -62,7 +63,7 @@ An enabled replacement rule protects its actual input matches from local number 
 
 When optional LLM processing is enabled for dictation, files or history retries, accepted answers pass through the chosen punctuation-removal policy as a final step. A delayed answer uses the settings captured when its request began. This final policy can also remove punctuation that a replacement supplied earlier. The separate AI prompt-testing tools continue to show the AI's result rather than applying the local dictation policy.
 
-The LLM fidelity check separately compares recognized numeric measurements and explicit dimension shapes. It rejects changes such as `8,8 мм → 8 х 8 мм`, a lost negative sign or a changed recognized unit, while allowing equivalent decimal separators and supported unit spellings. A rejected answer falls back to the local text and remains visible as a rejected variant in history. This is a bounded text check, not a guarantee that every numerical or semantic error can be detected.
+The LLM fidelity check compares decimal values, recognized numeric measurements and explicit dimension shapes. It rejects changes such as `1,5 мл/ч → 15 мл/ч` even for units outside the measurement vocabulary. It also catches changes such as `8,8 мм → 8 х 8 мм`, a lost negative sign on a recognized measurement or a changed recognized unit, while allowing equivalent decimal separators and supported unit spellings. A rejected answer falls back to the local text and remains visible as a rejected variant in history.
 
 ## Testing a new configuration
 

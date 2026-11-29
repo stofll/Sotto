@@ -667,6 +667,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut values = Vec::with_capacity(3);
     let mut common_unit = None;
     let mut has_joined_axis = false;
+    let mut from_to = false;
     let mut last_has_unit;
     loop {
         let end = number_run(text, tokens, cursor);
@@ -696,14 +697,20 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
             last_has_unit = true;
             cursor = end;
         }
-        if tokens.get(cursor).is_some_and(|token| {
+        if let Some(separator) = tokens.get(cursor).filter(|token| {
             dimension_separator(&token.word) && next_to(text, &tokens[cursor - 1], token)
         }) {
             if values.len() == 3 {
                 return None;
             }
+            if values.len() == 1 && separator.word == "на" {
+                from_to = start.checked_sub(1).is_some_and(|previous| {
+                    matches!(tokens[previous].word.as_str(), "с" | "со")
+                        && next_to(text, &tokens[previous], &tokens[start])
+                });
+            }
             let next = tokens.get(cursor + 1)?;
-            if !number_word(&next.word) || !axis_starts_after(text, &tokens[cursor], next) {
+            if !number_word(&next.word) || !axis_starts_after(text, separator, next) {
                 return None;
             }
             cursor += 1;
@@ -712,6 +719,8 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
         }
     }
     if values.len() < 2
+        // «С 5 на 8» describes a change between two values.
+        || (values.len() == 2 && from_to)
         || (common_unit.is_some() && !last_has_unit)
         // A joined token needs an explicit length unit in the same chain.
         || (common_unit.is_none() && (has_joined_axis || !dimension_cue(text, tokens, start)))

@@ -86,3 +86,25 @@ fn numeric_sentence_start_does_not_capitalize_dimensions_or_units() {
     assert_pipeline(&config, "пять миллиграммов", "5 мг.");
     assert_pipeline(&config, "один. следующий пункт", "1. Следующий пункт.");
 }
+
+#[test]
+fn dimension_formatting_preserves_transitions_between_values() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_russian_numbers": true,
+        "normalize_dimensions": true
+    }});
+    for (input, expected) in [
+        ("перешли с 5 на 8 мм", "Перешли с 5 на 8 мм."),
+        ("сменили со 100 на 120 мм", "Сменили со 100 на 120 мм."),
+        ("перешли с 5,5 на 8,5 мм", "Перешли с 5,5 на 8,5 мм."),
+        ("перешли с 5 на8 мм", "Перешли с 5 на8 мм."),
+        ("взяли деталь 5 на 8 на 3 мм", "Взяли деталь 5 х 8 х 3 мм."),
+        (
+            "область размерами с 12 на7 на2 см",
+            "Область размерами с 12 х 7 х 2 см.",
+        ),
+        ("взяли корпус с 5 × 8 мм", "Взяли корпус с 5 х 8 мм."),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}

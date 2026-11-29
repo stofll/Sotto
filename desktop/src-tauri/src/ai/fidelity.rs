@@ -98,7 +98,10 @@ pub fn altered_meaning(input: &str, output: &str) -> Option<Alteration> {
     if negation_count(output) < negation_count(input) {
         return Some(Alteration::Negation);
     }
-    if !digits_survive(input, output) || !measurements_survive(input, output) {
+    if !digits_survive(input, output)
+        || !decimals_survive(input, output)
+        || !measurements_survive(input, output)
+    {
         return Some(Alteration::Numbers);
     }
     if mostly_cyrillic(input) {
@@ -253,6 +256,11 @@ const MEASURED_NUMBER: &str =
     r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,][0-9]+)?";
 const DIMENSION_SEPARATOR: &str = r"[ \t]*(?:[xх×]|на)[ \t]*";
 
+static SEPARATED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,:][0-9]+)+")
+        .expect("valid separated number pattern")
+});
+
 static MEASUREMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{0,2}})[ \t]*(?P<unit>[\p{{L}}%]+(?:\^?[23]|[²³])?(?:/[\p{{L}}]+)?)"))
         .expect("valid measurement fidelity pattern")
@@ -326,6 +334,31 @@ fn canonical_amount(amount: &str) -> String {
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect()
+}
+
+fn decimals_survive(input: &str, output: &str) -> bool {
+    let mut remaining = SEPARATED_NUMBER.find_iter(output);
+    // Match the whole token before classifying it, so versions and dotted
+    // phone numbers don't contribute partial decimals.
+    SEPARATED_NUMBER
+        .find_iter(input)
+        .map(|m| m.as_str())
+        .filter(|number| !number.contains(':') && number.matches(['.', ',']).count() == 1)
+        .all(|number| {
+            let decimal = canonical_amount(number);
+            // Preserve the accepted clock rewrite, e.g. «в 10.30» → «в 10:30».
+            let clock = number.split_once('.').and_then(|(hour, minute)| {
+                (hour.len() <= 2
+                    && minute.len() == 2
+                    && hour.parse::<u8>().is_ok_and(|h| h < 24)
+                    && minute.parse::<u8>().is_ok_and(|m| m < 60))
+                .then(|| format!("{hour}:{minute}"))
+            });
+            remaining.any(|candidate| {
+                clock.as_deref() == Some(candidate.as_str())
+                    || canonical_amount(candidate.as_str()) == decimal
+            })
+        })
 }
 
 fn measurements(text: &str) -> Vec<(String, String)> {
@@ -619,6 +652,29 @@ mod tests {
                 Some(Alteration::Numbers),
                 "{input} → {output}"
             );
+        }
+    }
+
+    #[test]
+    fn decimal_values_survive_without_a_recognized_unit() {
+        for (input, output) in [
+            ("скорость 1,5 мл/ч", "Скорость 15 мл/ч."),
+            ("доза 1,5 ЕД", "Доза 15 ЕД."),
+            ("значение 1.50", "Значение 150."),
+            ("значения 1,5 и 1,5", "Значения 15 и 1,5."),
+        ] {
+            assert_eq!(
+                altered_meaning(input, output),
+                Some(Alteration::Numbers),
+                "{input} → {output}"
+            );
+        }
+        for (input, output) in [
+            ("скорость 1,5 мл/ч", "Скорость 1.5 мл/ч."),
+            ("доза 1 500.50 ЕД", "Доза 1500,50 ЕД."),
+            ("версия 1.2.3", "Версия 1 2 3."),
+        ] {
+            assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
         }
     }
 
