@@ -15,7 +15,7 @@
     "og": "node scripts/generate-og.mjs"
   },
   "dependencies": {
-    "astro": "7.4.1",
+    "astro": "7.4.7",
     "preact": "10.29.8"
   },
   "devDependencies": {
