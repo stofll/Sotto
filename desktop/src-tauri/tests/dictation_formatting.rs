@@ -108,3 +108,60 @@ fn dimension_formatting_preserves_transitions_between_values() {
         assert_pipeline(&config, input, expected);
     }
 }
+
+#[test]
+fn spoken_decimal_keeps_zeroes_across_recognizer_commas() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_russian_numbers": true
+    }});
+    for (input, expected) in [
+        (
+            "Калибровка: минус ноль, запятая, 0, 0, 6 миллилитра",
+            "Калибровка: -0,006 мл.",
+        ),
+        ("Поправка: -2, запятая, 04 см", "Поправка: -2,04 см."),
+        ("Отметка 0 запятая007 мм", "Отметка 0,007 мм."),
+        ("Глубина 0 запятая 00 семь мм", "Глубина 0,007 мм."),
+        ("Величины: 1 запятая 5, 7 и 12", "Величины: 1,5, 7 и 12."),
+        ("Величины: 1, запятая, 5, 7 и 12", "Величины: 1,5, 7 и 12."),
+        (
+            "Значение 8,8 мм, код 8/8 мм",
+            "Значение 8,8 мм, код 8/8 мм.",
+        ),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn dimension_formats_a_pause_before_an_explicit_third_axis() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_dimensions": true
+    }});
+    for (input, expected) in [
+        (
+            "Размеры корпуса: 18 на 7, на 4 см",
+            "Размеры корпуса: 18 х 7 х 4 см.",
+        ),
+        ("Размеры узла 7 на 7, на 7 мм", "Размеры узла 7 х 7 х 7 мм."),
+        (
+            "Размеры корпуса 18 на 7, 4 см",
+            "Размеры корпуса 18 на 7, 4 см.",
+        ),
+        (
+            "Размеры корпуса 18 на 7, на 4 м на 2 см",
+            "Размеры корпуса 18 на 7, на 4 м на 2 см.",
+        ),
+        (
+            "Размеры корпуса 18 на 7, на 4 на 2 см",
+            "Размеры корпуса 18 на 7, на 4 на 2 см.",
+        ),
+        ("Перешли с 18 на 7, на 4 см", "Перешли с 18 на 7, на 4 см."),
+        (
+            "Настроить на 18, на 7, на 4 см",
+            "Настроить на 18, на 7, на 4 см.",
+        ),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}

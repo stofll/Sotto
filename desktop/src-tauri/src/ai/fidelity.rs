@@ -255,14 +255,16 @@ fn digits_survive(input: &str, output: &str) -> bool {
 const MEASURED_NUMBER: &str =
     r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,][0-9]+)?";
 const DIMENSION_SEPARATOR: &str = r"[ \t]*(?:[xх×]|на)[ \t]*";
+const RANGE_SEPARATOR: &str = r"[ \t]*[–—−-][ \t]*";
+const UNIT_SPELLING: &str = r"[\p{L}%]+(?:\^?[23]|[²³])?";
 
 static SEPARATED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,:][0-9]+)+")
+    Regex::new(r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,:][0-9]+)+")
         .expect("valid separated number pattern")
 });
 
 static MEASUREMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{0,2}})[ \t]*(?P<unit>[\p{{L}}%]+(?:\^?[23]|[²³])?(?:/[\p{{L}}]+)?)"))
+    Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{RANGE_SEPARATOR}{MEASURED_NUMBER}|(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{1,2}})?)[ \t]*(?P<unit>{UNIT_SPELLING}(?:[ \t]*/[ \t]*{UNIT_SPELLING})?)"))
         .expect("valid measurement fidelity pattern")
 });
 
@@ -274,13 +276,22 @@ static DIMENSION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn canonical_unit(unit: &str) -> Option<String> {
-    let lower = unit.to_lowercase();
+    let lower = unit.trim().to_lowercase();
     if let Some((numerator, denominator)) = lower.split_once('/') {
-        return Some(format!(
-            "{}/{}",
-            canonical_unit(numerator)?,
-            canonical_unit(denominator)?
-        ));
+        let numerator = canonical_unit(numerator)?;
+        let denominator = denominator.trim();
+        let denominator = match denominator {
+            "ч" | "час" | "часа" | "часов" | "h" | "hr" | "hour" | "hours" => {
+                "h".to_owned()
+            }
+            "мин" | "минута" | "минуту" | "минуты" | "минут" | "min" | "minute" | "minutes" => {
+                "min".to_owned()
+            }
+            "с" | "сек" | "секунда" | "секунду" | "секунды" | "секунд" | "s" | "second"
+            | "seconds" => "s".to_owned(),
+            _ => canonical_unit(denominator).unwrap_or_else(|| denominator.to_owned()),
+        };
+        return Some(format!("{numerator}/{denominator}"));
     }
     let (base, power) = if let Some(base) = lower.strip_suffix(['²', '2']) {
         (base.trim_end_matches('^'), "2")
@@ -318,6 +329,8 @@ fn canonical_unit(unit: &str) -> Option<String> {
             "ml"
         }
         "л" | "l" | "литр" | "литра" | "литров" => "l",
+        "ед" | "единица" | "единицу" | "единицы" | "единиц" => "unit",
+        "ме" | "iu" => "iu",
         "%" | "процент" | "процента" | "процентов" => "%",
         _ => return None,
     };
@@ -330,10 +343,64 @@ fn canonical_amount(amount: &str) -> String {
         .replace("на", "х")
         .replace(['x', '×'], "х")
         .replace(',', ".")
-        .replace('−', "-")
+        .replace(['−', '–', '—'], "-")
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect()
+}
+
+fn previous_word(text: &str, offset: usize) -> Option<String> {
+    text[..offset]
+        .split_whitespace()
+        .next_back()
+        .map(str::to_lowercase)
+}
+
+fn amount_shape(text: &str, amount: regex::Match<'_>) -> String {
+    let spelling = amount.as_str().to_lowercase();
+    let value = canonical_amount(&spelling);
+    // «С 5 на 8 мм» is a transition. Canonicalizing its «на» as «х»
+    // would silently accept an answer that changes it to a dimension.
+    if spelling.matches("на").count() == 1
+        && !spelling.contains(['x', 'х', '×'])
+        && matches!(
+            previous_word(text, amount.start()).as_deref(),
+            Some("с" | "со")
+        )
+    {
+        return value.replace('х', "на");
+    }
+    value
+}
+
+fn decimal_spelling<'a>(text: &str, number: regex::Match<'a>) -> &'a str {
+    let spelling = number.as_str();
+    // A hyphen after another number can be the range separator. Retain
+    // leading signs on standalone values with or without a written unit.
+    if let Some(unsigned) = spelling.strip_prefix(['-', '−']) {
+        if text[..number.start()]
+            .trim_end_matches([' ', '\t', '\u{00a0}', '\u{202f}'])
+            .ends_with(|c: char| c.is_ascii_digit())
+        {
+            return unsigned.trim_start();
+        }
+    }
+    spelling
+}
+
+fn clock_spelling(text: &str, number: regex::Match<'_>) -> Option<String> {
+    if !matches!(
+        previous_word(text, number.start()).as_deref(),
+        Some("в" | "к" | "at")
+    ) {
+        return None;
+    }
+    let (hour, minute) = number.as_str().split_once('.')?;
+    (hour.len() <= 2
+        && minute.len() == 2
+        && hour.parse::<u8>().is_ok_and(|h| h < 24)
+        && minute.parse::<u8>().is_ok_and(|m| m < 60))
+    .then(|| format!("{hour}:{minute}"))
 }
 
 fn decimals_survive(input: &str, output: &str) -> bool {
@@ -342,21 +409,13 @@ fn decimals_survive(input: &str, output: &str) -> bool {
     // phone numbers don't contribute partial decimals.
     SEPARATED_NUMBER
         .find_iter(input)
-        .map(|m| m.as_str())
-        .filter(|number| !number.contains(':') && number.matches(['.', ',']).count() == 1)
+        .filter(|m| !m.as_str().contains(':') && m.as_str().matches(['.', ',']).count() == 1)
         .all(|number| {
-            let decimal = canonical_amount(number);
-            // Preserve the accepted clock rewrite, e.g. «в 10.30» → «в 10:30».
-            let clock = number.split_once('.').and_then(|(hour, minute)| {
-                (hour.len() <= 2
-                    && minute.len() == 2
-                    && hour.parse::<u8>().is_ok_and(|h| h < 24)
-                    && minute.parse::<u8>().is_ok_and(|m| m < 60))
-                .then(|| format!("{hour}:{minute}"))
-            });
+            let decimal = canonical_amount(decimal_spelling(input, number));
+            let clock = clock_spelling(input, number);
             remaining.any(|candidate| {
                 clock.as_deref() == Some(candidate.as_str())
-                    || canonical_amount(candidate.as_str()) == decimal
+                    || canonical_amount(decimal_spelling(output, candidate)) == decimal
             })
         })
 }
@@ -366,7 +425,7 @@ fn measurements(text: &str) -> Vec<(String, String)> {
         .captures_iter(text)
         .filter_map(|captures| {
             let unit = canonical_unit(&captures["unit"])?;
-            let amount = canonical_amount(&captures["amount"]);
+            let amount = amount_shape(text, captures.name("amount")?);
             Some((amount, unit))
         })
         .collect()
@@ -375,24 +434,35 @@ fn measurements(text: &str) -> Vec<(String, String)> {
 fn measurements_survive(input: &str, output: &str) -> bool {
     let dimensions: Vec<_> = DIMENSION
         .find_iter(output)
-        .map(|m| canonical_amount(m.as_str()))
+        .map(|m| amount_shape(output, m))
         .collect();
     let mut remaining_dimensions = dimensions.iter();
     if !DIMENSION.find_iter(input).all(|m| {
-        let value = canonical_amount(m.as_str());
+        let value = amount_shape(input, m);
         remaining_dimensions.any(|candidate| candidate == &value)
     }) {
         return false;
     }
     let source = measurements(input);
-    if source.is_empty() {
-        return true;
-    }
     let answer = measurements(output);
     let mut remaining = answer.iter();
-    source
+    if !source
         .iter()
         .all(|measurement| remaining.any(|candidate| candidate == measurement))
+    {
+        return false;
+    }
+    if source.len() != answer.len() && has_cyrillic(input) {
+        // Extra written measurements are valid when their values were spoken.
+        let normalized = crate::formatter::normalize_spoken_numbers(input);
+        return measurements(&normalized) == answer;
+    }
+    true
+}
+
+fn has_cyrillic(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
 }
 
 /// In Russian dictation a Latin word is a name, a brand or a term — the words
@@ -400,10 +470,7 @@ fn measurements_survive(input: &str, output: &str) -> bool {
 /// and the edits the prompt allows would trip this check, so it stays off.
 fn mostly_cyrillic(text: &str) -> bool {
     let words = word_tokens(text);
-    let cyrillic = words
-        .iter()
-        .filter(|word| word.chars().any(|c| matches!(c, 'а'..='я' | 'ё')))
-        .count();
+    let cyrillic = words.iter().filter(|word| has_cyrillic(word)).count();
     cyrillic * 2 > words.len()
 }
 
@@ -691,6 +758,48 @@ mod tests {
             ("размерами 8 на 8", "Размерами 8 × 8."),
             ("объём 5 см³", "Объём 5 cm^3."),
             ("концентрация 5 мг/мл", "Концентрация 5 mg/ml."),
+        ] {
+            assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
+        }
+    }
+
+    #[test]
+    fn keeps_signs_compound_units_ranges_and_transitions() {
+        for (input, output) in [
+            ("поправка −1,5", "Поправка 1,5."),
+            ("отметки:\n1\n-1,5", "Отметки:\n1\n1,5."),
+            ("доза −1,5 ЕД", "Доза +1,5 ЕД."),
+            ("скорость 1,5 мл/ч", "Скорость 1,5 мл/мин."),
+            ("скорость 1,5 мл/смену", "Скорость 1,5 мл/день."),
+            ("плотность 7 кг/м³", "Плотность 7 кг/м²."),
+            ("значение 1–5 ЕД", "Значение 15 ЕД."),
+            ("перешли с 5 на 8 мм", "Перешли с 5 х 8 мм."),
+            (
+                "перешли с 5 х 8 мм на другой размер",
+                "Перешли с 5 на 8 мм на другой размер.",
+            ),
+            ("отметка 1.50 ЕД", "Отметка 1:50 ЕД."),
+            ("пометь код 01.15", "Пометь код 01:15."),
+            ("доза 5 мг", "Доза 5 мг и 50 мг."),
+            ("5 мг", "5 мг и 50 мг."),
+            ("указали дозу", "Указали дозу 5 мг."),
+        ] {
+            assert_eq!(
+                altered_meaning(input, output),
+                Some(Alteration::Numbers),
+                "{input} → {output}"
+            );
+        }
+        for (input, output) in [
+            ("поправка − 1,5", "Поправка -1.5."),
+            ("доза −1,5 ЕД", "Доза -1.5 ед."),
+            ("скорость 1,5 мл / ч", "Скорость 1.5 мл/час."),
+            ("скорость 1,5 мл/смену", "Скорость 1.5 мл / смену."),
+            ("плотность 7 кг/м³", "Плотность 7 кг/m^3."),
+            ("значение 1,5-5,5 ЕД", "Значение 1.5 – 5.5 ед."),
+            ("перешли с 5 на 8 мм", "Перешли с 5 на 8 миллиметров."),
+            ("встреча в 9.05", "Встреча в 9:05."),
+            ("отметили 5 мг и два миллилитра", "Отметили 5 мг и 2 мл."),
         ] {
             assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
         }

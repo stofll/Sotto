@@ -2086,9 +2086,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decimal_changed_to_dimensions_keeps_the_source_and_rejection_reason() {
-        let input = "размер 8,8 мм без изменений";
-        let reply = "Размер 8 х 8 мм без изменений.";
+    async fn changed_measurements_keep_the_source_and_rejection_reason() {
         let mut config = base_config();
         config.output_punctuation = crate::formatter::OutputPunctuation::from_config(
             &crate::formatter::TextFormattingConfig {
@@ -2096,36 +2094,45 @@ mod tests {
                 ..Default::default()
             },
         );
-        let provider = Arc::new(MockProvider {
-            outcomes: std::sync::Mutex::new(vec![Ok((
-                reply.to_string(),
-                ProviderInfo::success(reply, None, 0.1),
-            ))]),
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let outcome = finish_with_provider(
-            input,
-            &config,
-            provider,
-            "system",
-            input,
-            Duration::from_secs(12),
-            AiStatus::default(),
-        )
-        .await;
-        assert_eq!(outcome.text, input);
-        assert!(outcome.status.fallback);
-        assert!(!outcome.status.used);
-        assert_eq!(
-            outcome.status.error_type.as_deref(),
-            Some("altered_response")
-        );
-        assert_eq!(outcome.status.skipped_reason, "model_changed_numbers");
-        assert_eq!(outcome.status.rejected_text.as_deref(), Some(reply));
-        assert_eq!(
-            outcome.status.rejected_reason.as_deref(),
-            Some("model_changed_numbers")
-        );
+        for (input, reply) in [
+            (
+                "размер 8,8 мм без изменений",
+                "Размер 8 х 8 мм без изменений.",
+            ),
+            ("скорость 1,5 мл/ч", "Скорость 1,5 мл/мин."),
+            ("доза 5 мг", "Доза 5 мг и 50 мг."),
+        ] {
+            let provider = Arc::new(MockProvider {
+                outcomes: std::sync::Mutex::new(vec![Ok((
+                    reply.to_string(),
+                    ProviderInfo::success(reply, None, 0.1),
+                ))]),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let outcome = finish_with_provider(
+                input,
+                &config,
+                provider,
+                "system",
+                input,
+                Duration::from_secs(12),
+                AiStatus::default(),
+            )
+            .await;
+            assert_eq!(outcome.text, input);
+            assert!(outcome.status.fallback);
+            assert!(!outcome.status.used);
+            assert_eq!(
+                outcome.status.error_type.as_deref(),
+                Some("altered_response")
+            );
+            assert_eq!(outcome.status.skipped_reason, "model_changed_numbers");
+            assert_eq!(outcome.status.rejected_text.as_deref(), Some(reply));
+            assert_eq!(
+                outcome.status.rejected_reason.as_deref(),
+                Some("model_changed_numbers")
+            );
+        }
     }
 
     /// A short answer without its «never» is too short for the word ratio to

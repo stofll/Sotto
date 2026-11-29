@@ -14,10 +14,12 @@ This option converts complete cardinal expressions, signed values and explicit d
 | `одна тысяча двести тридцать четыре` | `1234` |
 | `восемь целых пять десятых миллиметра` | `8,5 мм` |
 | `ноль запятая ноль пять миллиграмма` | `0,05 мг` |
+| `0, запятая, 0, 0, 8` | `0,008` |
+| `+1, запятая, 01 см` | `+1,01 см` |
 | `минус ноль запятая пять` | `-0,5` |
 | `8,8 мм` | `8,8 мм` |
 
-Supported cardinal scales are thousands, millions and billions. Spoken decimal denominators cover tenths, hundredths and thousandths. After an explicit `запятая`, fractional digits can be written out or appear as individual digits, as in `0 запятая 0 ноль восемь` → `0,008`. Repetition cleanup also preserves digit sequences after cues such as `код` and `телефон`. Recognized units include millimetres, centimetres, metres, micrometres, milligrams, micrograms, grams, kilograms, millilitres, litres and percentages.
+Supported cardinal scales are thousands, millions and billions. Spoken decimal denominators cover tenths, hundredths and thousandths. After an explicit `запятая`, fractional digits can be written out or appear as digits. The formatter accepts joined forms such as `запятая008` and recognizer commas around the spoken marker. When the fractional sequence starts with a zero, it also keeps repeated single digits across comma pauses. Repetition cleanup preserves digit sequences after cues such as `код` and `телефон`. Recognized units include millimetres, centimetres, metres, micrometres, milligrams, micrograms, grams, kilograms, millilitres, litres and percentages.
 
 This is a strict grammar, not a general language model. Unsupported case forms, ordinals, incomplete fractions, mixed or malformed numeric phrases, and expressions such as `два с половиной` stay as recognized. It does not infer a date, rewrite a telephone number, convert units or repair a value that the recognizer omitted. For example, `двадцать третьего` remains words instead of becoming an incorrect partial number.
 
@@ -29,6 +31,7 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | --- | --- |
 | `размерами тридцать пять на тридцать пять миллиметров` | `размерами 35 х 35 мм` |
 | `восемь на восемь на три миллиметра` | `8 х 8 х 3 мм` |
+| `размеры корпуса: 18 на 7, на 4 см` | `размеры корпуса: 18 х 7 х 4 см` |
 | `8,8 на 3,5 мм` | `8,8 х 3,5 мм` |
 | `8 на8 мм` | `8 х 8 мм` |
 | `размеры восемь на восемь` | `размеры 8 х 8` |
@@ -37,7 +40,7 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | `перешли с 5 на 8 мм` | `перешли с 5 на 8 мм` |
 | `умножить восемь на восемь` with only dimensions enabled | unchanged |
 
-Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases are not combined. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
+A recognizer comma before the third `на` is accepted in explicit size phrases with a single length unit after the final axis. Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases retain their original structure. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
 
 `8,8 мм` denotes a decimal, and slash notation such as `8/8 мм` can denote a fraction. Sotto preserves these written values, including when a preceding word mentions a size. Inspect the raw recognition text in history when a dimension or fractional digit is missing.
 
@@ -63,7 +66,7 @@ An enabled replacement rule protects its actual input matches from local number 
 
 When optional LLM processing is enabled for dictation, files or history retries, accepted answers pass through the chosen punctuation-removal policy as a final step. A delayed answer uses the settings captured when its request began. This final policy can also remove punctuation that a replacement supplied earlier. The separate AI prompt-testing tools continue to show the AI's result rather than applying the local dictation policy.
 
-The LLM fidelity check compares decimal values, recognized numeric measurements and explicit dimension shapes. It rejects changes such as `1,5 мл/ч → 15 мл/ч` even for units outside the measurement vocabulary. It also catches changes such as `8,8 мм → 8 х 8 мм`, a lost negative sign on a recognized measurement or a changed recognized unit, while allowing equivalent decimal separators and supported unit spellings. A rejected answer falls back to the local text and remains visible as a rejected variant in history.
+The LLM fidelity check compares signed decimal values, explicit dimension shapes, and recognized measurements, including ranges and compound units. It rejects changes such as `−1,5 → 1,5`, `1,5 мл/ч → 1,5 мл/мин`, `1–5 ЕД → 15 ЕД` or `с 5 на 8 мм → с 5 х 8 мм`. For Russian dictation it also checks that newly written measurements have a spoken counterpart. Equivalent decimal separators and supported unit spellings are accepted. A rejected answer falls back to the local text and remains visible as a rejected variant in history.
 
 ## Testing a new configuration
 

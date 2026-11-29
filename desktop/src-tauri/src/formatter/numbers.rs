@@ -22,6 +22,7 @@ pub(super) fn preceded_by_number(text: &str) -> bool {
             || denominator(&word).is_some()
             || literal(&word)
             || joined_axis_value(&word).is_some()
+            || joined_decimal_digits(&word).is_some()
     })
 }
 
@@ -96,9 +97,9 @@ fn repeated_digits_start(text: &str, tokens: &[Token], start: usize, end: usize)
         start
     };
     (end - digits >= 2
-        && tokens[digits..end].iter().all(|token| {
-            digit(&token.word).is_some() || token.word.bytes().all(|c| c.is_ascii_digit())
-        }))
+        && tokens[digits..end]
+            .iter()
+            .all(|token| decimal_digits(&token.word)))
     .then_some(digits)
 }
 
@@ -107,6 +108,17 @@ pub(super) struct RussianNumbers {
     pub normalize_numbers: bool,
     pub normalize_dimensions: bool,
     pub language: Option<String>,
+}
+
+/// Recognize spoken values when checking an LLM's conversion to digits.
+pub(crate) fn normalize_spoken_numbers(text: &str) -> String {
+    RussianNumbers {
+        enabled: true,
+        normalize_numbers: true,
+        normalize_dimensions: false,
+        language: Some("ru".into()),
+    }
+    .apply(text)
 }
 
 impl FormatStep for RussianNumbers {
@@ -145,11 +157,17 @@ impl FormatStep for RussianNumbers {
         let mut copied = 0;
         let mut cursor = 0;
         while cursor < tokens.len() {
-            if !number_word(&tokens[cursor].word) || attached(text, &tokens[cursor]) {
+            let token = &tokens[cursor];
+            if !number_word(&token.word) || attached_right(text, token) {
                 cursor += 1;
                 continue;
             }
-            if self.normalize_dimensions {
+            let attached_on_left = attached_left(text, token);
+            if attached_on_left && !standalone_minus(text, token) {
+                cursor += 1;
+                continue;
+            }
+            if self.normalize_dimensions && !attached_on_left {
                 if let Some((end, value)) = dimension(text, &tokens, cursor) {
                     result.push_str(&text[copied..tokens[cursor].span.start]);
                     result.push_str(&value);
@@ -159,6 +177,14 @@ impl FormatStep for RussianNumbers {
                 }
             }
             let end = number_run(text, &tokens, cursor);
+            if attached_on_left
+                && !tokens[cursor..end]
+                    .iter()
+                    .any(|token| token.word == "запятая")
+            {
+                cursor += 1;
+                continue;
+            }
             if self.normalize_numbers && !unsupported_fraction(text, &tokens, end) {
                 if let Some(value) = parse_number(&tokens[cursor..end]) {
                     let (end, unit) = following_unit(text, &tokens, end)
@@ -192,11 +218,14 @@ fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     for found in TOKENS.find_iter(text) {
         let word = found.as_str().to_lowercase();
-        if let Some(value) = joined_axis_value(&word) {
-            let separator_end = found.start() + "на".len();
+        let joined = joined_axis_value(&word)
+            .map(|value| ("на", value))
+            .or_else(|| joined_decimal_digits(&word).map(|value| ("запятая", value)));
+        if let Some((separator, value)) = joined {
+            let separator_end = found.start() + separator.len();
             tokens.push(Token {
                 span: found.start()..separator_end,
-                word: "на".to_owned(),
+                word: separator.to_owned(),
             });
             tokens.push(Token {
                 span: separator_end..found.end(),
@@ -216,6 +245,11 @@ fn joined_axis_value(word: &str) -> Option<&str> {
     word.strip_prefix("на").filter(|value| literal(value))
 }
 
+fn joined_decimal_digits(word: &str) -> Option<&str> {
+    word.strip_prefix("запятая")
+        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn dimension_separator(word: &str) -> bool {
     matches!(word, "на" | "х" | "x" | "×")
 }
@@ -231,6 +265,10 @@ fn next_to(text: &str, left: &Token, right: &Token) -> bool {
     horizontal_space(&text[left.span.end..right.span.start])
 }
 
+fn comma_pause(gap: &str) -> bool {
+    !gap.contains(['\r', '\n']) && gap.trim() == ","
+}
+
 fn joined_axis(separator: &Token, axis: &Token) -> bool {
     separator.word == "на" && separator.span.end == axis.span.start && literal(&axis.word)
 }
@@ -241,7 +279,7 @@ fn axis_starts_after(text: &str, separator: &Token, axis: &Token) -> bool {
 
 // Preserve hyphenated ranges, fractions, identifiers and compound words.
 fn connected(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '–' | '/' | '\\')
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '–' | '−' | '/' | '\\')
 }
 
 fn attached_left(text: &str, token: &Token) -> bool {
@@ -259,12 +297,40 @@ fn attached(text: &str, token: &Token) -> bool {
     attached_left(text, token) || attached_right(text, token)
 }
 
+fn standalone_minus(text: &str, token: &Token) -> bool {
+    text[..token.span.start]
+        .strip_suffix(['-', '−'])
+        .is_some_and(|prefix| {
+            prefix.is_empty()
+                || prefix.ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '['))
+        })
+}
+
 fn number_run(text: &str, tokens: &[Token], start: usize) -> usize {
     let mut end = start + 1;
-    while end < tokens.len()
-        && next_to(text, &tokens[end - 1], &tokens[end])
-        && number_word(&tokens[end].word)
-    {
+    let mut comma_around_decimal = false;
+    let mut leading_fraction_zero = false;
+    while let Some(right) = tokens.get(end).filter(|token| number_word(&token.word)) {
+        let left = &tokens[end - 1];
+        let gap = &text[left.span.end..right.span.start];
+        if !horizontal_space(gap) {
+            let beside_marker = left.word == "запятая" || right.word == "запятая";
+            let joined_fraction = gap.is_empty() && left.word == "запятая";
+            // A leading zero gives evidence that separated single digits
+            // belong to the explicitly marked fraction.
+            let between_fraction_digits = comma_around_decimal
+                && leading_fraction_zero
+                && digit(&left.word).is_some()
+                && digit(&right.word).is_some();
+            let comma = comma_pause(gap);
+            if !(joined_fraction || comma && (beside_marker || between_fraction_digits)) {
+                break;
+            }
+            comma_around_decimal |= comma && beside_marker;
+        }
+        if left.word == "запятая" {
+            leading_fraction_zero = digit(&right.word) == Some('0');
+        }
         end += 1;
     }
     end
@@ -546,13 +612,15 @@ fn parse_number(tokens: &[Token]) -> Option<String> {
         if fraction.is_empty() {
             return None;
         }
-        let digits: Option<String> = fraction.iter().map(|t| digit(&t.word)).collect();
-        let fraction = if fraction.len() == 1
-            && fraction[0].word.bytes().all(|c| c.is_ascii_digit())
-            && fraction[0].word.len() <= 9
-        {
-            fraction[0].word.clone()
-        } else if let Some(digits) = digits {
+        let fraction = if fraction.iter().all(|token| decimal_digits(&token.word)) {
+            let mut digits = String::new();
+            for token in fraction {
+                if let Some(digit) = digit(&token.word) {
+                    digits.push(digit);
+                } else {
+                    digits.push_str(&token.word);
+                }
+            }
             if digits.len() > 9 {
                 return None;
             }
@@ -584,6 +652,10 @@ fn parse_number(tokens: &[Token]) -> Option<String> {
         cardinal(tokens)?.to_string()
     };
     Some(format!("{sign}{number}"))
+}
+
+fn decimal_digits(word: &str) -> bool {
+    digit(word).is_some() || word.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn digit(word: &str) -> Option<char> {
@@ -647,10 +719,26 @@ fn dimension_cue(text: &str, tokens: &[Token], start: usize) -> bool {
         matches!(
             tokens[previous].word.as_str(),
             "размер" | "размеры" | "размером" | "размерами"
-        ) && text[tokens[previous].span.end..tokens[start].span.start]
-            .chars()
-            .all(|c| c == ':' || (c.is_whitespace() && !matches!(c, '\n' | '\r')))
+        ) && dimension_cue_gap(text, &tokens[previous], &tokens[start])
     })
+}
+
+fn dimension_cue_gap(text: &str, left: &Token, right: &Token) -> bool {
+    text[left.span.end..right.span.start]
+        .chars()
+        .all(|c| c == ':' || (c.is_whitespace() && !matches!(c, '\n' | '\r')))
+}
+
+fn dimension_cue_with_descriptor(text: &str, tokens: &[Token], start: usize) -> bool {
+    dimension_cue(text, tokens, start)
+        || start.checked_sub(1).is_some_and(|previous| {
+            let descriptor = &tokens[previous];
+            descriptor.word.chars().count() > 2
+                && descriptor.word.chars().all(char::is_alphabetic)
+                && !number_word(&descriptor.word)
+                && dimension_cue(text, tokens, previous)
+                && dimension_cue_gap(text, descriptor, &tokens[start])
+        })
 }
 
 fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
@@ -658,7 +746,9 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     if start >= 2
         && dimension_separator(&tokens[start - 1].word)
         && axis_starts_after(text, &tokens[start - 1], &tokens[start])
-        && next_to(text, &tokens[start - 2], &tokens[start - 1])
+        && (next_to(text, &tokens[start - 2], &tokens[start - 1])
+            || (tokens[start - 1].word == "на"
+                && comma_pause(&text[tokens[start - 2].span.end..tokens[start - 1].span.start])))
         && (number_word(&tokens[start - 2].word) || unit(&tokens[start - 2].word).is_some())
     {
         return None;
@@ -668,6 +758,8 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut common_unit = None;
     let mut has_joined_axis = false;
     let mut from_to = false;
+    let mut first_separator_is_spoken = false;
+    let mut comma_before_third = false;
     let mut last_has_unit;
     loop {
         let end = number_run(text, tokens, cursor);
@@ -697,17 +789,36 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
             last_has_unit = true;
             cursor = end;
         }
-        if let Some(separator) = tokens.get(cursor).filter(|token| {
-            dimension_separator(&token.word) && next_to(text, &tokens[cursor - 1], token)
-        }) {
+        if let Some(separator) = tokens
+            .get(cursor)
+            .filter(|token| dimension_separator(&token.word))
+        {
+            let gap = &text[tokens[cursor - 1].span.end..separator.span.start];
+            if !horizontal_space(gap) {
+                // A pause before the third axis needs a size cue and a
+                // single length unit at the end.
+                if values.len() != 2
+                    || !first_separator_is_spoken
+                    || separator.word != "на"
+                    || from_to
+                    || common_unit.is_some()
+                    || !comma_pause(gap)
+                    || !dimension_cue_with_descriptor(text, tokens, start)
+                {
+                    break;
+                }
+                comma_before_third = true;
+            }
             if values.len() == 3 {
                 return None;
             }
-            if values.len() == 1 && separator.word == "на" {
-                from_to = start.checked_sub(1).is_some_and(|previous| {
-                    matches!(tokens[previous].word.as_str(), "с" | "со")
-                        && next_to(text, &tokens[previous], &tokens[start])
-                });
+            if values.len() == 1 {
+                first_separator_is_spoken = separator.word == "на";
+                from_to = first_separator_is_spoken
+                    && start.checked_sub(1).is_some_and(|previous| {
+                        matches!(tokens[previous].word.as_str(), "с" | "со")
+                            && next_to(text, &tokens[previous], &tokens[start])
+                    });
             }
             let next = tokens.get(cursor + 1)?;
             if !number_word(&next.word) || !axis_starts_after(text, separator, next) {
@@ -721,6 +832,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     if values.len() < 2
         // «С 5 на 8» describes a change between two values.
         || (values.len() == 2 && from_to)
+        || (comma_before_third && !last_has_unit)
         || (common_unit.is_some() && !last_has_unit)
         // A joined token needs an explicit length unit in the same chain.
         || (common_unit.is_none() && (has_joined_axis || !dimension_cue(text, tokens, start)))
