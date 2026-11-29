@@ -4,8 +4,10 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import platform
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -36,8 +38,12 @@ VAD_FILES = {
 }
 
 
-def cpu_name():
-    if os.name == "nt":
+def cpu_name(system):
+    if system == "Darwin":
+        return subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], text=True,
+        ).removesuffix("\n")
+    if system == "Windows":
         import winreg
 
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
@@ -87,6 +93,7 @@ def run(args):
         text = model.model.decode(encoded, lengths)["e2e"][0]
         return {"text": text, "elapsed_ms": (time.perf_counter() - started) * 1000}
 
+    system = platform.system()
     with args.output.open("x", encoding="utf-8", newline="\n") as output:
         def write(row):
             output.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -98,7 +105,7 @@ def run(args):
             "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "options": {"--mode": "stt", "--split": args.split, "--model": args.model},
             "hints_mode": "empty", "compute": "cpu", "threads": threads,
-            "cpu": cpu_name(), "os": platform.system().lower(),
+            "cpu": cpu_name(system), "os": "macos" if system == "Darwin" else system.lower(),
             "model_source": repository, "artifacts_sha256": artifacts,
             "pytorch": torch.__version__, "head": "e2e",
         })
@@ -116,13 +123,19 @@ def run(args):
                     raise ValueError("Expected PCM16 mono WAV at 16 kHz")
                 if not 0 < wav.frames <= 25 * wav.samplerate:
                     raise ValueError("Use nonempty clips up to 25 seconds for a single-pass comparison")
+                duration = audio.get("duration_seconds")
+                # Match the native evaluator's absolute tolerance of one microsecond.
+                if type(duration) not in (int, float) or not math.isclose(
+                    duration, wav.frames / wav.samplerate, rel_tol=0, abs_tol=1e-6,
+                ):
+                    raise ValueError("Duration mismatch")
                 samples = wav.read(dtype="float32")
             warmup = index == 0
             result = infer(samples, row["language"])
             write({
                 "type": "record", "id": row["id"], "source": row["source"],
                 "language": row["language"], "split": row["split"], "input": "",
-                "audio_seconds": audio["duration_seconds"], "audio_sha256": audio["sha256"],
+                "audio_seconds": duration, "audio_sha256": audio["sha256"],
                 "first_after_load": warmup, "repeat": infer(samples, row["language"]) if warmup else None,
                 **result,
             })
