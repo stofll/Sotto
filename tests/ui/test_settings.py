@@ -18,6 +18,8 @@ def open_overlay_settings(page):
     [
         ("Авто-вставка текста", "auto_paste", True),
         ("Приглушать звук", "duck_output_while_recording", False),
+        # Absent from the mock config, as in a config from an older release.
+        ("Не изменять буфер обмена", "preserve_clipboard", False),
     ],
 )
 def test_preferences_persist(app, page, label, field, initial):
@@ -44,6 +46,56 @@ def test_paste_options_depend_on_auto_paste(app, page):
     expect(trailing).to_be_checked()
     page.get_by_role("checkbox", name="Авто-вставка текста", exact=True).check()
     expect(trailing).to_be_enabled()
+
+
+def test_preserve_clipboard_is_independent_of_auto_paste(app, page):
+    ui = app()
+    preserve = page.get_by_role("checkbox", name="Не изменять буфер обмена", exact=True)
+    page.get_by_role("checkbox", name="Авто-вставка текста", exact=True).uncheck()
+    ui.saved("auto_paste", False)
+    expect(preserve).to_be_enabled()
+    preserve.check()
+    ui.saved("preserve_clipboard", True)
+    expect(
+        page.get_by_role("checkbox", name="Авто-вставка текста", exact=True)
+    ).not_to_be_checked()
+
+
+@pytest.mark.parametrize(
+    "locale,theme,title,dismiss",
+    [
+        ("ru", "dark", "Несохранённая диктовка", "Закрыть уведомление"),
+        ("en", "light", "Unsaved dictation", "Dismiss notification"),
+    ],
+)
+def test_unsaved_dictation_can_be_recovered(app, page, locale, theme, title, dismiss):
+    first = {"session_id": 5, "text": "Синтетическая диктовка.\nИ ещё одна строка."}
+    second = {"session_id": 6, "text": "A second unsaved dictation."}
+    ui = app(config={"ui_language": locale, "theme": theme}, unsavedDictations=[first])
+    main = page.get_by_role("main")
+    disclosures = main.get_by_text(title, exact=True)
+    expect(disclosures).to_have_count(1)
+    recovered = main.get_by_role("textbox", name=title)
+    expect(recovered).to_be_hidden()
+    disclosures.first.focus()
+    expect(disclosures.first).to_be_focused()
+    disclosures.first.press("Enter")
+    expect(recovered).to_have_value(first["text"])
+    expect(recovered).not_to_be_editable()
+
+    page.evaluate(
+        "entry => window.__sottoTest.state.unsavedDictations.push(entry)", second
+    )
+    ui.emit("dictation-recovery")
+    expect(disclosures).to_have_count(2)
+    expect(recovered).to_have_value(first["text"])
+    main.get_by_role("button", name=dismiss).first.click()
+    expect(disclosures).to_have_count(1)
+
+    page.reload()
+    expect(disclosures).to_have_count(1)
+    disclosures.first.press("Enter")
+    expect(recovered).to_have_value(second["text"])
 
 
 def test_setting_failure_and_retry(app, page):

@@ -64,6 +64,7 @@ export function install(seed: any = {}) {
   const state = saved ? JSON.parse(saved) : {
     config: { ...config, ...seed.config, text_formatting: { ...config.text_formatting, ...seed.config?.text_formatting }, ai_processing: seed.config?.ai_processing === null ? undefined : { ...config.ai_processing, ...seed.config?.ai_processing } },
     whats_new: seed.whats_new ?? null,
+    unsavedDictations: seed.unsavedDictations ?? [],
     models: seed.models ?? models, stats: { ...stats, ...seed.stats }, history: seed.history ?? [],
     keys: seed.keys ?? {}, assessments: seed.assessments ?? [], runtime: { model_loaded: true, loaded_model: 'tiny', model: 'tiny', device: 'cpu', engine: 'whisper.cpp', recording: false, state: 'idle', os: 'windows', ...seed.runtime },
   };
@@ -85,6 +86,10 @@ export function install(seed: any = {}) {
     switch (command) {
       case 'get_whats_new': return args.manual || !state.whats_new_seen ? state.whats_new ?? null : null;
       case 'dismiss_whats_new': state.whats_new_seen = true; persist(); return null;
+      case 'list_unsaved_dictations': return structuredClone(state.unsavedDictations);
+      case 'dismiss_unsaved_dictation':
+        state.unsavedDictations = state.unsavedDictations.filter((entry: { session_id: number }) => entry.session_id !== args.sessionId);
+        persist(); await emit('dictation-recovery'); return null;
       case 'app_version': return { version: '0.0.5-test' };
       case 'check_accessibility': return true;
       case 'get_config': return structuredClone(state.config);
