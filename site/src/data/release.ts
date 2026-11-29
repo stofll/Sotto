@@ -1,25 +1,29 @@
-import { RELEASES_API } from './product';
+import { RELEASES_API } from './product.ts';
 
 /**
- * The current release, resolved once at build time.
- *
- * Deliberately not fetched in the browser. The page contacts GitHub only after
- * a reader clicks a download button, and a version badge is not a good reason
- * to give that up on a site whose whole argument is that it does not phone
- * home. Baking it in costs nothing at runtime and stays accurate as long as the
- * site is rebuilt on release.
- *
- * A failed lookup is not a build failure: the badge simply does not render.
+ * Release metadata is resolved at build time to keep GitHub requests out of page loads.
  */
 export interface Release {
   version: string;
   published: string;
 }
 
-let cached: Release | null | undefined;
+const parseRelease = (data: unknown): Release | null => {
+  if (!data || typeof data !== 'object') return null;
 
-export const latestRelease = async (): Promise<Release | null> => {
-  if (cached !== undefined) return cached;
+  const { tag_name: tag, published_at: published } = data as Record<string, unknown>;
+  if (typeof tag !== 'string' || tag.length === 0 || tag.length > 40) return null;
+
+  return { version: tag, published: typeof published === 'string' ? published : '' };
+};
+
+const resolveRelease = async (): Promise<Release | null> => {
+  const metadata = process.env.SOTTO_RELEASE_METADATA;
+  if (metadata !== undefined) {
+    const release = parseRelease(JSON.parse(metadata));
+    if (!release) throw new Error('Invalid SOTTO_RELEASE_METADATA');
+    return release;
+  }
 
   try {
     const response = await fetch(RELEASES_API, {
@@ -28,18 +32,13 @@ export const latestRelease = async (): Promise<Release | null> => {
     });
     if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
 
-    const data: unknown = await response.json();
-    if (!data || typeof data !== 'object') throw new Error('Unrecognized release response');
-
-    const { tag_name: tag, published_at: published } = data as Record<string, unknown>;
-    cached =
-      typeof tag === 'string' && tag.length > 0 && tag.length <= 40
-        ? { version: tag, published: typeof published === 'string' ? published : '' }
-        : null;
+    return parseRelease(await response.json());
   } catch (error) {
     console.warn(`[release] could not resolve the latest version: ${(error as Error).message}`);
-    cached = null;
+    return null;
   }
-
-  return cached;
 };
+
+let cached: Promise<Release | null> | undefined;
+
+export const latestRelease = (): Promise<Release | null> => (cached ??= resolveRelease());

@@ -16,8 +16,6 @@ const applicationId = `${home}#application`;
 const pageId = `${canonical.href}#webpage`;
 const faqId = `${canonical.href}#faq`;
 
-// Cached from the Hero's own call, so this costs no extra request. A failed
-// lookup simply drops the version rather than failing the build.
 const release = await latestRelease();
 const version = release?.version.replace(/^v/, '');
 
