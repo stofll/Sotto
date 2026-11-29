@@ -32,11 +32,13 @@ mod audio_worker;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
 mod clipboard;
+mod clipboard_preserve;
 pub mod cloud_stt;
 pub mod config;
 mod db;
 mod debug;
 mod dictation;
+mod dictation_recovery;
 mod dictionaries;
 mod engine_events;
 mod external_link;
@@ -1331,9 +1333,21 @@ fn refresh_autostart(app: &AppHandle) {
     apply_autostart_inner(app, true)
 }
 
+fn manages_autostart(is_portable: bool) -> bool {
+    // A Windows dev build has the same Run value as the installation and
+    // may need the dev server to open its window after login.
+    let windows_development_build = cfg!(windows) && (cfg!(debug_assertions) || tauri::is_dev());
+    !(is_portable || windows_development_build)
+}
+
+#[cfg(all(test, windows, debug_assertions))]
+#[test]
+fn windows_debug_build_leaves_the_installed_autostart_entry_alone() {
+    assert!(!manages_autostart(false));
+}
+
 fn apply_autostart_inner(app: &AppHandle, rewrite_when_unchanged: bool) {
-    // A portable copy must not erase or redirect the installed copy's entry.
-    if crate::portable::data_dir().is_some() {
+    if !manages_autostart(crate::portable::data_dir().is_some()) {
         return;
     }
     use tauri_plugin_autostart::ManagerExt;
@@ -1700,6 +1714,7 @@ pub fn run() {
                 engine_current_model,
             );
             app.manage(engine_state);
+            app.manage(dictation_recovery::Recovery::default());
             // Before any recording can duck again: queued first on the worker.
             crate::output_volume::recover();
             spawn_model_autoload(app.handle().clone());
@@ -1783,6 +1798,8 @@ pub fn run() {
             history::apply_history_ai_processing,
             late_answer::copy_history_entry,
             late_answer::open_history_entry,
+            dictation_recovery::list_unsaved_dictations,
+            dictation_recovery::dismiss_unsaved_dictation,
             // Settings.
             config::get_config,
             config::save_config,

@@ -104,6 +104,8 @@ The custom domain is the only address the site answers on. `workers_dev` and `pr
 
 Deploys run on push to `main` and on `release: published`. The second trigger matters: the release badge in the hero is resolved at build time, so without a rebuild it keeps naming the previous version until someone edits the copy.
 
+The deploy job looks up the latest stable release with the workflow's read-only GitHub token and passes its metadata to Astro as `SOTTO_RELEASE_METADATA`. If the lookup or validation fails, the deploy stops and the published site stays available.
+
 ### One-time setup
 
 These live in the Cloudflare and GitHub dashboards, not in this repository.

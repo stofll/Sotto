@@ -33,6 +33,8 @@ const APP_COMMANDS: &[&str] = &[
     "apply_history_ai_processing",
     "copy_history_entry",
     "open_history_entry",
+    "list_unsaved_dictations",
+    "dismiss_unsaved_dictation",
     "get_config",
     "save_config",
     "app_version",

@@ -83,7 +83,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: github.event_name == 'push'
         with:
           node-version-file: .node-version
@@ -185,8 +185,10 @@ jobs:
   build-test:
     name: ${{ github.event_name == 'push' && 'Build shared cache' || 'Build + test' }} (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
-    runs-on: ${{ matrix.os }}
+    # Expand the required per-OS check names on every PR. Site-only PRs use
+    # Ubuntu for each check and skip the application steps.
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.app != 'false') }}
+    runs-on: ${{ needs.changes.outputs.app == 'false' && 'ubuntu-24.04' || matrix.os }}
     # Allow time for the Clippy pass that runs before the build.
     timeout-minutes: 60
     strategy:
@@ -194,16 +196,22 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
+      - name: Report the required check for website-only changes
+        if: needs.changes.outputs.app == 'false'
+        run: echo 'site/-only changes — the application build is not needed.'
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.app != 'false'
         with:
           ref: ${{ inputs.ref || github.ref }}
 
       # The version comes from rust-toolchain.toml — see the lint job.
       - name: Install Rust toolchain
+        if: needs.changes.outputs.app != 'false'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87  # stable branch as of 2026-09-03
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -224,6 +232,7 @@ jobs:
             libxkbcommon-dev
 
       - name: Cache cargo registry & target
+        if: needs.changes.outputs.app != 'false'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           # The Windows setup is a separate crate with its own target directory;
@@ -244,30 +253,34 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: needs.changes.outputs.app != 'false'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
 
       - name: Install pnpm
+        if: needs.changes.outputs.app != 'false'
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           version: 11.9.0
 
       - name: Install frontend deps
+        if: needs.changes.outputs.app != 'false'
         working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Build frontend (produces desktop/dist for Tauri macro)
+        if: needs.changes.outputs.app != 'false'
         working-directory: desktop
         run: pnpm build
 
       - name: Build Windows setup frontend
-        if: runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
         working-directory: desktop
         run: pnpm setup:build
 
       - name: Check Windows setup
-        if: runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
         working-directory: desktop/setup/src-tauri
         shell: bash
         run: |
@@ -276,17 +289,17 @@ jobs:
           cargo test --locked
 
       - name: Windows packaging regressions
-        if: github.event_name != 'push' && runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
 
       - name: Compile Windows installer and test native options
-        if: github.event_name != 'push' && runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: node scripts/test-nsis-bundle.mjs
 
       # The release builds its disk image with dmgbuild only on a tag, so
       # exercise the same script headlessly with a signed synthetic bundle.
       - name: macOS disk image layout
-        if: github.event_name != 'push' && runner.os == 'macOS'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         run: |
           set -eu
           python3 -m venv "$RUNNER_TEMP/dmg-bootstrap"
@@ -299,12 +312,12 @@ jobs:
       # a ready directory through SHERPA_ONNX_LIB_DIR so it never touches the
       # network.
       - name: Download and verify the sherpa native runtime (Windows)
-        if: runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/fetch-sherpa-runtime.ps1 -Target win-x64-shared
 
       - name: Download and verify the sherpa native runtime (macOS)
-        if: runner.os == 'macOS'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'macOS'
         run: sh scripts/fetch-sherpa-runtime.sh osx-arm64-static
 
       # `tauri.windows.conf.json` declares `.tauri-native/windows/x64/*.dll`
@@ -320,7 +333,7 @@ jobs:
       # On its own, not the whole graph: a full `cargo build` is precisely the
       # step that fails when the DLLs are not staged.
       - name: Stage the sherpa native runtime (Windows)
-        if: runner.os == 'Windows'
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
         shell: pwsh
         working-directory: desktop/src-tauri
         env:
@@ -365,64 +378,50 @@ jobs:
       # cost 16 minutes out of 23, catching nothing beyond clippy except
       # codegen and link failures. Do not drop `--all-targets`.
       - name: Clippy (deny warnings)
+        if: needs.changes.outputs.app != 'false'
         continue-on-error: ${{ github.event_name == 'push' }}
         working-directory: desktop/src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Build
+        if: needs.changes.outputs.app != 'false'
         working-directory: desktop/src-tauri
         run: cargo build --locked --verbose
 
       - name: Verify compiled Whisper CPU baseline
-        if: github.event_name != 'push'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         run: node scripts/check-ggml-baseline.mjs desktop/src-tauri/target
 
       - name: Test model benchmark arguments
-        if: github.event_name != 'push'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --example model_benchmark
 
       - name: Test
-        if: github.event_name != 'push'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --verbose
 
       # Include dev-dependencies in the shared cache without running tests or
       # downloading speech models again after the PR has passed.
       - name: Build test dependencies for shared cache
-        if: github.event_name == 'push'
+        if: needs.changes.outputs.app != 'false' && github.event_name == 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --no-run
 
       - name: Check embedded macOS native runtime
-        if: github.event_name != 'push' && runner.os == 'macOS'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         run: sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/Sotto
 
       - name: Whisper download and speech inference smoke test
-        if: github.event_name != 'push'
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --test test_whisper_engine -- --ignored --nocapture
 
       - name: Sherpa download and inference smoke test
-        if: github.event_name != 'push' && (runner.os == 'macOS' || runner.os == 'Windows')
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && (runner.os == 'macOS' || runner.os == 'Windows')
         working-directory: desktop/src-tauri
         run: cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
-
-  # A matrix job skipped by `if:` never expands its matrix: it reports one
-  # check literally named `Build + test (${{ matrix.os }})`, and the three
-  # required per-OS contexts stay pending forever. On site/-only pull requests
-  # this job reports them instead, under the same names, without building.
-  build-test-skipped:
-    name: Build + test (${{ matrix.os }})
-    needs: changes
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.app == 'false' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    strategy:
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    steps:
-      - run: echo 'site/-only changes — the application build is not needed.'
 
   frontend-test:
     name: TypeScript typecheck + build
@@ -436,7 +435,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
 
@@ -513,7 +512,7 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
 
