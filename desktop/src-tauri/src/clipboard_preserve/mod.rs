@@ -280,6 +280,11 @@ type NativePreserver = Preserver<SnapshotOf<native::Clipboard>, StampOf<native::
 
 static STATE: std::sync::Mutex<NativePreserver> = std::sync::Mutex::new(Preserver::new());
 
+pub(crate) enum PasteError {
+    Prepare(String),
+    Send(String),
+}
+
 /// Run `paste` with `text` on the clipboard, then put the user's contents
 /// back. Runs inside `run_delivery`, like `clipboard::paste_text`.
 ///
@@ -290,12 +295,12 @@ static STATE: std::sync::Mutex<NativePreserver> = std::sync::Mutex::new(Preserve
 /// fails. Off when the text has no other copy: it is then left on the
 /// clipboard to paste by hand. The capture stays pending, so the next
 /// preserving paste over that text still puts the user's contents back.
-pub fn paste_preserving(
+pub(crate) fn paste_preserving(
     app: &AppHandle,
     text: &str,
     restore_after_failure: bool,
     paste: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), PasteError> {
     let store = native::Clipboard::new(app);
     let begun = crate::mutex_recover::lock(&STATE).begin(&store, text);
     let generation = match begun {
@@ -304,9 +309,9 @@ pub fn paste_preserving(
             if let Some(generation) = retry {
                 schedule_restore(app, generation, 1);
             }
-            return Err(format!(
+            return Err(PasteError::Prepare(format!(
                 "could not prepare the clipboard, nothing pasted: {error}"
-            ));
+            )));
         }
     };
     // Dropped on every way out of `paste`, a panic included.
@@ -319,7 +324,7 @@ pub fn paste_preserving(
     if result.is_err() && !restore_after_failure {
         restore.armed = false;
     }
-    result
+    result.map_err(PasteError::Send)
 }
 
 struct ScheduledRestore {

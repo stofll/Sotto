@@ -61,6 +61,33 @@ def test_preserve_clipboard_is_independent_of_auto_paste(app, page):
     ).not_to_be_checked()
 
 
+@pytest.mark.parametrize(
+    "locale,theme,title,dismiss",
+    [
+        ("ru", "dark", "Несохранённая диктовка", "Закрыть уведомление"),
+        ("en", "light", "Unsaved dictation", "Dismiss notification"),
+    ],
+)
+def test_unsaved_dictation_can_be_recovered(app, page, locale, theme, title, dismiss):
+    ui = app(config={"ui_language": locale, "theme": theme})
+    text = "Синтетическая диктовка. A second line.\nИ ещё одна строка."
+    ui.emit("dictation-recovery", text)
+
+    main = page.get_by_role("main")
+    disclosure = main.get_by_text(title, exact=True)
+    expect(disclosure).to_be_visible()
+    recovered = main.get_by_role("textbox", name=title)
+    expect(recovered).to_be_hidden()
+    disclosure.focus()
+    expect(disclosure).to_be_focused()
+    disclosure.press("Enter")
+    expect(recovered).to_be_visible()
+    expect(recovered).to_have_value(text)
+    expect(recovered).not_to_be_editable()
+    main.get_by_role("button", name=dismiss).click()
+    expect(disclosure).to_have_count(0)
+
+
 def test_setting_failure_and_retry(app, page):
     ui = app()
     ui.queue("save_config", {"error": "Synthetic disk full"})

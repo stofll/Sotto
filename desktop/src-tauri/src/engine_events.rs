@@ -399,10 +399,20 @@ impl Dispatcher {
                     );
                     paste.telemetry.record(&recorder, length, success);
                 }
-                Err(e) => {
+                Err(crate::clipboard::DeliveryError {
+                    message: e,
+                    recovery_text,
+                }) => {
                     log::error!("paste failed: {e}");
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
-                    let cause = if history_unsaved {
+                    let recovery_available = recovery_text.is_some_and(|text| {
+                        app.emit_to("main", "dictation-recovery", text).is_ok()
+                    });
+                    let cause = if recovery_available {
+                        crate::ui_text::t(
+                            "Не удалось сохранить текст в историю. Откройте Sotto, чтобы скопировать диктовку.",
+                        )
+                    } else if history_unsaved {
                         crate::ui_text::t(
                             "Не удалось сохранить текст в историю или скопировать его.",
                         )

@@ -583,6 +583,7 @@ export const en: Record<string, string | string[]> = {
   "Не удалось загрузить модель. Откройте раздел «Модели» и попробуйте снова.":
     "Could not load the model. Open Models and try again.",
   "Не удалось вставить текст в активное окно.": "Could not insert the text into the active window.",
+  "Несохранённая диктовка": "Unsaved dictation",
   "Не удалось скопировать.": "Could not copy.",
   "Не удалось скопировать. Скопируйте текст вручную.": "Could not copy. Please copy the text manually.",
   "Не загрузилось при старте — {p0}": "Failed to load at startup — {p0}",

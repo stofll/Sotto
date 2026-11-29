@@ -187,6 +187,7 @@ export function MainWindow() {
   // Release notes wait for the next launch once the introduction was shown.
   const [introductionShown, setIntroductionShown] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recoveryText, setRecoveryText] = useState<string | null>(null);
   const [recordingState, setRecordingState] = useState<RecordingState>("idle");
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
   const [autoCollapsed, setAutoCollapsed] = useState(() =>
@@ -307,6 +308,9 @@ export function MainWindow() {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
+    unlisteners.push(subscribe<string>("dictation-recovery", (text) => {
+      if (mounted) setRecoveryText(text);
+    }));
     // Native `app-error` events with `kind === "permission"` carry
     // a TCC-denial hint (macOS Privacy panes). We surface them as a dedicated
     // dismissable banner with a deep-link into System Settings, instead of
@@ -524,6 +528,15 @@ export function MainWindow() {
           {!onboardingActive && <Sidebar tab={tab} onTab={setTab} recordingState={recordingState} pipelineMode={config?.ai_processing?.pipeline_mode} loadedModel={actualModelLabel(runtime, "")} loadsOnDemand={runtime?.model_loads_on_demand} theme={theme} onToggleTheme={() => void toggleTheme()} downloadProgress={downloadProgress} collapsed={collapsed}/>}
           <main className="win__main" data-testid="main-content">
             {!loading && !onboardingActive && <AccessibilityNotice/>}
+            {recoveryText !== null && <Card pad="rows" className="window-banner window-banner--stacked">
+              <details className="window-banner__copy">
+                <summary>{t("Несохранённая диктовка")}</summary>
+                <textarea className="field" aria-label={t("Несохранённая диктовка")} rows={3} value={recoveryText} readOnly/>
+              </details>
+              <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => setRecoveryText(null)}>
+                <Icon name="x" size={14}/>
+              </button>
+            </Card>}
             {permissions.length > 0 && permissions.map((p) => (
               <Card key={p.permission} pad="rows" className="window-banner window-banner--stacked permission-notice">
                 <div className="window-banner__copy" role="alert">
