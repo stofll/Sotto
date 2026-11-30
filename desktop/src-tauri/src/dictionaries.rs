@@ -32,7 +32,7 @@ pub struct DictionaryAnalysis {
 const MAX_ACTIVE_USER_TERMS: usize = 5_000;
 const MAX_TERM_CHARS: usize = 128;
 const MAX_TERM_WORDS: usize = 8;
-const MAX_DICTIONARY_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DICTIONARY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// Portable content only: local IDs, enabled state and spelling choices stay
 /// with the installation that imports the file.
@@ -46,9 +46,9 @@ struct DictionaryFile {
 }
 
 pub(crate) fn dictionary_export_content(content: &str) -> Result<String, String> {
-    if content.len() > MAX_DICTIONARY_FILE_BYTES {
+    if content.len() > MAX_DICTIONARY_JSON_BYTES {
         return Err(crate::ui_text::t(
-            "Файл словаря должен быть не больше 2 МиБ.",
+            "JSON-файл словаря должен быть не больше 16 МиБ.",
         ));
     }
     let dictionary: DictionaryFile = serde_json::from_str(content).map_err(|_| {
@@ -81,10 +81,9 @@ pub(crate) fn dictionary_export_content(content: &str) -> Result<String, String>
     // truncates its terms or changes their spelling/order.
     let output = serde_json::to_string_pretty(&dictionary)
         .map_err(|_| crate::ui_text::t("Не удалось подготовить файл словаря."))?;
-    if output.len() > MAX_DICTIONARY_FILE_BYTES {
-        return Err(crate::ui_text::t(
-            "Файл словаря должен быть не больше 2 МиБ.",
-        ));
+    if output.len() > MAX_DICTIONARY_JSON_BYTES {
+        // The validated IPC payload already fits the JSON import limit.
+        return Ok(content.to_owned());
     }
     Ok(output)
 }
@@ -548,8 +547,19 @@ mod tests {
             assert!(dictionary_export_content(&invalid.to_string()).is_err());
         }
         let mut oversized = valid;
-        oversized["description"] = json!("x".repeat(MAX_DICTIONARY_FILE_BYTES));
+        oversized["description"] = json!("x".repeat(MAX_DICTIONARY_JSON_BYTES));
         assert!(dictionary_export_content(&oversized.to_string()).is_err());
+    }
+
+    #[test]
+    fn dictionary_export_accepts_a_near_limit_txt_set_as_json() {
+        let words: Vec<_> = (0..5000)
+            .map(|index| format!("{}{}{index:04}", "😀".repeat(100), "\\".repeat(14)))
+            .collect();
+        let content = json!({"version": 1, "name": "Terms", "description": "", "words": words});
+        assert!(content.to_string().len() > 2 * 1024 * 1024);
+        let exported = dictionary_export_content(&content.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), content);
     }
 
     #[test]

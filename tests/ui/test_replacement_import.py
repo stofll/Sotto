@@ -279,6 +279,37 @@ def test_import_uses_current_rules_and_preserves_its_draft_on_config_refresh(app
     assert replacement_saves(ui) == []
 
 
+def test_native_save_conflict_preserves_the_draft_and_loads_current_rules(app, page):
+    original = rule("original", "Original")
+    legacy = {"legacy": "Older spelling"}
+    ui = app(config={"replacement_rules": [original], "replacements": legacy})
+    open_replacements(ui, page)
+    replacement = page.get_by_label("на что заменить", exact=True)
+    replacement.fill("My draft")
+
+    newer = ui.state()["config"]
+    newer["replacement_rules"] = [rule("original", "Saved elsewhere")]
+    page.evaluate("config => window.__sottoTest.state.config = config", newer)
+    ui.queue("save_config", {"error": "stale_replacement_rules"})
+    save = page.get_by_role("button", name="Сохранить", exact=True)
+    save.click()
+    expect(page.get_by_role("alert")).to_contain_text(
+        "Правила замен изменились в другом окне"
+    )
+    expect(save).to_be_disabled()
+    expect(replacement).to_have_value("My draft")
+    assert replacement_saves(ui)[0]["args"]["replacementBaseline"] == [
+        [original],
+        legacy,
+    ]
+    assert ui.state()["config"]["replacement_rules"] == newer["replacement_rules"]
+
+    ui.nav("settings")
+    ui.nav("text")
+    expect(replacement).to_have_value("Saved elsewhere")
+    expect(save).to_have_count(0)
+
+
 @pytest.mark.parametrize(
     "content,error",
     [

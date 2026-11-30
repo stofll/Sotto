@@ -40,6 +40,8 @@ const DEFAULT_HOTKEY: &str = "ctrl+shift+space";
 // The application permits one process, but settings and hotkey commands can
 // run concurrently. Serialize their entire read-modify-write operation.
 static CONFIG_WRITES: Mutex<()> = Mutex::new(());
+const STALE_REPLACEMENT_RULES: &str = "stale_replacement_rules";
+type ReplacementBaseline = (Value, Value);
 
 fn with_locked_config<T>(
     path: &Path,
@@ -513,12 +515,26 @@ fn persist_patch(
     current: &Config,
     path: &Path,
     patch: &Value,
+    replacement_baseline: Option<&ReplacementBaseline>,
     check: impl FnOnce(&Config) -> Result<(), String>,
     replace_binding: impl FnOnce(&str, &str) -> Result<crate::hotkey::BindingRollback, String>,
 ) -> Result<Config, String> {
     validate_onboarding_patch(patch)?;
+    if let Some((rules, legacy)) = replacement_baseline {
+        let stored = current.as_value();
+        if &stored["replacement_rules"] != rules || &stored["replacements"] != legacy {
+            return Err(STALE_REPLACEMENT_RULES.into());
+        }
+    }
     let mut candidate = current.clone();
     candidate.apply_merge_patch(patch)?;
+    if let Some(legacy) = patch
+        .get("replacements")
+        .filter(|_| replacement_baseline.is_some())
+    {
+        // Removed entries would survive the merge and reappear after deleting all rules.
+        candidate.set("replacements", legacy.clone())?;
+    }
     check(&candidate)?;
     validate(candidate.as_value())?;
     crate::dictionaries::validate_change(current.as_value(), candidate.as_value())?;
@@ -562,6 +578,8 @@ pub(crate) async fn get_config(app: AppHandle) -> Result<Value, String> {
 /// The frontend sends a partial config object
 /// (`patch`) which is merged per RFC 7396: null removes keys,
 /// scalars/arrays replace atomically, objects recurse.
+/// Replacement editor saves compare both rule representations with the
+/// draft's baseline and replace the legacy map as a whole.
 /// Changing `device` (CPU / GPU) additionally triggers a model reload:
 /// `use_gpu` is a *context* parameter in whisper.cpp, so it only takes
 /// effect when the context is created. Without the reload the setting
@@ -575,13 +593,21 @@ pub(crate) async fn save_config(
     app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
     patch: Value,
+    replacement_baseline: Option<ReplacementBaseline>,
 ) -> Result<Value, String> {
     let state = state.inner().clone();
     // Neither disk I/O nor waiting for a writer/native menu may block the UI
     // thread or an async runtime worker.
     tauri::async_runtime::spawn_blocking(move || {
         with_locked_config(&config_path(&app)?, |current_config, path| {
-            save_config_locked(&app, &state, current_config, path, patch)
+            save_config_locked(
+                &app,
+                &state,
+                current_config,
+                path,
+                patch,
+                replacement_baseline.as_ref(),
+            )
         })
     })
     .await
@@ -594,6 +620,7 @@ fn save_config_locked(
     current_config: &mut Config,
     path: &Path,
     patch: Value,
+    replacement_baseline: Option<&ReplacementBaseline>,
 ) -> Result<Value, String> {
     let device_before = resolve_device(current_config.as_value());
     let cloud_before = cloud_pipeline(current_config.as_value());
@@ -622,6 +649,7 @@ fn save_config_locked(
         current_config,
         path,
         &patch,
+        replacement_baseline,
         check_loaded_model,
         |old, new| crate::hotkey::re_register_with_rollback(app, state, old, new),
     )?
@@ -843,6 +871,7 @@ mod tests {
                 config,
                 path,
                 &json!({ "hotkey": hotkey }),
+                None,
                 |_| Ok(()),
                 replace_binding,
             )
@@ -966,6 +995,54 @@ mod tests {
     }
 
     #[test]
+    fn replacement_save_compares_the_disk_baseline_and_replaces_the_legacy_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let old_rules = json!([{"find": "old", "replace": "Old"}]);
+        let old_legacy = json!({"old": "Old"});
+        fs::write(
+            &path,
+            json!({"replacement_rules": old_rules, "replacements": old_legacy}).to_string(),
+        )
+        .unwrap();
+        let save = |baseline: &ReplacementBaseline| {
+            with_locked_config(&path, |config, path| {
+                persist_patch(
+                    config,
+                    path,
+                    &json!({"replacement_rules": [], "replacements": {}}),
+                    Some(baseline),
+                    |_| Ok(()),
+                    |_, _| panic!("must not rebind"),
+                )
+                .map(|saved| saved.as_value().clone())
+            })
+        };
+
+        let new_rules = json!([{"find": "new", "replace": "New"}]);
+        let updated = save_with_merge_patch_at(
+            &path,
+            json!({"replacement_rules": new_rules, "replacements": {"new": "New"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            save(&(old_rules, old_legacy.clone())).unwrap_err(),
+            STALE_REPLACEMENT_RULES
+        );
+        assert_eq!(
+            save(&(new_rules.clone(), old_legacy)).unwrap_err(),
+            STALE_REPLACEMENT_RULES
+        );
+        assert_eq!(Config::load_at(&path).unwrap().as_value(), &updated);
+
+        save_with_merge_patch_at(&path, json!({"theme": "light"})).unwrap();
+        let saved = save(&(new_rules, updated["replacements"].clone())).unwrap();
+        assert_eq!(saved["replacement_rules"], json!([]));
+        assert_eq!(saved["replacements"], json!({}));
+        assert_eq!(saved["theme"], "light");
+    }
+
+    #[test]
     fn a_refused_patch_neither_rebinds_nor_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
@@ -973,7 +1050,7 @@ mod tests {
         fs::write(&path, original.to_string()).unwrap();
         let save = |patch: Value, check: fn(&Config) -> Result<(), String>| {
             with_locked_config(&path, |config, path| {
-                persist_patch(config, path, &patch, check, |_, _| {
+                persist_patch(config, path, &patch, None, check, |_, _| {
                     panic!("must not rebind")
                 })
                 .map(|saved| saved.as_value().clone())

@@ -1574,6 +1574,7 @@ export const en: Record<string, string | string[]> = {
   "удалить совпадение": "delete the match",
   "Файл словаря": "Dictionary file",
   "Файл словаря должен быть не больше 2 МиБ.": "The dictionary file must be no larger than 2 MiB.",
+  "JSON-файл словаря должен быть не больше 16 МиБ.": "The dictionary JSON file must be no larger than 16 MiB.",
   "Чтение…": "Reading…",
   "JSON словаря должен содержать version: 1, name, description и массив строк words.": "Dictionary JSON must contain version: 1, name, description and a words array of strings.",
   "JSON в UTF-8, до 2 МиБ: объект с replacement_rules, массив правил или словарь «поиск»: «замена». Пустая замена удаляет совпадение.": "UTF-8 JSON, up to 2 MiB: an object with replacement_rules, a rule array, or a search-to-replacement map. An empty replacement deletes the match.",
@@ -1583,5 +1584,5 @@ export const en: Record<string, string | string[]> = {
   "Файл правил не должен превышать 2 МиБ.": "The rules file must be no larger than 2 MiB.",
   "Не удалось открыть импорт правил. Черновик остался в редакторе; закройте окно импорта, сохраните или экспортируйте правила и перезапустите Sotto.": "Could not open the rule importer. Your draft remains in the editor; close the import dialog, save or export your rules, and restart Sotto.",
   "Правила замен изменились в другом окне. Экспортируйте несохранённые правила и откройте страницу «Текст» заново.": "Replacement rules changed in another window. Export your unsaved rules and reopen the Text page.",
-  "TXT: один термин в строке, UTF-8. JSON: экспортированный набор версии 1. До 2 МиБ.": "TXT: one term per line, UTF-8. JSON: an exported version 1 set. Up to 2 MiB.",
+  "UTF-8. TXT до 2 МиБ, один термин в строке. JSON до 16 МиБ, набор версии 1.": "UTF-8. TXT up to 2 MiB, one term per line. Version 1 JSON up to 16 MiB.",
 };

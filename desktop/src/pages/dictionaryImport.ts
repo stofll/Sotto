@@ -1,7 +1,9 @@
 import type { DictionarySet } from "../bridge/types";
 import { t } from "../i18n";
 
-export const MAX_DICTIONARY_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_DICTIONARY_TXT_BYTES = 2 * 1024 * 1024;
+// A TXT term can expand when JSON adds quotes, separators and escape sequences.
+export const MAX_DICTIONARY_JSON_BYTES = 16 * 1024 * 1024;
 
 export type DictionaryImport = {
   name: string;
@@ -11,7 +13,7 @@ export type DictionaryImport = {
   duplicates: number;
 };
 
-type ImportProblem = "size" | "encoding" | "format" | "json" | "version" | "schema" | "name" | "empty" | "term" | "linebreak" | "length" | "word_count";
+type ImportProblem = "size" | "json_size" | "encoding" | "format" | "json" | "version" | "schema" | "name" | "empty" | "term" | "linebreak" | "length" | "word_count";
 
 export class DictionaryImportError extends Error {
   constructor(readonly problem: ImportProblem, readonly position?: number) {
@@ -24,6 +26,7 @@ export function dictionaryImportErrorMessage(error: unknown): string {
   const position = { position: error.position ?? 0 };
   switch (error.problem) {
     case "size": return t("Файл словаря должен быть не больше 2 МиБ.");
+    case "json_size": return t("JSON-файл словаря должен быть не больше 16 МиБ.");
     case "encoding": return t("Не удалось прочитать текст в UTF-8. Сохраните файл в кодировке UTF-8 и повторите импорт.");
     case "format": return t("Выберите файл .txt или .json.");
     case "json": return t("Некорректный JSON. Проверьте синтаксис файла и повторите импорт.");
@@ -47,9 +50,16 @@ function validateTerm(value: unknown, position: number): string {
   return term;
 }
 
+function checkDictionarySize(bytes: number, filename: string): void {
+  const json = /\.json$/i.test(filename);
+  if (bytes > (json ? MAX_DICTIONARY_JSON_BYTES : MAX_DICTIONARY_TXT_BYTES)) {
+    throw new DictionaryImportError(json ? "json_size" : "size");
+  }
+}
+
 /** Terms stay in file order; case variants need the library's spelling choice. */
 export function parseDictionaryImport(text: string, filename: string): DictionaryImport {
-  if (new TextEncoder().encode(text).length > MAX_DICTIONARY_FILE_BYTES) throw new DictionaryImportError("size");
+  checkDictionarySize(new TextEncoder().encode(text).length, filename);
   const contents = text.replace(/^\uFEFF/u, "");
   let name = filename.replace(/\.(?:txt|json)$/i, "").trim();
   let description = "";
@@ -75,7 +85,7 @@ export function parseDictionaryImport(text: string, filename: string): Dictionar
 }
 
 export async function readDictionaryFile(file: Pick<File, "name" | "size" | "arrayBuffer">): Promise<DictionaryImport> {
-  if (file.size > MAX_DICTIONARY_FILE_BYTES) throw new DictionaryImportError("size");
+  checkDictionarySize(file.size, file.name);
   const bytes = await file.arrayBuffer();
   let text: string;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw new DictionaryImportError("encoding"); }
@@ -90,5 +100,5 @@ export function mergeDictionaryImport(current: string[], imported: DictionaryImp
 
 /** IDs and activation belong to this installation, never to an exchanged set. */
 export function serializeDictionarySet(set: Pick<DictionarySet, "name" | "description" | "words">): string {
-  return JSON.stringify({ version: 1, name: set.name, description: set.description, words: set.words }, null, 2);
+  return JSON.stringify({ version: 1, name: set.name, description: set.description, words: set.words });
 }

@@ -358,7 +358,7 @@ function DictionaryDialog({ session, formatting, onSave, onClose }: { session: S
             <label className="dictionary-label">{t("Описание (необязательно)")}<input className="field" value={entry.description} onChange={(event) => setEntry({ ...entry, description: event.target.value })}/></label>
             <label className="dictionary-label"><span className="dictionary-term-heading"><span>{t("Термины")}</span><span className="dictionary-note" aria-hidden="true">{parsedWords.length}</span></span><textarea aria-label={t("Термины")} className="field mono dictionary-words" value={words} onChange={(event) => setWords(event.target.value)} placeholder={t("например: Tauri\nClaude Code")}/></label>
             <div className="dictionary-toolbar"><p className="dictionary-note">{t("По одному слову или фразе в строке. Запятые остаются частью термина.")}</p><button type="button" className="btn btn--ghost btn--sm" disabled={stale} onClick={() => fileRef.current?.click()}><Icon name="folder" size={12}/>{reading ? t("Чтение…") : t("Добавить из файла")}</button></div>
-            <p className="dictionary-note">{t("TXT: один термин в строке, UTF-8. JSON: экспортированный набор версии 1. До 2 МиБ.")}</p>
+            <p className="dictionary-note">{t("UTF-8. TXT до 2 МиБ, один термин в строке. JSON до 16 МиБ, набор версии 1.")}</p>
             {importSummary && <ImportNotice summary={importSummary} newSet={Boolean(session.create)}/>}
             <p className="dictionary-note">{t("Термин — до 128 символов и 8 слов. Во всех активных пользовательских наборах — до 5000 разных терминов.")}</p>
           </> : !session.draft && <>

@@ -198,7 +198,7 @@ fn en(key: &str) -> Option<&'static str> {
         "В активных пользовательских словарях допускается не более 5000 разных терминов." => {
             "Active personal dictionaries may contain at most 5,000 distinct terms."
         }
-        "Файл словаря должен быть не больше 2 МиБ." => "The dictionary file must be no larger than 2 MiB.",
+        "JSON-файл словаря должен быть не больше 16 МиБ." => "The dictionary JSON file must be no larger than 16 MiB.",
         "Некорректный JSON словаря. Ожидаются version, name, description и words." => {
             "Invalid dictionary JSON. Expected version, name, description and words."
         }

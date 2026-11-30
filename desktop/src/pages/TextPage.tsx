@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "../bridge";
+import { STALE_REPLACEMENT_RULES, type ReplacementBaseline, type SaveConfigChange } from "../bridge/config";
 import type { ConfigResult, DictionaryMatch, PreviewFormatResult, PreviewReplacementsResult, ReplacementMatchMode, ReplacementRule, TextFormattingConfig } from "../bridge/types";
 import { Card, PageHeader, Segmented, Switch } from "../components/Shell";
 import { Icon } from "../components/Icon";
@@ -26,7 +27,11 @@ function replacementRulesFromConfig(config: ConfigResult | null): ReplacementRul
   return Object.entries(config?.replacements ?? {}).map(([find, replace]) => ({ ...makeReplacementRule(find, replace), id: `legacy-${find}` }));
 }
 
-const replacementConfigKey = (config: ConfigResult | null) => JSON.stringify([config?.replacement_rules ?? [], config?.replacements ?? {}]);
+function replacementBaseline(config: ConfigResult | null): ReplacementBaseline {
+  return [config?.replacement_rules ?? null, config?.replacements ?? null];
+}
+
+const replacementConfigKey = (config: ConfigResult | null) => JSON.stringify(replacementBaseline(config));
 
 function replacementRulesToLegacyRecord(rules: ReplacementRule[]): Record<string, string> {
   const result: Record<string, string> = Object.create(null);
@@ -168,7 +173,7 @@ const TEXT_FOLDS_KEY = "sotto.text.folds.v2";
  * `preview_format` already applied the replacements — that is, the preview on
  * «Форматирование» showed a result its own switches did not explain. Here there
  * is one pass and one preview. */
-export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraftChange }: { config: ConfigResult | null; onConfigChanged: (partial: Partial<ConfigResult>, onError?: (message: string) => void) => Promise<ConfigResult | null>; previewDraft: string | null; onPreviewDraftChange: (text: string) => void }) {
+export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraftChange }: { config: ConfigResult | null; onConfigChanged: SaveConfigChange; previewDraft: string | null; onPreviewDraftChange: (text: string) => void }) {
   // ── Cleanup and dictionaries: saved immediately, no draft ──────────────
   const formatting = normalizeTextFormatting(config);
   const [newParasite, setNewParasite] = useState("");
@@ -201,7 +206,8 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   const [exportState, setExportState] = useState<"idle" | "saving" | "failed">("idle");
   const [savingRules, setSavingRules] = useState(false);
   const [saved, setSaved] = useState(true);
-  const staleRules = !saved && rulesBaseline !== configRulesKey;
+  const [saveConflict, setSaveConflict] = useState(false);
+  const staleRules = !saved && (saveConflict || rulesBaseline !== configRulesKey);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importSequence = useRef(0);
   const [importFile, setImportFile] = useState<{ file: File; sequence: number } | null>(null);
@@ -410,11 +416,14 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
     setFormError(null);
     setSavingRules(true);
     try {
-      // A rejected save never lands here: onConfigChanged reports backend
-      // failures in the window-wide banner and answers null. So only a config
-      // that actually came back may mark the rules saved — the page keeps the
-      // unsaved state and an enabled button for a retry.
-      const result = await onConfigChanged({ replacement_rules: nextRules, replacements: replacementRulesToLegacyRecord(nextRules) });
+      const result = await onConfigChanged(
+        { replacement_rules: nextRules, replacements: replacementRulesToLegacyRecord(nextRules) },
+        (message) => {
+          if (message === STALE_REPLACEMENT_RULES) setSaveConflict(true);
+          else setFormError(message);
+        },
+        replacementBaseline(config),
+      );
       if (result) {
         setRules(replacementRulesFromConfig(result));
         setRulesBaseline(replacementConfigKey(result));

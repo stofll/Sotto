@@ -38,6 +38,8 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | `8,8 мм` | `8,8 мм` |
 | `8/8 мм` | `8/8 мм` |
 | `перешли с 5 на 8 мм` | `перешли с 5 на 8 мм` |
+| `перешли с 5 на 8 на 10 мм` | `перешли с 5 на 8 на 10 мм` |
+| `размер 0 запятая007 на 2 мм` | `размер 0,007 х 2 мм` |
 | `умножить восемь на восемь` with only dimensions enabled | unchanged |
 
 A recognizer comma before the third `на` is accepted in explicit size phrases with a single length unit after the final axis. Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases retain their original structure. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
@@ -66,7 +68,7 @@ An enabled replacement rule protects its actual input matches from local number 
 
 When optional LLM processing is enabled for dictation, files or history retries, accepted answers pass through the chosen punctuation-removal policy as a final step. A delayed answer uses the settings captured when its request began. This final policy can also remove punctuation that a replacement supplied earlier. The separate AI prompt-testing tools continue to show the AI's result rather than applying the local dictation policy.
 
-The LLM fidelity check compares signed decimal values, explicit dimension shapes, and recognized measurements, including ranges and compound units. It rejects changes such as `−1,5 → 1,5`, `1,5 мл/ч → 1,5 мл/мин`, `1–5 ЕД → 15 ЕД` or `с 5 на 8 мм → с 5 х 8 мм`. For Russian dictation it also checks that newly written measurements have a spoken counterpart. Equivalent decimal separators and supported unit spellings are accepted. A rejected answer falls back to the local text and remains visible as a rejected variant in history.
+The LLM fidelity check compares signed decimal values, explicit dimension shapes, and recognized measurements, including ranges and compound units. It rejects changes such as `−1,5 → 1,5`, `1,5 мл/ч → 1,5 мл/мин`, `1–5 ЕД → 15 ЕД` or `с 5 на 8 мм → с 5 х 8 мм`. It also rejects newly written measurements unless Sotto can recognize their spoken equivalents in Russian. Equivalent decimal separators, supported unit spellings and nonbreaking spaces are accepted. A rejected answer falls back to the local text and remains visible as a rejected variant in history.
 
 ## Testing a new configuration
 

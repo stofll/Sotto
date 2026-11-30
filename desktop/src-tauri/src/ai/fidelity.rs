@@ -254,8 +254,8 @@ fn digits_survive(input: &str, output: &str) -> bool {
 // need a stricter check: 8,8 mm, 8 x 8 mm and 88 mm carry different values.
 const MEASURED_NUMBER: &str =
     r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,][0-9]+)?";
-const DIMENSION_SEPARATOR: &str = r"[ \t]*(?:[xх×]|на)[ \t]*";
-const RANGE_SEPARATOR: &str = r"[ \t]*[–—−-][ \t]*";
+const DIMENSION_SEPARATOR: &str = r"[\p{Zs}\t]*(?:[xх×]|на)[\p{Zs}\t]*";
+const RANGE_SEPARATOR: &str = r"[\p{Zs}\t]*[–—−-][\p{Zs}\t]*";
 const UNIT_SPELLING: &str = r"[\p{L}%]+(?:\^?[23]|[²³])?";
 
 static SEPARATED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -264,7 +264,7 @@ static SEPARATED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static MEASUREMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{RANGE_SEPARATOR}{MEASURED_NUMBER}|(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{1,2}})?)[ \t]*(?P<unit>{UNIT_SPELLING}(?:[ \t]*/[ \t]*{UNIT_SPELLING})?)"))
+    Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{RANGE_SEPARATOR}{MEASURED_NUMBER}|(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{1,2}})?)[\p{{Zs}}\t]*(?P<unit>{UNIT_SPELLING}(?:[\p{{Zs}}\t]*/[\p{{Zs}}\t]*{UNIT_SPELLING})?)"))
         .expect("valid measurement fidelity pattern")
 });
 
@@ -359,9 +359,9 @@ fn previous_word(text: &str, offset: usize) -> Option<String> {
 fn amount_shape(text: &str, amount: regex::Match<'_>) -> String {
     let spelling = amount.as_str().to_lowercase();
     let value = canonical_amount(&spelling);
-    // «С 5 на 8 мм» is a transition. Canonicalizing its «на» as «х»
+    // «С 5 на 8 мм» can be a transition. Canonicalizing its «на» as «х»
     // would silently accept an answer that changes it to a dimension.
-    if spelling.matches("на").count() == 1
+    if spelling.contains("на")
         && !spelling.contains(['x', 'х', '×'])
         && matches!(
             previous_word(text, amount.start()).as_deref(),
@@ -452,12 +452,9 @@ fn measurements_survive(input: &str, output: &str) -> bool {
     {
         return false;
     }
-    if source.len() != answer.len() && has_cyrillic(input) {
-        // Extra written measurements are valid when their values were spoken.
-        let normalized = crate::formatter::normalize_spoken_numbers(input);
-        return measurements(&normalized) == answer;
-    }
-    true
+    source.len() == answer.len()
+        || (has_cyrillic(input)
+            && measurements(&crate::formatter::normalize_spoken_numbers(input)) == answer)
 }
 
 fn has_cyrillic(text: &str) -> bool {
@@ -758,6 +755,13 @@ mod tests {
             ("размерами 8 на 8", "Размерами 8 × 8."),
             ("объём 5 см³", "Объём 5 cm^3."),
             ("концентрация 5 мг/мл", "Концентрация 5 mg/ml."),
+            ("dose 5 mg", "Dose 5 mg."),
+            ("доза 5 мг", "Доза 5\u{00a0}мг."),
+            ("доза 5 мг", "Доза 5\u{202f}мг."),
+            (
+                "скорость 1,5 мл/ч",
+                "Скорость 1.5\u{202f}мл\u{00a0}/\u{00a0}ч.",
+            ),
         ] {
             assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
         }
@@ -774,6 +778,7 @@ mod tests {
             ("плотность 7 кг/м³", "Плотность 7 кг/м²."),
             ("значение 1–5 ЕД", "Значение 15 ЕД."),
             ("перешли с 5 на 8 мм", "Перешли с 5 х 8 мм."),
+            ("перешли с 5 на 8 на 10 мм", "Перешли с 5 х 8 х 10 мм."),
             (
                 "перешли с 5 х 8 мм на другой размер",
                 "Перешли с 5 на 8 мм на другой размер.",
@@ -783,6 +788,8 @@ mod tests {
             ("доза 5 мг", "Доза 5 мг и 50 мг."),
             ("5 мг", "5 мг и 50 мг."),
             ("указали дозу", "Указали дозу 5 мг."),
+            ("dose 5 mg", "Dose 5 mg and 50 mg."),
+            ("доза 5 мг", "Доза 5\nмг."),
         ] {
             assert_eq!(
                 altered_meaning(input, output),

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MAX_DICTIONARY_FILE_BYTES, mergeDictionaryImport, parseDictionaryImport, readDictionaryFile, serializeDictionarySet } from "./dictionaryImport";
+import { MAX_DICTIONARY_JSON_BYTES, MAX_DICTIONARY_TXT_BYTES, mergeDictionaryImport, parseDictionaryImport, readDictionaryFile, serializeDictionarySet } from "./dictionaryImport";
 import { parseDictionaryWords } from "./dictionarySets";
 
 function json(words: unknown, patch: Record<string, unknown> = {}): string {
@@ -27,6 +27,14 @@ describe("dictionary file import", () => {
     expect(JSON.parse(content)).toEqual({ version: 1, name: set.name, description: set.description, words: set.words });
     expect(parseDictionaryImport(content, "terms.json")).toEqual({ name: set.name, description: set.description, words: set.words, total: 3, duplicates: 0 });
     expect(parseDictionaryImport(json([]), "empty.json").words).toEqual([]);
+  });
+
+  it("reimports a JSON export of a near-limit TXT dictionary with escaped terms", () => {
+    const words = Array.from({ length: 5000 }, (_, index) => "😀".repeat(100) + "\\".repeat(14) + String(index).padStart(4, "0"));
+    const imported = parseDictionaryImport(words.join("\n"), "terms.txt");
+    const content = serializeDictionarySet(imported);
+    expect(new TextEncoder().encode(content).length).toBeGreaterThan(MAX_DICTIONARY_TXT_BYTES);
+    expect(parseDictionaryImport(content, "export.json").words).toEqual(words);
   });
 
   it.each([
@@ -72,7 +80,8 @@ describe("dictionary file import", () => {
 
   it("rejects an oversized file before reading and invalid UTF-8 instead of silently changing terms", async () => {
     const arrayBuffer = vi.fn();
-    await expect(readDictionaryFile({ name: "terms.txt", size: MAX_DICTIONARY_FILE_BYTES + 1, arrayBuffer })).rejects.toMatchObject({ problem: "size" });
+    await expect(readDictionaryFile({ name: "terms.txt", size: MAX_DICTIONARY_TXT_BYTES + 1, arrayBuffer })).rejects.toMatchObject({ problem: "size" });
+    await expect(readDictionaryFile({ name: "terms.json", size: MAX_DICTIONARY_JSON_BYTES + 1, arrayBuffer })).rejects.toMatchObject({ problem: "json_size" });
     expect(arrayBuffer).not.toHaveBeenCalled();
     await expect(readDictionaryFile({ name: "terms.txt", size: 2, arrayBuffer: async () => new Uint8Array([0xff, 0xfe]).buffer })).rejects.toMatchObject({ problem: "encoding" });
     const bytes = new TextEncoder().encode("\uFEFFтермин\r\n");

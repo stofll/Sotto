@@ -15,6 +15,17 @@ fn assert_pipeline(config: &Value, input: &str, expected: &str) {
 
 #[test]
 fn removal_modes_override_final_period_and_keep_numeric_notation() {
+    let long_sentence = "Сначала мы осмотрели все детали и сверили размеры с чертежом потом аккуратно сложили инструменты и закрыли мастерскую до следующей смены";
+    let mut split_config = json!({"language": "ru", "text_formatting": {
+        "split_sentences": true,
+        "final_punctuation": true
+    }});
+    assert!(format_with_config_value(&split_config, long_sentence).contains(". Потом "));
+    for mode in ["no_sentence_breaks", "none"] {
+        split_config["text_formatting"]["punctuation_mode"] = json!(mode);
+        assert_pipeline(&split_config, long_sentence, long_sentence);
+    }
+
     for (mode, expected) in [
         (
             "no_sentence_breaks",
@@ -98,6 +109,11 @@ fn dimension_formatting_preserves_transitions_between_values() {
         ("сменили со 100 на 120 мм", "Сменили со 100 на 120 мм."),
         ("перешли с 5,5 на 8,5 мм", "Перешли с 5,5 на 8,5 мм."),
         ("перешли с 5 на8 мм", "Перешли с 5 на8 мм."),
+        ("перешли с 5 на 8 на 10 мм", "Перешли с 5 на 8 на 10 мм."),
+        (
+            "область размерами с 12 на 7 на 2 см",
+            "Область размерами с 12 х 7 х 2 см.",
+        ),
         ("взяли деталь 5 на 8 на 3 мм", "Взяли деталь 5 х 8 х 3 мм."),
         (
             "область размерами с 12 на7 на2 см",
@@ -107,6 +123,27 @@ fn dimension_formatting_preserves_transitions_between_values() {
     ] {
         assert_pipeline(&config, input, expected);
     }
+}
+
+#[test]
+fn duplicate_removal_preserves_comma_separated_code_digits() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "capitalize_sentences": false,
+        "final_punctuation": false
+    }});
+    assert_pipeline(
+        &config,
+        "код: восемь, восемь, восемь",
+        "код: восемь, восемь, восемь",
+    );
+    assert_eq!(
+        format_with_config_value(&config, "восемь, восемь, восемь"),
+        "восемь, восемь"
+    );
+    assert_eq!(
+        format_with_config_value(&config, "код: восемь,\nвосемь, восемь, восемь"),
+        "код: восемь,\nвосемь, восемь"
+    );
 }
 
 #[test]
