@@ -11,6 +11,9 @@
 //! the edits the prompt permits (filler removal, de-stuttering) subtract only
 //! a small share of them.
 
+use regex::Regex;
+use std::sync::LazyLock;
+
 /// Smallest share of the dictation's words we accept back.
 ///
 /// The model is allowed to delete: "э-э", stutters, false starts and
@@ -95,7 +98,10 @@ pub fn altered_meaning(input: &str, output: &str) -> Option<Alteration> {
     if negation_count(output) < negation_count(input) {
         return Some(Alteration::Negation);
     }
-    if !digits_survive(input, output) {
+    if !digits_survive(input, output)
+        || !decimals_survive(input, output)
+        || !measurements_survive(input, output)
+    {
         return Some(Alteration::Numbers);
     }
     if mostly_cyrillic(input) {
@@ -244,15 +250,235 @@ fn digits_survive(input: &str, output: &str) -> bool {
     reached[source.len()]
 }
 
+// Digit concatenation deliberately tolerates phone/grouping edits. Measurements
+// need a stricter check: 8,8 mm, 8 x 8 mm and 88 mm carry different values.
+const MEASURED_NUMBER: &str =
+    r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,][0-9]+)?";
+const DIMENSION_SEPARATOR: &str = r"[\p{Zs}\t]*(?:[xх×]|на)[\p{Zs}\t]*";
+const RANGE_SEPARATOR: &str = r"[\p{Zs}\t]*[–—−-][\p{Zs}\t]*";
+const UNIT_SPELLING: &str = r"[\p{L}%]+(?:\^?[23]|[²³])?";
+
+static SEPARATED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:[+−-][ \t]*)?[0-9]+(?:[ \u{00a0}\u{202f}][0-9]{3})*(?:[.,:][0-9]+)+")
+        .expect("valid separated number pattern")
+});
+
+static MEASUREMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)(?P<amount>{MEASURED_NUMBER}(?:{RANGE_SEPARATOR}{MEASURED_NUMBER}|(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{1,2}})?)[\p{{Zs}}\t]*(?P<unit>{UNIT_SPELLING}(?:[\p{{Zs}}\t]*/[\p{{Zs}}\t]*{UNIT_SPELLING})?)"))
+        .expect("valid measurement fidelity pattern")
+});
+
+static DIMENSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i){MEASURED_NUMBER}(?:{DIMENSION_SEPARATOR}{MEASURED_NUMBER}){{1,2}}"
+    ))
+    .expect("valid dimension fidelity pattern")
+});
+
+fn canonical_unit(unit: &str) -> Option<String> {
+    let lower = unit.trim().to_lowercase();
+    if let Some((numerator, denominator)) = lower.split_once('/') {
+        let numerator = canonical_unit(numerator)?;
+        let denominator = denominator.trim();
+        let denominator = match denominator {
+            "ч" | "час" | "часа" | "часов" | "h" | "hr" | "hour" | "hours" => {
+                "h".to_owned()
+            }
+            "мин" | "минута" | "минуту" | "минуты" | "минут" | "min" | "minute" | "minutes" => {
+                "min".to_owned()
+            }
+            "с" | "сек" | "секунда" | "секунду" | "секунды" | "секунд" | "s" | "second"
+            | "seconds" => "s".to_owned(),
+            _ => canonical_unit(denominator).unwrap_or_else(|| denominator.to_owned()),
+        };
+        return Some(format!("{numerator}/{denominator}"));
+    }
+    let (base, power) = if let Some(base) = lower.strip_suffix(['²', '2']) {
+        (base.trim_end_matches('^'), "2")
+    } else if let Some(base) = lower.strip_suffix(['³', '3']) {
+        (base.trim_end_matches('^'), "3")
+    } else {
+        (lower.as_str(), "")
+    };
+    let canonical = match base {
+        "мкм" | "µm" | "μm" | "микрометр" | "микрометра" | "микрометров" => {
+            "um"
+        }
+        "мм" | "mm" | "миллиметр" | "миллиметра" | "миллиметров" | "миллиметры" => {
+            "mm"
+        }
+        "см" | "cm" | "сантиметр" | "сантиметра" | "сантиметров" | "сантиметры" => {
+            "cm"
+        }
+        "м" | "m" | "метр" | "метра" | "метров" | "метры" => "m",
+        "км" | "km" | "километр" | "километра" | "километров" => "km",
+        "мкг" | "µg" | "μg" | "микрограмм" | "микрограмма" | "микрограммов" => {
+            "ug"
+        }
+        "мг" | "mg" | "миллиграмм" | "миллиграмма" | "миллиграммов" => {
+            "mg"
+        }
+        "г" | "g" | "грамм" | "грамма" | "граммов" => "g",
+        "кг" | "kg" | "килограмм" | "килограмма" | "килограммов" => {
+            "kg"
+        }
+        "мкл" | "µl" | "μl" | "микролитр" | "микролитра" | "микролитров" => {
+            "ul"
+        }
+        "мл" | "ml" | "миллилитр" | "миллилитра" | "миллилитров" => {
+            "ml"
+        }
+        "л" | "l" | "литр" | "литра" | "литров" => "l",
+        "ед" | "единица" | "единицу" | "единицы" | "единиц" => "unit",
+        "ме" | "iu" => "iu",
+        "%" | "процент" | "процента" | "процентов" => "%",
+        _ => return None,
+    };
+    Some(format!("{canonical}{power}"))
+}
+
+fn canonical_amount(amount: &str) -> String {
+    amount
+        .to_lowercase()
+        .replace("на", "х")
+        .replace(['x', '×'], "х")
+        .replace(',', ".")
+        .replace(['−', '–', '—'], "-")
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect()
+}
+
+fn previous_word(text: &str, offset: usize) -> Option<String> {
+    text[..offset]
+        .split_whitespace()
+        .next_back()
+        .map(str::to_lowercase)
+}
+
+fn amount_shape(text: &str, amount: regex::Match<'_>) -> String {
+    let spelling = amount.as_str().to_lowercase();
+    let value = canonical_amount(&spelling);
+    let spoken_separators = spelling.matches("на").count();
+    // The local formatter requires an explicit size cue for a three-axis
+    // phrase starting with «с» or «со».
+    if spoken_separators > 0
+        && !spelling.contains(['x', 'х', '×'])
+        && matches!(
+            previous_word(text, amount.start()).as_deref(),
+            Some("с" | "со")
+        )
+        && !(spoken_separators == 2
+            && !spelling.contains(['-', '−', '+'])
+            && crate::formatter::has_size_cue_before_transition(&text[..amount.start()]))
+    {
+        return value.replace('х', "на");
+    }
+    value
+}
+
+fn decimal_spelling<'a>(text: &str, number: regex::Match<'a>) -> &'a str {
+    let spelling = number.as_str();
+    // A hyphen after another number can be the range separator. Retain
+    // leading signs on standalone values with or without a written unit.
+    if let Some(unsigned) = spelling.strip_prefix(['-', '−']) {
+        if text[..number.start()]
+            .trim_end_matches([' ', '\t', '\u{00a0}', '\u{202f}'])
+            .ends_with(|c: char| c.is_ascii_digit())
+        {
+            return unsigned.trim_start();
+        }
+    }
+    spelling
+}
+
+fn clock_spelling(text: &str, number: regex::Match<'_>) -> Option<String> {
+    if !matches!(
+        previous_word(text, number.start()).as_deref(),
+        Some("в" | "к" | "at")
+    ) {
+        return None;
+    }
+    let (hour, minute) = number.as_str().split_once('.')?;
+    (hour.len() <= 2
+        && minute.len() == 2
+        && hour.parse::<u8>().is_ok_and(|h| h < 24)
+        && minute.parse::<u8>().is_ok_and(|m| m < 60))
+    .then(|| format!("{hour}:{minute}"))
+}
+
+fn decimals_survive(input: &str, output: &str) -> bool {
+    let mut remaining = SEPARATED_NUMBER.find_iter(output);
+    // Match the whole token before classifying it, so versions and dotted
+    // phone numbers don't contribute partial decimals.
+    SEPARATED_NUMBER
+        .find_iter(input)
+        .filter(|m| !m.as_str().contains(':') && m.as_str().matches(['.', ',']).count() == 1)
+        .all(|number| {
+            let decimal = canonical_amount(decimal_spelling(input, number));
+            let clock = clock_spelling(input, number);
+            remaining.any(|candidate| {
+                clock.as_deref() == Some(candidate.as_str())
+                    || canonical_amount(decimal_spelling(output, candidate)) == decimal
+            })
+        })
+}
+
+fn measurements(text: &str) -> Vec<(String, String)> {
+    MEASUREMENT
+        .captures_iter(text)
+        .filter_map(|captures| {
+            let unit = canonical_unit(&captures["unit"])?;
+            let amount = amount_shape(text, captures.name("amount")?);
+            Some((amount, unit))
+        })
+        .collect()
+}
+
+fn measurements_survive(input: &str, output: &str) -> bool {
+    let dimensions: Vec<_> = DIMENSION
+        .find_iter(output)
+        .map(|m| amount_shape(output, m))
+        .collect();
+    let source = measurements(input);
+    let answer = measurements(output);
+    let mut remaining = answer.iter();
+    let raw_shapes_survive = dimension_shapes_match(input, &dimensions)
+        && source
+            .iter()
+            .all(|measurement| remaining.any(|candidate| candidate == measurement));
+    if raw_shapes_survive && source.len() == answer.len() {
+        return true;
+    }
+    if !has_cyrillic(input) {
+        return false;
+    }
+    // A written axis can look like a standalone measurement until its spoken
+    // neighbors have been converted to digits.
+    let normalized = crate::formatter::normalize_spoken_numbers(input);
+    normalized != input
+        && (raw_shapes_survive || dimension_shapes_match(&normalized, &dimensions))
+        && measurements(&normalized) == answer
+}
+
+fn dimension_shapes_match(input: &str, dimensions: &[String]) -> bool {
+    DIMENSION
+        .find_iter(input)
+        .map(|amount| amount_shape(input, amount))
+        .eq(dimensions.iter().map(String::as_str))
+}
+
+fn has_cyrillic(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
+}
+
 /// In Russian dictation a Latin word is a name, a brand or a term — the words
 /// the prompt says to keep as written. In English text every word is Latin,
 /// and the edits the prompt allows would trip this check, so it stays off.
 fn mostly_cyrillic(text: &str) -> bool {
     let words = word_tokens(text);
-    let cyrillic = words
-        .iter()
-        .filter(|word| word.chars().any(|c| matches!(c, 'а'..='я' | 'ё')))
-        .count();
+    let cyrillic = words.iter().filter(|word| has_cyrillic(word)).count();
     cyrillic * 2 > words.len()
 }
 
@@ -480,6 +706,228 @@ mod tests {
     #[test]
     fn spelling_out_digits_from_words_is_allowed() {
         assert_eq!(altered_meaning("купи пять яблок", "Купи 5 яблок."), None);
+    }
+
+    #[test]
+    fn decimal_measurements_cannot_become_dimensions_or_change_units() {
+        for (input, output) in [
+            ("размер 8,8 мм", "Размер 8 х 8 мм."),
+            ("размер 8 х 8 мм", "Размер 8,8 мм."),
+            ("размер 8,8 мм", "Размер 88 мм."),
+            ("размер 8,8 мм", "Размер 8,8 см."),
+            ("значение -0,5 мм", "Значение 0,5 мм."),
+            ("значение - 0,5 мм", "Значение 0,5 мм."),
+            ("размерами 8 х 8", "Размерами 8,8."),
+            ("объём 5 см³", "Объём 5 см."),
+            ("концентрация 5 мг/мл", "Концентрация 5 мг/л."),
+            ("размер 8 мм и 8 мм", "Размер 8 мм."),
+        ] {
+            assert_eq!(
+                altered_meaning(input, output),
+                Some(Alteration::Numbers),
+                "{input} → {output}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_values_survive_without_a_recognized_unit() {
+        for (input, output) in [
+            ("скорость 1,5 мл/ч", "Скорость 15 мл/ч."),
+            ("доза 1,5 ЕД", "Доза 15 ЕД."),
+            ("значение 1.50", "Значение 150."),
+            ("значения 1,5 и 1,5", "Значения 15 и 1,5."),
+        ] {
+            assert_eq!(
+                altered_meaning(input, output),
+                Some(Alteration::Numbers),
+                "{input} → {output}"
+            );
+        }
+        for (input, output) in [
+            ("скорость 1,5 мл/ч", "Скорость 1.5 мл/ч."),
+            ("доза 1 500.50 ЕД", "Доза 1500,50 ЕД."),
+            ("версия 1.2.3", "Версия 1 2 3."),
+        ] {
+            assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
+        }
+    }
+
+    #[test]
+    fn measurement_spelling_changes_keep_value_shape_and_unit() {
+        for (input, output) in [
+            ("размер 8,8 мм", "Размер 8.8 миллиметра."),
+            ("размер 8 на 8 мм", "Размер 8 × 8 mm."),
+            ("размер 8 х 8 х 3,5 см", "Размер 8 x 8 x 3.5 сантиметра."),
+            ("значение −0,5 мм", "Значение -0.5 mm."),
+            ("значение − 0,5 мм", "Значение -0.5 mm."),
+            ("значение 1 500 мг", "Значение 1500 мг."),
+            ("значение 1500 мг", "Значение 1\u{202f}500 mg."),
+            ("размерами 8 на 8", "Размерами 8 × 8."),
+            ("объём 5 см³", "Объём 5 cm^3."),
+            ("концентрация 5 мг/мл", "Концентрация 5 mg/ml."),
+            ("dose 5 mg", "Dose 5 mg."),
+            ("доза 5 мг", "Доза 5\u{00a0}мг."),
+            ("доза 5 мг", "Доза 5\u{202f}мг."),
+            (
+                "скорость 1,5 мл/ч",
+                "Скорость 1.5\u{202f}мл\u{00a0}/\u{00a0}ч.",
+            ),
+        ] {
+            assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
+        }
+    }
+
+    #[test]
+    fn keeps_signs_compound_units_ranges_and_transitions() {
+        for (input, output) in [
+            ("поправка −1,5", "Поправка 1,5."),
+            ("отметки:\n1\n-1,5", "Отметки:\n1\n1,5."),
+            ("доза −1,5 ЕД", "Доза +1,5 ЕД."),
+            ("скорость 1,5 мл/ч", "Скорость 1,5 мл/мин."),
+            ("скорость 1,5 мл/смену", "Скорость 1,5 мл/день."),
+            ("плотность 7 кг/м³", "Плотность 7 кг/м²."),
+            ("значение 1–5 ЕД", "Значение 15 ЕД."),
+            ("перешли с 5 на 8 мм", "Перешли с 5 х 8 мм."),
+            ("перешли с 5 на 8 на 10 мм", "Перешли с 5 х 8 х 10 мм."),
+            (
+                "перешли с 5 х 8 мм на другой размер",
+                "Перешли с 5 на 8 мм на другой размер.",
+            ),
+            ("отметка 1.50 ЕД", "Отметка 1:50 ЕД."),
+            ("пометь код 01.15", "Пометь код 01:15."),
+            ("доза 5 мг", "Доза 5 мг и 50 мг."),
+            ("5 мг", "5 мг и 50 мг."),
+            ("указали дозу", "Указали дозу 5 мг."),
+            ("dose 5 mg", "Dose 5 mg and 50 mg."),
+            ("доза 5 мг", "Доза 5\nмг."),
+        ] {
+            assert_eq!(
+                altered_meaning(input, output),
+                Some(Alteration::Numbers),
+                "{input} → {output}"
+            );
+        }
+        for (input, output) in [
+            ("поправка − 1,5", "Поправка -1.5."),
+            ("доза −1,5 ЕД", "Доза -1.5 ед."),
+            ("скорость 1,5 мл / ч", "Скорость 1.5 мл/час."),
+            ("скорость 1,5 мл/смену", "Скорость 1.5 мл / смену."),
+            ("плотность 7 кг/м³", "Плотность 7 кг/m^3."),
+            ("значение 1,5-5,5 ЕД", "Значение 1.5 – 5.5 ед."),
+            ("перешли с 5 на 8 мм", "Перешли с 5 на 8 миллиметров."),
+            ("встреча в 9.05", "Встреча в 9:05."),
+            ("отметили 5 мг и два миллилитра", "Отметили 5 мг и 2 мл."),
+        ] {
+            assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
+        }
+    }
+
+    #[test]
+    fn explicit_size_cues_allow_three_axis_dimension_formatting() {
+        for (input, answer, expected) in [
+            (
+                "область размерами с 12 на 7 на 2 см, масса два грамма",
+                "Область размерами с 12 х 7 х 2 см, масса два грамма.",
+                None,
+            ),
+            (
+                "размеры корпуса: со 120 на 70 на 20",
+                "Размеры корпуса: со 120 × 70 × 20.",
+                None,
+            ),
+            (
+                "перешли с 5 на 8 на 10 мм",
+                "Перешли с 5 х 8 х 10 мм.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами с 12 на 7 см",
+                "Область размерами с 12 х 7 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами\nс 12 на 7 на 2 см",
+                "Область размерами\nс 12 х 7 х 2 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами с −12 на 7 на 2 см",
+                "Область размерами с −12 х 7 х 2 см.",
+                Some(Alteration::Numbers),
+            ),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn answer_dimensions_need_a_source_counterpart() {
+        for (input, answer, expected) in [
+            ("область", "Область 8 х 8.", Some(Alteration::Numbers)),
+            ("area", "Area 8 x 8.", Some(Alteration::Numbers)),
+            (
+                "размер 8 на 8",
+                "Размер 8 х 8 и 8 х 8.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на восемь",
+                "Размер 8 х 8 и 10 х 10.",
+                Some(Alteration::Numbers),
+            ),
+            ("размер восемь на восемь", "Размер 8 х 8.", None),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn partially_written_dimensions_can_be_rendered_in_digits() {
+        for (input, answer, expected) in [
+            ("размер восемь на 8 мм", "Размер 8 х 8 мм.", None),
+            ("размер восемь на 8 на 3 мм", "Размер 8 х 8 х 3 мм.", None),
+            ("размер восемь на 8 мм", "Размер восемь на 8 мм.", None),
+            (
+                "размер восемь на восемь, масса два грамма",
+                "Размер восемь на восемь, масса 2 г.",
+                None,
+            ),
+            (
+                "размер восемь на 8 мм",
+                "Размер 9 х 8 мм.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на 8 на 3 мм",
+                "Размер 8 х 8 х 3 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на 8 мм, область пять на пять",
+                "Размер 8 х 8 мм, область 5 х 6.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "перешли с пяти на 8 на 10 мм",
+                "Перешли с 5 х 8 х 10 мм.",
+                Some(Alteration::Numbers),
+            ),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
+        }
     }
 
     #[test]
