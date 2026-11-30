@@ -443,7 +443,7 @@ fn measurements_survive(input: &str, output: &str) -> bool {
     let source = measurements(input);
     let answer = measurements(output);
     let mut remaining = answer.iter();
-    let raw_shapes_survive = dimension_shapes_survive(input, &dimensions)
+    let raw_shapes_survive = dimension_shapes_match(input, &dimensions)
         && source
             .iter()
             .all(|measurement| remaining.any(|candidate| candidate == measurement));
@@ -457,16 +457,15 @@ fn measurements_survive(input: &str, output: &str) -> bool {
     // neighbors have been converted to digits.
     let normalized = crate::formatter::normalize_spoken_numbers(input);
     normalized != input
-        && (raw_shapes_survive || dimension_shapes_survive(&normalized, &dimensions))
+        && (raw_shapes_survive || dimension_shapes_match(&normalized, &dimensions))
         && measurements(&normalized) == answer
 }
 
-fn dimension_shapes_survive(input: &str, dimensions: &[String]) -> bool {
-    let mut remaining_dimensions = dimensions.iter();
-    DIMENSION.find_iter(input).all(|m| {
-        let value = amount_shape(input, m);
-        remaining_dimensions.any(|candidate| candidate == &value)
-    })
+fn dimension_shapes_match(input: &str, dimensions: &[String]) -> bool {
+    DIMENSION
+        .find_iter(input)
+        .map(|amount| amount_shape(input, amount))
+        .eq(dimensions.iter().map(String::as_str))
 }
 
 fn has_cyrillic(text: &str) -> bool {
@@ -857,6 +856,31 @@ mod tests {
                 "Область размерами с −12 х 7 х 2 см.",
                 Some(Alteration::Numbers),
             ),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn answer_dimensions_need_a_source_counterpart() {
+        for (input, answer, expected) in [
+            ("область", "Область 8 х 8.", Some(Alteration::Numbers)),
+            ("area", "Area 8 x 8.", Some(Alteration::Numbers)),
+            (
+                "размер 8 на 8",
+                "Размер 8 х 8 и 8 х 8.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на восемь",
+                "Размер 8 х 8 и 10 х 10.",
+                Some(Alteration::Numbers),
+            ),
+            ("размер восемь на восемь", "Размер 8 х 8.", None),
         ] {
             assert_eq!(
                 altered_meaning(input, answer),
