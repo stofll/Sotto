@@ -1,6 +1,6 @@
 //! Opt-in removal of recognizer punctuation without damaging numeric notation.
 
-use super::{is_sentence_abbreviation, pauses::PauseNormalizer, FormatStep};
+use super::{is_line_break, is_sentence_abbreviation, pauses::PauseNormalizer, FormatStep};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{ops::Range, sync::LazyLock};
@@ -107,7 +107,7 @@ fn compact_spacing(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\n' | '\r' => {
+            ch if is_line_break(ch) => {
                 pending_space = false;
                 after_opening = false;
                 result.push(ch);
@@ -123,7 +123,7 @@ fn compact_spacing(text: &str) -> String {
                     || (ch == '\'' && single_quoted && !apostrophe);
                 if pending_space
                     && !result.is_empty()
-                    && !result.ends_with(['\n', '\r'])
+                    && !result.ends_with(is_line_break)
                     && !after_opening
                     && !closing
                 {

@@ -324,19 +324,27 @@ static MUSIC_NOTES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[♪♫]+(?:[^♪♫\n]*[♪♫]+)?").expect("valid music-note pattern"));
 
 static REPEATED_COMMAS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r",(?:\s*,)+").expect("valid comma run"));
+    LazyLock::new(|| Regex::new(r",(?:[\p{Zs}\t]*,)+").expect("valid comma run"));
 
 static LEADING_COMMA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*,\s*").expect("valid leading comma"));
 
 static DANGLING_COMMA: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r",[^\S\r\n]*([.!?…]|$)").expect("valid dangling comma"));
+    LazyLock::new(|| Regex::new(r",[\p{Zs}\t]*([.!?…]|$)").expect("valid dangling comma"));
 
 static MULTI_SPACE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r" {2,}").expect("valid multi-space pattern"));
 
-static SPACE_BEFORE_PUNCT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s+([,.;:!?\)])").expect("valid space-before-punct pattern"));
+static SPACE_BEFORE_PUNCT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Zs}\t]+([,.;:!?\)])").expect("valid space-before-punct pattern")
+});
+
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
 
 static SPLIT_KEYWORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(

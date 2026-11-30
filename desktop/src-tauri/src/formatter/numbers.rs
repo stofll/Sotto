@@ -286,11 +286,7 @@ fn horizontal_space(text: &str) -> bool {
 }
 
 fn horizontal_whitespace(c: char) -> bool {
-    c.is_whitespace()
-        && !matches!(
-            c,
-            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        )
+    c.is_whitespace() && !super::is_line_break(c)
 }
 
 fn next_to(text: &str, left: &Token, right: &Token) -> bool {

@@ -48,6 +48,34 @@ fn removal_modes_override_final_period_and_keep_numeric_notation() {
 }
 
 #[test]
+fn punctuation_cleanup_preserves_existing_line_breaks() {
+    for (mode, comma, period) in [
+        ("automatic", ", ", ". "),
+        ("no_sentence_breaks", ", ", ""),
+        ("none", "", ""),
+    ] {
+        let config = json!({"language": "ru", "text_formatting": {
+            "punctuation_mode": mode,
+            "capitalize_sentences": false,
+            "final_punctuation": false
+        }});
+        for line_break in ["\n", "\r\n", "\u{2028}", "\u{2029}"] {
+            assert_pipeline(
+                &config,
+                &format!("первая строка{line_break}, вторая строка{line_break}. третья строка"),
+                &format!("первая строка{line_break}{comma}вторая строка{line_break}{period}третья строка"),
+            );
+        }
+        let trailing_comma = if mode == "none" { "" } else { "," };
+        assert_pipeline(
+            &config,
+            "первая строка,\n, вторая строка",
+            &format!("первая строка{trailing_comma}\n{comma}вторая строка"),
+        );
+    }
+}
+
+#[test]
 fn removal_modes_have_an_independent_casing_choice_and_allow_empty_output() {
     let mut config = json!({"language": "ru", "text_formatting": {
         "punctuation_mode": "none",
