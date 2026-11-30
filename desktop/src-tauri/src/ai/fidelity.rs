@@ -359,14 +359,18 @@ fn previous_word(text: &str, offset: usize) -> Option<String> {
 fn amount_shape(text: &str, amount: regex::Match<'_>) -> String {
     let spelling = amount.as_str().to_lowercase();
     let value = canonical_amount(&spelling);
-    // «С 5 на 8 мм» can be a transition. Canonicalizing its «на» as «х»
-    // would silently accept an answer that changes it to a dimension.
-    if spelling.contains("на")
+    let spoken_separators = spelling.matches("на").count();
+    // The local formatter requires an explicit size cue for a three-axis
+    // phrase starting with «с» or «со».
+    if spoken_separators > 0
         && !spelling.contains(['x', 'х', '×'])
         && matches!(
             previous_word(text, amount.start()).as_deref(),
             Some("с" | "со")
         )
+        && !(spoken_separators == 2
+            && !spelling.contains(['-', '−', '+'])
+            && crate::formatter::has_size_cue_before_transition(&text[..amount.start()]))
     {
         return value.replace('х', "на");
     }
@@ -436,25 +440,33 @@ fn measurements_survive(input: &str, output: &str) -> bool {
         .find_iter(output)
         .map(|m| amount_shape(output, m))
         .collect();
-    let mut remaining_dimensions = dimensions.iter();
-    if !DIMENSION.find_iter(input).all(|m| {
-        let value = amount_shape(input, m);
-        remaining_dimensions.any(|candidate| candidate == &value)
-    }) {
-        return false;
-    }
     let source = measurements(input);
     let answer = measurements(output);
     let mut remaining = answer.iter();
-    if !source
-        .iter()
-        .all(|measurement| remaining.any(|candidate| candidate == measurement))
-    {
+    let raw_shapes_survive = dimension_shapes_survive(input, &dimensions)
+        && source
+            .iter()
+            .all(|measurement| remaining.any(|candidate| candidate == measurement));
+    if raw_shapes_survive && source.len() == answer.len() {
+        return true;
+    }
+    if !has_cyrillic(input) {
         return false;
     }
-    source.len() == answer.len()
-        || (has_cyrillic(input)
-            && measurements(&crate::formatter::normalize_spoken_numbers(input)) == answer)
+    // A written axis can look like a standalone measurement until its spoken
+    // neighbors have been converted to digits.
+    let normalized = crate::formatter::normalize_spoken_numbers(input);
+    normalized != input
+        && (raw_shapes_survive || dimension_shapes_survive(&normalized, &dimensions))
+        && measurements(&normalized) == answer
+}
+
+fn dimension_shapes_survive(input: &str, dimensions: &[String]) -> bool {
+    let mut remaining_dimensions = dimensions.iter();
+    DIMENSION.find_iter(input).all(|m| {
+        let value = amount_shape(input, m);
+        remaining_dimensions.any(|candidate| candidate == &value)
+    })
 }
 
 fn has_cyrillic(text: &str) -> bool {
@@ -809,6 +821,88 @@ mod tests {
             ("отметили 5 мг и два миллилитра", "Отметили 5 мг и 2 мл."),
         ] {
             assert_eq!(altered_meaning(input, output), None, "{input} → {output}");
+        }
+    }
+
+    #[test]
+    fn explicit_size_cues_allow_three_axis_dimension_formatting() {
+        for (input, answer, expected) in [
+            (
+                "область размерами с 12 на 7 на 2 см, масса два грамма",
+                "Область размерами с 12 х 7 х 2 см, масса два грамма.",
+                None,
+            ),
+            (
+                "размеры корпуса: со 120 на 70 на 20",
+                "Размеры корпуса: со 120 × 70 × 20.",
+                None,
+            ),
+            (
+                "перешли с 5 на 8 на 10 мм",
+                "Перешли с 5 х 8 х 10 мм.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами с 12 на 7 см",
+                "Область размерами с 12 х 7 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами\nс 12 на 7 на 2 см",
+                "Область размерами\nс 12 х 7 х 2 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "область размерами с −12 на 7 на 2 см",
+                "Область размерами с −12 х 7 х 2 см.",
+                Some(Alteration::Numbers),
+            ),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn partially_written_dimensions_can_be_rendered_in_digits() {
+        for (input, answer, expected) in [
+            ("размер восемь на 8 мм", "Размер 8 х 8 мм.", None),
+            ("размер восемь на 8 на 3 мм", "Размер 8 х 8 х 3 мм.", None),
+            ("размер восемь на 8 мм", "Размер восемь на 8 мм.", None),
+            (
+                "размер восемь на восемь, масса два грамма",
+                "Размер восемь на восемь, масса 2 г.",
+                None,
+            ),
+            (
+                "размер восемь на 8 мм",
+                "Размер 9 х 8 мм.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на 8 на 3 мм",
+                "Размер 8 х 8 х 3 см.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "размер восемь на 8 мм, область пять на пять",
+                "Размер 8 х 8 мм, область 5 х 6.",
+                Some(Alteration::Numbers),
+            ),
+            (
+                "перешли с пяти на 8 на 10 мм",
+                "Перешли с 5 х 8 х 10 мм.",
+                Some(Alteration::Numbers),
+            ),
+        ] {
+            assert_eq!(
+                altered_meaning(input, answer),
+                expected,
+                "{input} → {answer}"
+            );
         }
     }
 

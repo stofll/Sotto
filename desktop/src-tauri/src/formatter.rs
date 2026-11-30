@@ -36,7 +36,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod numbers;
-pub(crate) use numbers::normalize_spoken_numbers;
+pub(crate) use numbers::{has_size_cue_before_transition, normalize_spoken_numbers};
 mod paragraphs;
 pub(crate) use paragraphs::{is_sentence_abbreviation, SENTENCE_CLOSERS};
 mod pauses;

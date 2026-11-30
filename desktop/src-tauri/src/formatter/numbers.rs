@@ -777,6 +777,15 @@ fn dimension_cue_with_descriptor(text: &str, tokens: &[Token], start: usize) -> 
         })
 }
 
+pub(crate) fn has_size_cue_before_transition(prefix: &str) -> bool {
+    let tokens = tokenize(prefix);
+    tokens.last().is_some_and(|preposition| {
+        matches!(preposition.word.as_str(), "с" | "со")
+            && horizontal_space(&prefix[preposition.span.end..])
+            && dimension_cue_with_descriptor(prefix, &tokens, tokens.len() - 1)
+    })
+}
+
 fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
     // A rejected longer or mixed-unit chain must not become a valid suffix.
     if start >= 2
