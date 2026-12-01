@@ -15,9 +15,12 @@ if (args[0] === 'dev' || args[0] === 'build') {
     // PowerShell 7's module search path can hide Windows PowerShell cmdlets.
     delete env.PSModulePath;
     env.SOTTO_SHERPA_FETCH_SCRIPT = repoFile('./fetch-sherpa-runtime.ps1');
+    env.SOTTO_SHERPA_STAGE_SCRIPT = repoFile('../desktop/src-tauri/prepare-native-libs.ps1');
     fetchArgs = [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-      '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new(); & $env:SOTTO_SHERPA_FETCH_SCRIPT -Target win-x64-shared',
+      '$ErrorActionPreference = "Stop"; $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new(); '
+      + '$libDir = & $env:SOTTO_SHERPA_FETCH_SCRIPT -Target win-x64-shared; '
+      + '& $env:SOTTO_SHERPA_STAGE_SCRIPT -LibraryDirectory $libDir; $libDir',
     ];
   } else if (process.platform === 'darwin' && process.arch === 'arm64') {
     command = 'sh';

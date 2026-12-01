@@ -1,0 +1,196 @@
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+
+#[cfg(windows)]
+use libloading::os::windows::{
+    Library, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+#[cfg(target_os = "macos")]
+use libloading::Library;
+
+use super::{check_threads, path_string, LANG_AUTO};
+use crate::model::{ArtifactRole, BundleFiles};
+
+type Create = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    i32,
+    *mut c_char,
+    usize,
+) -> *mut c_void;
+type Decode = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    i32,
+    *const c_char,
+    *mut c_char,
+    usize,
+) -> *const c_char;
+type Destroy = unsafe extern "C" fn(*mut c_void);
+
+pub(super) struct Recognizer {
+    handle: NonNull<c_void>,
+    decode: Decode,
+    destroy: Destroy,
+    _library: Library,
+}
+
+impl Recognizer {
+    pub(super) fn open(files: &BundleFiles, threads: i32) -> Result<Self, String> {
+        check_threads(threads)?;
+        let library = load_library()?;
+        let load_error = |error| format!("SHERPA_GIGAAM_RUNTIME_API: {error}");
+        // The three signatures match the exports in native/gigaam/bridge.cc.
+        let create = unsafe {
+            *library
+                .get::<Create>(b"SottoGigaamCreate\0")
+                .map_err(load_error)?
+        };
+        let decode = unsafe {
+            *library
+                .get::<Decode>(b"SottoGigaamDecode\0")
+                .map_err(load_error)?
+        };
+        let destroy = unsafe {
+            *library
+                .get::<Destroy>(b"SottoGigaamDestroy\0")
+                .map_err(load_error)?
+        };
+        let model_path = |role| {
+            CString::new(path_string(files.path(role)?)?)
+                .map_err(|error| format!("SHERPA_INVALID_PATH: {error}"))
+        };
+        let encoder = model_path(ArtifactRole::Encoder)?;
+        let advance = model_path(ArtifactRole::Decoder)?;
+        let tokenizer = model_path(ArtifactRole::Tokens)?;
+        let mut error = [0; 1024];
+        // The paths live through the call. The bridge keeps its own native state.
+        let handle = unsafe {
+            create(
+                encoder.as_ptr(),
+                advance.as_ptr(),
+                tokenizer.as_ptr(),
+                threads,
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        let handle = NonNull::new(handle).ok_or_else(|| native_error("CREATE", &error))?;
+        Ok(Self {
+            handle,
+            decode,
+            destroy,
+            _library: library,
+        })
+    }
+
+    pub(super) fn transcribe(
+        &mut self,
+        sample_rate: u32,
+        samples: &[f32],
+        language: Option<&str>,
+    ) -> Result<String, String> {
+        if sample_rate != 16_000 {
+            return Err(format!("SHERPA_INVALID_SAMPLE_RATE: {sample_rate}"));
+        }
+        let language = CString::new(language.unwrap_or(LANG_AUTO))
+            .map_err(|error| format!("SHERPA_GIGAAM_LANGUAGE: {error}"))?;
+        let mut error = [0; 1024];
+        // The caller validates the slice length. The result is owned by the
+        // recognizer until its next decode, so copy it before returning.
+        let text = unsafe {
+            (self.decode)(
+                self.handle.as_ptr(),
+                samples.as_ptr(),
+                samples.len() as i32,
+                language.as_ptr(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        if text.is_null() {
+            return Err(native_error("DECODE", &error));
+        }
+        Ok(unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned())
+    }
+}
+
+fn load_library() -> Result<Library, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let path = runtime_path(&executable).ok_or("No executable directory")?;
+    load_from(&path).map_err(|error| format!("SHERPA_GIGAAM_RUNTIME: {error}"))
+}
+
+/// The library path used by the loader and the benchmark fingerprint.
+#[cfg(windows)]
+pub fn runtime_path(executable: &Path) -> Option<PathBuf> {
+    Some(executable.parent()?.join("sotto-gigaam-runtime.dll"))
+}
+
+/// The library path used by the loader and the benchmark fingerprint.
+#[cfg(target_os = "macos")]
+pub fn runtime_path(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    let filename = "libsotto-gigaam-runtime.dylib";
+    if directory.ends_with("Contents/MacOS") {
+        Some(directory.parent()?.join("Frameworks").join(filename))
+    } else {
+        Some(directory.join(filename))
+    }
+}
+
+#[cfg(windows)]
+fn load_from(path: &Path) -> Result<Library, libloading::Error> {
+    // Share the DLL beside Sotto and keep the working directory out of the search.
+    unsafe {
+        Library::load_with_flags(
+            path,
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn load_from(path: &Path) -> Result<Library, libloading::Error> {
+    unsafe { Library::new(path) }
+}
+
+impl Drop for Recognizer {
+    fn drop(&mut self) {
+        // The DLL is still loaded while Drop runs.
+        unsafe { (self.destroy)(self.handle.as_ptr()) };
+    }
+}
+
+fn native_error(operation: &str, error: &[c_char]) -> String {
+    // The buffer starts zeroed and the bridge writes with snprintf.
+    let message = unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
+    format!("SHERPA_GIGAAM_{operation}: {message}")
+}
+
+#[cfg(test)]
+#[test]
+fn built_runtime_exports_the_recognizer_api() {
+    let library = load_library().unwrap();
+    unsafe {
+        library.get::<Create>(b"SottoGigaamCreate\0").unwrap();
+        library.get::<Decode>(b"SottoGigaamDecode\0").unwrap();
+        library.get::<Destroy>(b"SottoGigaamDestroy\0").unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn cargo_profile_contains_the_portable_runtime_notices() {
+    let profile = Path::new(env!("OUT_DIR")).ancestors().nth(3).unwrap();
+    let license = profile.join("GIGAAM-RUNTIME-LICENSE.txt");
+    let contents = std::fs::read_to_string(&license)
+        .unwrap_or_else(|error| panic!("Missing portable runtime license at {license:?}: {error}"));
+    assert!(contents.contains("Apache License"));
+    assert!(contents.contains("Mark Borgerding"));
+    assert!(contents.contains("Microsoft Corporation"));
+}

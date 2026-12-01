@@ -4,7 +4,9 @@
   },
   "bundle": {
     "resources": {
-      ".tauri-native/windows/x64/*.dll": "sherpa-native"
+      ".tauri-native/windows/x64/*.dll": "sherpa-native",
+      ".tauri-native/gigaam/sotto-gigaam-runtime.dll": "sherpa-native/sotto-gigaam-runtime.dll",
+      ".tauri-native/gigaam/GIGAAM-RUNTIME-LICENSE.txt": "GIGAAM-RUNTIME-LICENSE.txt"
     }
   }
 }

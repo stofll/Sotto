@@ -177,6 +177,40 @@ const GIGAAM_V4_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
+#[cfg(any(windows, target_os = "macos"))]
+const GIGAAM_MULTILINGUAL_V2_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
+    BundleArtifactManifestEntry {
+        role: ArtifactRole::Encoder,
+        file_name: "multilingual_v2_rnnt_encoder.int8.onnx",
+        download_url: concat!(
+            "https://huggingface.co/ai-babai/gigaam-multilingual-v2-onnx/resolve/4e0da82538e6fc1fd8f27fe012451f83cc034974/",
+            "multilingual_v2_rnnt_encoder.int8.onnx"
+        ),
+        expected_bytes: 787_823_851,
+        sha256: "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d",
+    },
+    BundleArtifactManifestEntry {
+        role: ArtifactRole::Decoder,
+        file_name: "multilingual_v2_rnnt_advance.onnx",
+        download_url: concat!(
+            "https://huggingface.co/ai-babai/gigaam-multilingual-v2-onnx/resolve/4e0da82538e6fc1fd8f27fe012451f83cc034974/",
+            "multilingual_v2_rnnt_advance.onnx"
+        ),
+        expected_bytes: 23_009_508,
+        sha256: "7cba5f1245f9c14d2b9ec70c33d49b83babd864bb6753e8b6031dd4d7f1e80cc",
+    },
+    BundleArtifactManifestEntry {
+        role: ArtifactRole::Tokens,
+        file_name: "multilingual_v2_rnnt_e2e_tokenizer.model",
+        download_url: concat!(
+            "https://huggingface.co/ai-babai/gigaam-multilingual-v2-onnx/resolve/4e0da82538e6fc1fd8f27fe012451f83cc034974/",
+            "multilingual_v2_rnnt_e2e_tokenizer.model"
+        ),
+        expected_bytes: 54_214,
+        sha256: "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a",
+    },
+];
+
 /// Omnilingual ASR (Meta), the 300M CTC export: one graph plus its token
 /// table, like GigaAM, but with its own config field in sherpa-onnx.
 #[cfg(any(windows, target_os = "macos"))]
@@ -669,6 +703,21 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
         recommended: false,
     },
     BundleModelManifestEntry {
+        public_id: "gigaam-multilingual-v2",
+        directory_name: "gigaam-multilingual-v2",
+        artifacts: GIGAAM_MULTILINGUAL_V2_ARTIFACTS,
+        engine: ModelEngine::SherpaGigaamRnnt,
+        family: "GigaAM",
+        languages: Some(&[
+            "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az",
+            "tg", "de", "it", "nl", "pl", "pt", "tt",
+        ]),
+        label: "GigaAM Multilingual v2",
+        size: "773 MB",
+        ram_mib: 2048,
+        recommended: false,
+    },
+    BundleModelManifestEntry {
         public_id: "qwen3-asr-0.6b",
         directory_name: "qwen3-asr-0.6b",
         artifacts: QWEN3_ASR_0_6B_ARTIFACTS,
@@ -1132,6 +1181,7 @@ pub enum ModelEngine {
     SherpaSenseVoice,
     SherpaOmnilingualCtc,
     SherpaQwen3Asr,
+    SherpaGigaamRnnt,
     /// A streaming transducer: the only family that can return text as speech
     /// goes rather than after the recording stops.
     SherpaStreamingTransducer,
@@ -1172,7 +1222,7 @@ impl ModelEngine {
                 ArtifactRole::Joiner,
                 ArtifactRole::Tokens,
             ],
-            Self::SherpaCanary => &[
+            Self::SherpaCanary | Self::SherpaGigaamRnnt => &[
                 ArtifactRole::Encoder,
                 ArtifactRole::Decoder,
                 ArtifactRole::Tokens,
@@ -2416,6 +2466,20 @@ mod tests {
             bundle_manifest_entry("gigaam-v4").unwrap().directory_name,
             bundle_manifest_entry("gigaam-v3").unwrap().directory_name
         );
+    }
+
+    #[test]
+    fn gigaam_multilingual_v2_is_available_in_the_desktop_catalog() {
+        let entry = catalog_model("gigaam-multilingual-v2");
+        assert_eq!(entry.is_some(), cfg!(any(windows, target_os = "macos")));
+        if let Some(entry) = entry {
+            assert!(!entry.engine.is_streaming());
+            assert_eq!(model_languages("gigaam-multilingual-v2").unwrap().len(), 21);
+            for language in ["ru", "en", "kk", "auto"] {
+                assert!(model_supports_language("gigaam-multilingual-v2", language));
+            }
+            assert!(!model_supports_language("gigaam-multilingual-v2", "uk"));
+        }
     }
 
     /// The two families added on top of the sherpa move. Both are pinned the

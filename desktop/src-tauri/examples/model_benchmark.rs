@@ -223,7 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .output
         .clone()
         .unwrap_or_else(|| root.join("references.json"));
-    let code = speech_eval::code_revision()?;
+    let code = speech_eval::code_revision(&std::env::current_exe()?)?;
     let mut output = read_output(&output_path, options.resume)?;
     let context = model_performance::Profile::new(&options.ids[0], "cpu");
     validate_resume(&output, &machine, &context.hardware, &context.method, &code)?;
@@ -348,8 +348,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             model::ModelLoadSpec::Sherpa { engine, files } => {
                 let mut recognizer = sherpa::SherpaRecognizer::open(engine, &files, threads)?;
                 let fragment_seconds = model::fragment_seconds(id);
+                let uses_language = matches!(
+                    engine,
+                    model::ModelEngine::SherpaQwen3Asr | model::ModelEngine::SherpaGigaamRnnt
+                );
                 Box::new(move |language| {
-                    if engine == model::ModelEngine::SherpaQwen3Asr {
+                    if uses_language {
                         recognizer.transcribe_segmented(
                             speech,
                             fragment_seconds,
@@ -488,6 +492,7 @@ mod tests {
         let code = serde_json::json!({
             "git_head": "commit", "native_source_sha256": "source",
             "executable_sha256": "binary", "cargo_lock_sha256": "dependencies",
+            "gigaam_runtime_sha256": "adapter",
         });
         let record = serde_json::json!({
             "benchmark_schema": BENCHMARK_SCHEMA, "machine": "test", "hardware": profile.hardware,
@@ -527,6 +532,7 @@ mod tests {
             "native_source_sha256",
             "executable_sha256",
             "cargo_lock_sha256",
+            "gigaam_runtime_sha256",
         ] {
             let mut changed = record.clone();
             changed["code"][field] = "changed".into();
@@ -538,6 +544,30 @@ mod tests {
         let mut fixture = record;
         fixture["fixture_sha256"] = speech_fixture("en").unwrap().1.into();
         assert!(validate(&[fixture]).is_err());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn benchmark_revision_changes_when_gigaam_runtime_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("model_benchmark");
+        let library = dir.path().join(if cfg!(windows) {
+            "sotto-gigaam-runtime.dll"
+        } else {
+            "libsotto-gigaam-runtime.dylib"
+        });
+        std::fs::write(&executable, b"unchanged benchmark").unwrap();
+        std::fs::write(&library, b"first adapter build").unwrap();
+        let original = speech_eval::code_revision(&executable).unwrap();
+
+        std::fs::write(&library, b"second adapter build").unwrap();
+        let rebuilt = speech_eval::code_revision(&executable).unwrap();
+        assert_eq!(original["executable_sha256"], rebuilt["executable_sha256"]);
+        assert!(original["gigaam_runtime_sha256"].is_string());
+        assert_ne!(
+            original["gigaam_runtime_sha256"],
+            rebuilt["gigaam_runtime_sha256"]
+        );
     }
 
     #[test]

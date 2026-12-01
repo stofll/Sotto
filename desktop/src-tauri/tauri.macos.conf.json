@@ -19,7 +19,11 @@
   "bundle": {
     "targets": ["app"],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "frameworks": [".tauri-native/gigaam/libsotto-gigaam-runtime.dylib"],
+      "files": {
+        "Resources/GIGAAM-RUNTIME-LICENSE.txt": ".tauri-native/gigaam/GIGAAM-RUNTIME-LICENSE.txt"
+      }
     }
   }
 }

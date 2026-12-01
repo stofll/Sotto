@@ -12,6 +12,10 @@
 //! `Send + Sync`, so the wrappers here opt back out with a `PhantomData` — the
 //! single-thread rule is checked by the compiler rather than by convention.
 
+#[cfg(any(windows, target_os = "macos"))]
+mod gigaam;
+#[cfg(any(windows, target_os = "macos"))]
+pub use gigaam::runtime_path as gigaam_runtime_path;
 mod qwen3;
 mod stitching;
 
@@ -48,9 +52,15 @@ const FEED_PIECE_SECONDS: usize = 30;
 
 #[cfg(any(windows, target_os = "macos"))]
 pub struct OfflineRecognizer {
-    recognizer: sherpa_onnx::OfflineRecognizer,
+    backend: OfflineBackend,
     qwen3: bool,
     _not_send: PhantomData<*const ()>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+enum OfflineBackend {
+    Sherpa(sherpa_onnx::OfflineRecognizer),
+    Gigaam(gigaam::Recognizer),
 }
 
 /// The upstream recognizer has no `Debug`, and the engine's state does.
@@ -119,6 +129,11 @@ impl OfflineRecognizer {
                 Self::omnilingual(files.path(R::Model)?, files.path(R::Tokens)?, num_threads)
             }
             ModelEngine::SherpaQwen3Asr => Self::qwen3(files, num_threads),
+            ModelEngine::SherpaGigaamRnnt => Ok(Self {
+                backend: OfflineBackend::Gigaam(gigaam::Recognizer::open(files, num_threads)?),
+                qwen3: false,
+                _not_send: PhantomData,
+            }),
             ModelEngine::SherpaStreamingTransducer => {
                 Err("SHERPA_WRONG_ENGINE: streaming models need the online recognizer".to_string())
             }
@@ -354,7 +369,7 @@ impl OfflineRecognizer {
         let recognizer = sherpa_onnx::OfflineRecognizer::create(&config)
             .ok_or_else(|| "SHERPA_CREATE_FAILED: offline recognizer returned null".to_string())?;
         Ok(Self {
-            recognizer,
+            backend: OfflineBackend::Sherpa(recognizer),
             qwen3,
             _not_send: PhantomData,
         })
@@ -376,12 +391,20 @@ impl OfflineRecognizer {
             return Ok(String::new());
         }
 
+        let recognizer = match &mut self.backend {
+            OfflineBackend::Sherpa(recognizer) => recognizer,
+            OfflineBackend::Gigaam(recognizer) => {
+                return recognizer
+                    .transcribe(sample_rate, samples, language)
+                    .map(clean_recognized_text);
+            }
+        };
         // A `SHERPA_STREAM_FAILED` used to guard this: the C API can hand back
         // a null stream, and the old code checked for it. `create_stream` wraps
         // the pointer without checking and keeps it private, so the check is
         // gone — not dropped by choice. If the C call ever does return null,
         // the next line dereferences it inside the DLL instead of reporting it.
-        let stream = self.recognizer.create_stream();
+        let stream = recognizer.create_stream();
         if self.qwen3 {
             if let Some(language) = language.and_then(qwen3::language_name) {
                 stream.set_option("language", language);
@@ -391,7 +414,7 @@ impl OfflineRecognizer {
             }
         }
         stream.accept_waveform(sample_rate as i32, samples);
-        self.recognizer.decode(&stream);
+        recognizer.decode(&stream);
         stream
             .get_result()
             .map(|result| clean_recognized_text(result.text))
@@ -1040,8 +1063,8 @@ pub enum SherpaRecognizer {
 impl SherpaRecognizer {
     /// Bounded path for every offline model except GigaAM: an offline encoder
     /// sees the whole buffer at once and degrades past short utterances.
-    /// Language and hotwords reach only Qwen3. Options belong to a fresh
-    /// stream, so changing a dictionary never reloads weights or leaks hints.
+    /// Supported language and vocabulary hints belong to a fresh stream, so
+    /// changing a dictionary never reloads weights or leaks hints.
     pub fn transcribe_segmented(
         &mut self,
         samples: &[f32],

@@ -32,6 +32,8 @@ export default defineConfig(async () => ({
     host: "127.0.0.1",
     port: 1420,
     strictPort: true,
+    // Cargo outputs can have tens of thousands of files. Tauri watches Rust separately.
+    watch: { ignored: ["**/src-tauri/target/**"] },
   },
   // Only the variables the Tauri CLI sets for the frontend build. A bare
   // "TAURI_" prefix would also expose TAURI_SIGNING_PRIVATE_KEY and its

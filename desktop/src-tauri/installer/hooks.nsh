@@ -50,6 +50,7 @@ Var OldInstallDir
   Delete "$INSTDIR\onnxruntime_providers_shared.dll"
   Delete "$INSTDIR\sherpa-onnx-c-api.dll"
   Delete "$INSTDIR\sherpa-onnx-cxx-api.dll"
+  Delete "$INSTDIR\sotto-gigaam-runtime.dll"
 !macroend
 
 ; Remove an installation made under the previous product name.

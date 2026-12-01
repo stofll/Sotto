@@ -8,6 +8,11 @@
     "source": "https://crates.io/crates/whisper-rs-sys/0.13.1"
   },
   "sherpaVersion": "1.13.8",
+  "gigaam": {
+    "url": "https://github.com/ai-babai/sherpa-onnx",
+    "revision": "411c7c3ed6232348add92537fdfd61f7f5b6588d",
+    "license": "Apache-2.0"
+  },
   "onnxruntime": {
     "win-x64-shared": {
       "version": "1.28.2",

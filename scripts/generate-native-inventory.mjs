@@ -41,6 +41,9 @@ export function nativeInventory(cargoLock, runtimeLock, components) {
       || new Set(archives.map((archive) => archive.target)).size !== archives.length) {
     throw new Error('Native archive targets and component inventory disagree');
   }
+  if (!/^[a-f0-9]{40}$/.test(components.gigaam?.revision ?? '')) {
+    throw new Error('Invalid GigaAM runtime source pin');
+  }
   return {
     formatVersion: 1,
     scope: 'Native source/archive inventory; not a scan of installed binaries. Packaging verifies archive SHA-256.',
@@ -48,7 +51,10 @@ export function nativeInventory(cargoLock, runtimeLock, components) {
       'desktop/src-tauri/Cargo.lock': digest(cargoLock),
       'scripts/sherpa-runtime.lock': digest(runtimeLock),
     },
-    vendored: [{ name: 'whisper.cpp', ...components.whisper }],
+    vendored: [
+      { name: 'whisper.cpp', ...components.whisper },
+      { name: 'sherpa-onnx (GigaAM runtime)', ...components.gigaam },
+    ],
     archives,
   };
 }
