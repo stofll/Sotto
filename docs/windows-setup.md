@@ -4,7 +4,7 @@ Sotto's custom Windows setup opens a small window with the application name, an 
 
 This is a separate Tauri executable. It embeds the existing NSIS package and delegates file replacement, native libraries, shortcuts, previous-name migration and uninstall registration to that package. The setup UI does not load the dictation runtime, application settings, history or speech models. It installs for the current Windows user.
 
-The release workflow publishes the custom setup as `Sotto_<version>_x64-setup-ui.exe`, alongside the standard NSIS package. The Windows entries in `latest.json` select the signed custom setup. Existing installed versions can use it: setup accepts the NSIS updater arguments they already send, opens the update progress screen automatically, runs its embedded NSIS package silently and preserves the original restart arguments. Updates retain the installed directory and existing shortcut choices; failures keep the setup window open with Retry.
+The release workflow publishes the custom setup as `Sotto-v<version>-windows-x64-setup.exe`. The fallback ZIP contains the standard NSIS package and both installer signatures. The Windows entries in `latest.json` select the signed custom setup. Existing installed versions can use it: setup accepts the NSIS updater arguments they already send, opens the update progress screen automatically, runs its embedded NSIS package silently and preserves the original restart arguments. Updates retain the installed directory and existing shortcut choices; failures keep the setup window open with Retry.
 
 Installation options below Install open a separate view with the full application path, a native folder picker and independent Desktop and Start menu shortcut choices. Back keeps those choices. Both directions use a short fade and movement, disabled when reduced motion is requested.
 
@@ -44,7 +44,7 @@ The embedded payload is checked again before extraction to a unique temporary di
 
 Local builds are unsigned candidates. Release automation signs the custom executable with the existing updater key and binds its signature to the application version. It updates the Windows manifest entries only after both platform builds finish, preserving the macOS entries. The standard NSIS package remains available as a fallback download. Publisher signing is separate from the updater's minisign signature; see [Release process](RELEASE.md).
 
-`sbom.yml` attaches the shell's Rust dependency inventory from `desktop/setup/src-tauri/Cargo.lock` as `sbom-rust-setup.cdx.json` to each release. Its frontend is included in the npm inventory, and the dependency audit checks its lockfile.
+The release metadata ZIP contains the shell's Rust dependency inventory from `desktop/setup/src-tauri/Cargo.lock` in `sbom-rust-setup.cdx.json`. Its frontend is included in the npm inventory, and the dependency audit checks its lockfile.
 
 ## Runtime behavior and limitations
 

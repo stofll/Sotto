@@ -7,7 +7,7 @@ Sotto is a desktop dictation application for Windows and macOS. The table below 
 | Windows x64 | Supported | Whisper and the Sherpa-ONNX bundles | Release workflow target |
 | macOS arm64 | Supported | Whisper and the Sherpa-ONNX bundles | Release workflow target |
 | macOS x64 | Not currently promised | A local native build requires a separately pinned Sherpa x64 runtime; none is currently in `scripts/sherpa-runtime.lock` | Confirm per release |
-| Linux x86_64 | Experimental | Whisper on CPU in CI packages | Test `.deb` and AppImage from GitHub Actions |
+| Linux x86_64 | Experimental | Whisper on CPU | Debian package and AppImage in release assets |
 
 The bundle catalogue is gated on `#[cfg(any(windows, target_os = "macos"))]`, so Windows and macOS carry the same set; there are no Windows-only entries in it. See [Models](models.md) for the families and their languages.
 
@@ -25,10 +25,10 @@ Platform-specific prerequisites, permissions, and the commands contributors shou
 
 ## Trying the Linux packages
 
-Open [manual Linux package builds from main](https://github.com/stofll/Sotto/actions/workflows/linux-packages.yml?query=branch%3Amain+event%3Aworkflow_dispatch), select a successful run and download the `sotto-linux-x86_64` artifact while signed in. Maintainers can start a fresh run on `main` when the seven-day artifact expires.
+Open [Sotto releases](https://github.com/stofll/Sotto/releases) and download the Debian package or AppImage labeled **Experimental Linux x86_64**. Pre-release testing on `main` also uses the seven-day `sotto-linux-x86_64` artifact from the manual Linux package workflow.
 
-Extract the archive. On Ubuntu, install the Debian package with `sudo apt install ./deb/*.deb`. To try the AppImage, run `chmod +x appimage/*.AppImage` and then `./appimage/*.AppImage`. If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./appimage/*.AppImage`. Download a newer artifact to update.
+From the download directory, install the Debian package with `sudo apt install ./<filename>.deb`. To try the AppImage, run `chmod +x ./<filename>.AppImage` and then `./<filename>.AppImage`, replacing the placeholder with the downloaded name. If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./<filename>.AppImage`. Download a newer package to update.
 
-The AppImage uses the host's graphics, audio and font libraries. On a minimal Ubuntu 24.04 X11 installation, install the tested runtime dependencies with `sudo apt install libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b`.
+The AppImage uses the host's graphics, audio and font libraries. On a minimal Ubuntu 24.04 X11 installation, install the tested runtime dependencies with `sudo apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b`.
 
 CI builds on Ubuntu 22.04 and checks that both packages open a window under Xvfb on Ubuntu 24.04. It also checks Debian package removal. The AppImage smoke test uses extraction mode. Microphone capture, global hotkeys and paste still need verification on a real desktop. To report results, include the workflow run, package format, distribution and X11 or Wayland session. Try recording and stopping with the hotkey, pasting into a focused editor, and cancelling a second recording.

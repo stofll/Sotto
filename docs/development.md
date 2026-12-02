@@ -180,7 +180,7 @@ An advisory that cannot reach the shipped app may be ignored in `desktop/src-tau
 
 `.github/workflows/sbom.yml` produces separate CycloneDX SBOMs for the application Rust graph, Windows setup Rust graph and desktop npm graph, plus a readable license report, and uploads them as a run artifact.
 
-On a release tag `release.yml` calls the same workflow after the draft exists, so the files land on the release itself. This includes the Windows setup shell inventory, as described in [Windows setup](windows-setup.md).
+On a release tag the workflow bundles the three SBOMs, both license reports and the native component inventory into `Sotto-<tag>-metadata.zip` and attaches it to the draft. The archive includes the [Windows setup](windows-setup.md) inventory.
 
 The application Rust SBOM is generated with `--target all --all-features`: most of the graph arrives through `[target.'cfg(...)']` blocks and optional GPU features, and a Linux-only inventory would describe a build we do not ship. The separate setup Rust SBOM uses `--target all` to include its Windows-specific dependencies.
 

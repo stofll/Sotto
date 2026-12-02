@@ -336,7 +336,7 @@ The disk image script applies the [DMG artwork and icon arrangement](installer-d
 
 ### Checksum Generation
 
-The `checksums` job in `release.yml` does this: after both builds and the SBOM land in the draft, it downloads the draft's own assets, hashes them and uploads `SHA256SUMS.txt`.
+The `checksums` job attaches the experimental Linux packages after both smoke tests pass. It then downloads the draft assets, finalizes the Windows updater entry and hashes every asset except the checksum list itself.
 
 Hashing the release rather than the build directory is the point — it verifies what people will actually download.
 
@@ -422,12 +422,12 @@ Everything below is uploaded by CI. A missing entry means a job failed or was sk
 |---|---|
 | `Sotto_X.Y.Z_aarch64.dmg` | `release` job, macOS |
 | `Sotto_aarch64.app.tar.gz` + `.sig` | `release` job, macOS — the updater artifact |
-| `Sotto_X.Y.Z_x64-setup.exe` + `.sig` | `release` job, Windows — fallback NSIS package |
-| `Sotto_X.Y.Z_x64-setup-ui.exe` + `.sig` | `release` job, Windows — custom setup and updater artifact |
+| `Sotto-vX.Y.Z-windows-x64-setup.exe` | Main Windows installer and Windows updater artifact |
+| `Sotto-<tag>-windows-x64-fallback.zip` | Fallback NSIS installer and detached signatures for both Windows installers |
 | `Sotto-<tag>-windows-x64-portable.zip` | `release` job, Windows — manual-update portable build |
 | `latest.json` | `release` job, then Windows setup selection in `checksums` after both builds finish |
-| `sbom-rust.cdx.json`, `sbom-rust-setup.cdx.json`, `sbom-npm.cdx.json` | `sbom` job |
-| `licenses-npm-prod.json`, `licenses-npm-dev.json` | `sbom` job |
+| `Sotto-<tag>-metadata.zip` | Three CycloneDX SBOMs, two npm license reports and the native component inventory |
+| x86_64 `.deb` and `.AppImage` | Built from the release commit, smoke-tested on Ubuntu and labeled Experimental Linux |
 | `SHA256SUMS.txt` | `checksums` job, hashed over the draft's own assets |
 
 The source archives GitHub attaches on its own appear only once the draft is published, and are not covered by `SHA256SUMS.txt`.

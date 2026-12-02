@@ -16,7 +16,7 @@ const options = {
 };
 test("selects the signed setup for both old and new Windows clients without changing macOS or release metadata", () => {
   const result = withSetupUpdater(input, options);
-  assert.equal(result.platforms["windows-x86_64"].url, "https://github.com/stofll/Sotto/releases/download/v1.2.3-beta.2/Sotto_1.2.3-beta.2_x64-setup-ui.exe");
+  assert.equal(result.platforms["windows-x86_64"].url, "https://github.com/stofll/Sotto/releases/download/v1.2.3-beta.2/Sotto-v1.2.3-beta.2-windows-x64-setup.exe");
   assert.equal(result.platforms["windows-x86_64-nsis"].signature, options.signature);
   assert.deepEqual(result.platforms["darwin-aarch64"], input.platforms["darwin-aarch64"]);
   assert.equal(result.notes, input.notes);

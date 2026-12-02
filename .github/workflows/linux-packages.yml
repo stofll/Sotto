@@ -1,7 +1,17 @@
 name: Experimental Linux packages
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Resolved release commit
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Optional source tag or commit to package
+        type: string
   pull_request:
     branches: [main]
     paths:
@@ -11,12 +21,13 @@ on:
       - "desktop/src-tauri/Cargo.toml"
       - "desktop/src-tauri/Cargo.lock"
       - "scripts/smoke-linux-package.sh"
+      - "scripts/check-build-paths.py"
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-packages-${{ github.ref }}
+  group: linux-packages-${{ github.workflow }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,6 +36,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
@@ -42,7 +55,14 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           pnpm install --frozen-lockfile
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/build"
+          # Native Whisper sources also embed __FILE__ in assertions.
+          prefix_maps="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$GITHUB_WORKSPACE=/build"
+          export CFLAGS="${CFLAGS:-} $prefix_maps"
+          export CXXFLAGS="${CXXFLAGS:-} $prefix_maps"
           pnpm tauri build --ci --bundles deb,appimage -- --locked
+          python3 ../scripts/check-build-paths.py src-tauri/target/release/Sotto
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sotto-linux-x86_64
@@ -62,6 +82,8 @@ jobs:
         format: [deb, appimage]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sotto-linux-x86_64
@@ -83,6 +105,6 @@ jobs:
       - name: Launch the AppImage without FUSE
         if: matrix.format == 'appimage'
         run: |
-          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b
+          sudo apt-get install -y --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b
           chmod +x packages/appimage/*.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/smoke-linux-package.sh packages/appimage/*.AppImage

@@ -75,6 +75,13 @@ jobs:
             echo 'prepared=false' >> "$GITHUB_OUTPUT"
           fi
 
+  linux:
+    name: Experimental Linux packages
+    needs: resolve
+    uses: ./.github/workflows/linux-packages.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
   browser-ui:
     needs: resolve
     if: needs.resolve.outputs.prepared != 'true'
@@ -354,7 +361,7 @@ jobs:
         run: |
           $version = node -p "require('./package.json').version"
           $payload = Join-Path $env:CARGO_TARGET_DIR "$env:CARGO_BUILD_TARGET/release/bundle/nsis/Sotto_${version}_x64-setup.exe"
-          $setup = Join-Path $env:RUNNER_TEMP "Sotto_${version}_x64-setup-ui.exe"
+          $setup = Join-Path $env:RUNNER_TEMP "Sotto-v${version}-windows-x64-setup.exe"
           $digest = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
           pnpm setup:package --payload $payload --sha256 $digest --output $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup build failed" }
@@ -456,8 +463,8 @@ jobs:
   # know about its own platform.
   checksums:
     name: Finalize updater and release checksums
-    needs: [release, sbom]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.sbom.result == 'success' }}
+    needs: [release, sbom, linux]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.sbom.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -469,6 +476,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sotto-linux-x86_64
+          path: packages
+      - name: Attach tested Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          for file in packages/deb/*.deb packages/appimage/*.AppImage; do
+            test -s "$file"
+            gh release upload "$RELEASE_TAG" "$file#Experimental Linux x86_64 — ${file##*/}" --clobber
+          done
       - name: Compute SHA-256 and attach to the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -483,8 +503,29 @@ jobs:
           # Both tauri-action matrix jobs have finished writing latest.json.
           # Finalize it here so a later macOS upload cannot restore the old NSIS URL.
           version=$(node -p "require('../desktop/package.json').version")
+          archive="Sotto-$RELEASE_TAG-windows-x64-fallback.zip"
+          fallback="Sotto_${version}_x64-setup.exe"
+          members=("$fallback" "$fallback.sig" "Sotto-v${version}-windows-x64-setup.exe.sig")
+          # A retried finalization may already have moved some files into the ZIP.
+          loose=()
+          for file in "${members[@]}"; do
+            if [[ -f "$file" ]]; then loose+=("$file"); fi
+          done
+          if (( ${#loose[@]} < ${#members[@]} )); then
+            for file in "${loose[@]}"; do unzip -p "$archive" "$file" | cmp - "$file"; done
+            unzip -n "$archive" "${members[@]}"
+          fi
           node ../scripts/finalize-windows-updater.mjs . "$version" "$GH_REPO"
           gh release upload "$RELEASE_TAG" latest.json --clobber
+          if (( ${#loose[@]} == ${#members[@]} )); then
+            zip -MM "../$archive" "${members[@]}"
+            mv "../$archive" "$archive"
+            gh release upload "$RELEASE_TAG" "$archive" --clobber
+          fi
+          for file in "${loose[@]}"; do
+            gh release delete-asset "$RELEASE_TAG" "$file" --yes
+          done
+          rm -- "${members[@]}"
           # The format is exactly what `sha256sum -c` understands, so the file
           # carries no headers or comments: the explanation lives in
           # docs/verifying-downloads.md and the file stays machine-verifiable.
