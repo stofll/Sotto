@@ -12,6 +12,7 @@ from readme_models import catalog
         "parakeet-ultra",
         "gigaam-multilingual",
         "gigaam-multilingual-large",
+        "gigaam-multilingual-v2",
         "qwen3-asr-0.6b",
     ],
 )

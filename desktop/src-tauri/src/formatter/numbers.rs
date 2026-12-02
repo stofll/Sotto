@@ -8,7 +8,7 @@ const NUMBER_TOKENS: &str = r"[\p{L}\p{N}_]+(?:[.,][0-9]+)?|×";
 static TOKENS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(NUMBER_TOKENS).expect("valid number token pattern"));
 static FORMULA_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"[+−-]?\b[0-9]+/[0-9]+\b|{NUMBER_TOKENS}"))
+    Regex::new(&format!(r"\b[0-9]+/[0-9]+\b|{NUMBER_TOKENS}|[+−÷=-]"))
         .expect("valid formula token pattern")
 });
 static NUMERIC_IDENTIFIERS: LazyLock<Regex> = LazyLock::new(|| {
@@ -92,7 +92,8 @@ pub(super) fn repetition_spans(
     let mut cursor = 0;
     while cursor < tokens.len() {
         let word = &tokens[cursor].word;
-        if !(number_word(word) || preserve_formulas && written_fraction(word)) {
+        if !(number_word(word) || preserve_formulas && (written_fraction(word) || sign_token(word)))
+        {
             cursor += 1;
             continue;
         }
@@ -253,10 +254,11 @@ impl FormatStep for RussianNumbers {
         let mut cursor = 0;
         while cursor < tokens.len() {
             let token = &tokens[cursor];
-            if !(number_word(&token.word)
-                || self.normalize_formulas && written_fraction(&token.word))
-                || attached_right(text, token)
-            {
+            let numeric = number_word(&token.word);
+            let ordinary_number = numeric && !attached_right(text, token);
+            let formula_candidate = self.normalize_formulas
+                && (numeric || written_fraction(&token.word) || sign_token(&token.word));
+            if !ordinary_number && !formula_candidate {
                 cursor += 1;
                 continue;
             }
@@ -266,12 +268,11 @@ impl FormatStep for RussianNumbers {
                 continue;
             }
             if !attached_on_left {
-                let size = self
-                    .normalize_dimensions
+                let size = (self.normalize_dimensions && ordinary_number)
                     .then(|| dimension(text, &tokens, cursor))
                     .flatten();
                 let formatted = size.or_else(|| {
-                    self.normalize_formulas
+                    formula_candidate
                         .then(|| formula(text, &tokens, cursor))
                         .flatten()
                 });
@@ -282,6 +283,10 @@ impl FormatStep for RussianNumbers {
                     cursor = end;
                     continue;
                 }
+            }
+            if !ordinary_number {
+                cursor += 1;
+                continue;
             }
             let end = number_run(text, &tokens, cursor, number_word);
             if attached_on_left
@@ -843,6 +848,10 @@ fn following_unit(text: &str, tokens: &[Token], end: usize) -> Option<(usize, Un
     }
 }
 
+fn sign_token(word: &str) -> bool {
+    matches!(word, "+" | "-" | "−")
+}
+
 fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
     let (first_end, mut result) = formula_operand(text, tokens, start)?;
     let mut end = first_end;
@@ -884,8 +893,19 @@ fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)
 }
 
 fn formula_operand(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
+    let first = tokens.get(start)?;
+    let (sign, start) = if sign_token(&first.word) {
+        let next = tokens.get(start + 1)?;
+        if first.span.end != next.span.start || !next.word.starts_with(|c: char| c.is_ascii_digit())
+        {
+            return None;
+        }
+        (first.word.as_str(), start + 1)
+    } else {
+        ("", start)
+    };
     let word = &tokens.get(start)?.word;
-    let (end, value) = if written_fraction(word) {
+    let (end, mut value) = if written_fraction(word) {
         (start + 1, word.clone())
     } else {
         if !number_word(word) {
@@ -903,12 +923,14 @@ fn formula_operand(text: &str, tokens: &[Token], start: usize) -> Option<(usize,
         let value = parse_number(operand).or_else(|| spoken_fraction(operand))?;
         (end, value)
     };
-    if attached_right(text, &tokens[end - 1])
+    let last = &tokens[end - 1];
+    if (attached_right(text, last) && !text[last.span.end..].starts_with('−'))
         || unsupported_fraction(text, tokens, end)
         || following_unit(text, tokens, end).is_some()
     {
         return None;
     }
+    value.insert_str(0, sign);
     Some((end, value))
 }
 
@@ -920,19 +942,15 @@ fn formula_operator(
 ) -> Option<(char, usize)> {
     let operator = tokens.get(start)?;
     let gap = &text[tokens[start - 1].span.end..operator.span.start];
-    let between = gap.trim_matches(horizontal_whitespace);
-    if let Some(symbol) = between.chars().next() {
-        if matches!(symbol, '+' | '−' | '÷' | '=') && between.len() == symbol.len_utf8() {
-            return Some((symbol, start));
-        }
-    }
-    if operator.word == "×" && gap.chars().all(horizontal_whitespace) {
+    if matches!(operator.word.as_str(), "+" | "−" | "×" | "÷" | "=")
+        && gap.chars().all(horizontal_whitespace)
+    {
         let right = tokens.get(start + 1)?;
         let after = &text[operator.span.end..right.span.start];
         return after
             .chars()
             .all(horizontal_whitespace)
-            .then_some(('×', start + 1));
+            .then_some((operator.word.chars().next()?, start + 1));
     }
     let word = operator.word.as_str();
     let takes_na = matches!(word, "умножить" | "делить" | "поделить" | "разделить");

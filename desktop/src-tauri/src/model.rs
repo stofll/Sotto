@@ -58,6 +58,12 @@ const PARAKEET_V3_LANGUAGES: &[&str] = &[
 ];
 
 #[cfg(any(windows, target_os = "macos"))]
+const GIGAAM_MULTILINGUAL_V2_LANGUAGES: &[&str] = &[
+    "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az", "tg", "de",
+    "it", "nl", "pl", "pt", "tt",
+];
+
+#[cfg(any(windows, target_os = "macos"))]
 const QWEN3_LANGUAGES: &[&str] = &[
     "zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja",
     "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "hu", "mk", "ro",
@@ -708,10 +714,7 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
         artifacts: GIGAAM_MULTILINGUAL_V2_ARTIFACTS,
         engine: ModelEngine::SherpaGigaamRnnt,
         family: "GigaAM",
-        languages: Some(&[
-            "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az",
-            "tg", "de", "it", "nl", "pl", "pt", "tt",
-        ]),
+        languages: Some(GIGAAM_MULTILINGUAL_V2_LANGUAGES),
         label: "GigaAM Multilingual v2",
         size: "773 MB",
         ram_mib: 2048,
