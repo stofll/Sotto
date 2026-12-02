@@ -396,7 +396,9 @@ jobs:
 
       - name: Check embedded macOS native runtime
         if: github.event_name != 'push' && runner.os == 'macOS'
-        run: sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/Sotto
+        run: |
+          sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/Sotto
+          sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/libsotto-gigaam-runtime.dylib
 
       - name: Whisper download and speech inference smoke test
         if: github.event_name != 'push'

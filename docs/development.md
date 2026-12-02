@@ -13,7 +13,7 @@ Common to all platforms:
 
 Windows also needs:
 
-- **Visual Studio Build Tools 2022** (MSVC, `vcvars64.bat`)
+- **Visual Studio Build Tools 2022 or later** (MSVC, `vcvars64.bat`)
 - **NSIS 3.x** for the installer (`winget install NSIS.NSIS`)
 - WebView2 runtime (preinstalled on Windows 11)
 
@@ -32,6 +32,8 @@ pnpm tauri dev
 ```
 
 The `pnpm tauri dev` and `pnpm tauri build` commands verify the pinned Sherpa native archive before Tauri starts Cargo. On supported Windows x64 and macOS arm64 hosts, an invalid archive stops the build; a direct Cargo invocation instead requires the verified `SHERPA_ONNX_LIB_DIR` setup below.
+
+Cargo builds the GigaAM Multilingual v2 adapter automatically on Windows x64 and macOS arm64. The first build fetches its pinned Sherpa fork and CMake dependencies and caches them in the Cargo target tree. Both GigaAM v4 and Multilingual v2 are listed under GigaAM in Models.
 
 On macOS, `pnpm tauri dev` runs `target/debug/Sotto` directly rather than an application bundle, which matters for anything that needs Accessibility — the hotkey and automatic paste. That binary is a separate TCC client from an installed `/Applications/Sotto.app`, and macOS attributes its request to the process that launched it, so the grant has to go to the terminal you run the build from. Granting it to the installed copy does nothing for a development run. Builds are signed ad hoc, which also means every rebuild changes the code hash and silently invalidates an existing grant while the switch in Settings stays on; `tccutil reset Accessibility com.sotto.app` clears the stale entry for the bundle, and [a stable identity](#keep-the-macos-permissions-across-builds) stops it from going stale at all.
 

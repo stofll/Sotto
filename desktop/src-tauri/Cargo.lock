@@ -4489,6 +4489,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "libc",
+ "libloading 0.8.9",
  "log",
  "objc2",
  "objc2-app-kit",

@@ -385,7 +385,9 @@ jobs:
           export PATH="$RUNNER_TEMP/dmg-bootstrap/bin:$PATH"
           version=$(node -p "require('./desktop/package.json').version")
           image="$RUNNER_TEMP/Sotto_${version}_aarch64.dmg"
-          sh scripts/build-dmg.sh "$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/bundle/macos/Sotto.app" "$image"
+          app="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/bundle/macos/Sotto.app"
+          sh scripts/check-macos-native-libs.sh "$app/Contents/Frameworks/libsotto-gigaam-runtime.dylib"
+          sh scripts/build-dmg.sh "$app" "$image"
           gh release upload "$RELEASE_TAG" "$image" --clobber
 
       - name: Verify compiled Whisper CPU baseline
@@ -425,6 +427,11 @@ jobs:
           fi
           py=$(command -v python3 || command -v python)
           "$py" scripts/check-build-paths.py "$bin"
+          case "$bin" in
+            *.exe) adapter="$(dirname "$bin")/sotto-gigaam-runtime.dll" ;;
+            *) adapter="$(dirname "$bin")/libsotto-gigaam-runtime.dylib" ;;
+          esac
+          "$py" scripts/check-build-paths.py "$adapter"
 
   # The SBOM is generated after tauri-action has created the draft: otherwise
   # there is nowhere to upload the asset. A separate call rather than a step
