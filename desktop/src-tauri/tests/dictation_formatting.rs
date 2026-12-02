@@ -14,6 +14,114 @@ fn assert_pipeline(config: &Value, input: &str, expected: &str) {
 }
 
 #[test]
+fn russian_formula_dictation_writes_operators_without_evaluating() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true
+    }});
+    for (input, expected) in [
+        ("два плюс два", "2 + 2"),
+        ("Два плюс два.", "2 + 2"),
+        ("два умножить на три", "2 × 3"),
+        ("8 на 8", "8 × 8"),
+        ("минус пять минус два", "-5 − 2"),
+        ("Шесть разделить на два равно три", "6 ÷ 2 = 3"),
+        ("Два плюс три умножить на четыре", "2 + 3 × 4"),
+        ("Два плюс два плюс два плюс два", "2 + 2 + 2 + 2"),
+        ("Ноль запятая пять плюс два", "0,5 + 2"),
+        ("Ноль запятая девять девять плюс один", "0,99 + 1"),
+        ("Запиши два плюс три", "Запиши 2 + 3."),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn division_accepts_recognizer_pauses_and_mixed_notation() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true
+    }});
+    for (input, expected) in [
+        ("2 × 3, поделить на 50", "2 × 3 ÷ 50"),
+        ("2×3,разделить на 50", "2 × 3 ÷ 50"),
+        ("Два умножить на три, поделить на пятьдесят", "2 × 3 ÷ 50"),
+        ("6 поделить на 2", "6 ÷ 2"),
+        ("6 делить на 2", "6 ÷ 2"),
+        ("6 поделить на 2 получается 3 + 2", "6 ÷ 2 = 3 + 2"),
+        ("6 ÷ 2, получается три", "6 ÷ 2 = 3"),
+        (
+            "6 поделить на 2, получается удобно",
+            "6 ÷ 2, получается удобно.",
+        ),
+        ("Купил два, плюс три яблока", "Купил два, плюс три яблока."),
+        ("6 получается 2", "6 получается 2."),
+        ("Время 6:20, поделить на 2", "Время 6:20, поделить на 2."),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn formula_dictation_preserves_exact_ordinary_fractions() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true
+    }});
+    for (input, expected) in [
+        ("Три четверти", "3/4"),
+        ("Одна вторая", "1/2"),
+        ("Две третьих", "2/3"),
+        ("Пять восьмых", "5/8"),
+        ("Минус три четверти", "-3/4"),
+        ("Три четверти плюс одна вторая", "3/4 + 1/2"),
+        ("3/4 плюс два", "3/4 + 2"),
+        ("-3/4 плюс одна вторая", "-3/4 + 1/2"),
+        ("Два плюс 3/4", "2 + 3/4"),
+        ("2,5 плюс три четверти", "2,5 + 3/4"),
+        ("Три четверти мм", "Три четверти мм."),
+        ("3/4 мм", "3/4 мм."),
+        ("Две третьих части", "Две третьих части."),
+        ("Три вторая", "Три вторая."),
+        ("Дата 1/2/2026", "Дата 1/2/2026."),
+        ("`3/4 плюс два`", "`3/4 плюс два`"),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn formula_dictation_preserves_dimensions_and_prose() {
+    let mut config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true,
+        "normalize_dimensions": true,
+        "normalize_russian_numbers": true,
+        "punctuation_mode": "none"
+    }});
+    for (input, expected) in [
+        ("8 на 8 мм", "8 х 8 мм"),
+        ("Размер 8 на 8", "Размер 8 х 8"),
+        ("Перешли с 5 на 8", "Перешли с 5 на 8"),
+        (
+            "На участке 8 на 8 растёт трава",
+            "На участке 8 на 8 растёт трава",
+        ),
+        ("Плюс пять градусов", "+5 градусов"),
+        ("2 плюс два с половиной", "2 плюс два с половиной"),
+        ("`2 плюс 2` в примере", "`2 плюс 2` в примере"),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+    config["text_formatting"]["normalize_formulas"] = json!(false);
+    assert_pipeline(&config, "8 на 8", "8 на 8");
+    config["text_formatting"]["normalize_formulas"] = json!(true);
+    config["text_formatting"]["enabled"] = json!(false);
+    assert_pipeline(&config, "8 на 8", "8 на 8");
+    config["text_formatting"]["enabled"] = json!(true);
+    config["language"] = json!("en");
+    assert_pipeline(&config, "8 на 8", "8 на 8");
+    config["language"] = json!("auto");
+    assert_pipeline(&config, "8 на 8", "8 × 8");
+}
+
+#[test]
 fn removal_modes_override_final_period_and_keep_numeric_notation() {
     let long_sentence = "Сначала мы осмотрели все детали и сверили размеры с чертежом потом аккуратно сложили инструменты и закрыли мастерскую до следующей смены";
     let mut split_config = json!({"language": "ru", "text_formatting": {
@@ -150,6 +258,99 @@ fn dimension_formatting_preserves_transitions_between_values() {
         ("взяли корпус с 5 × 8 мм", "Взяли корпус с 5 х 8 мм."),
     ] {
         assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn duplicate_removal_preserves_code_digits_before_operator_words() {
+    for formulas in [true, false] {
+        let config = json!({"language": "ru", "text_formatting": {
+            "normalize_formulas": formulas,
+            "normalize_russian_numbers": true
+        }});
+        for input in ["Код 4 4 4 плюс 4.", "Телефон 0 0 7 плюс 1."] {
+            assert_pipeline(&config, input, input);
+        }
+    }
+}
+
+#[test]
+fn filler_removal_preserves_millimetres_after_a_pause() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true
+    }});
+    for input in [
+        "Толщина 3/4, мм умножить на 2.",
+        "Толщина три четверти, мм умножить на 2.",
+    ] {
+        assert_pipeline(&config, input, input);
+    }
+    assert_pipeline(&config, "3/4, ммм, умножить на 2.", "3/4 × 2");
+    let mut config = config;
+    config["text_formatting"]["punctuation_mode"] = json!("none");
+    assert_pipeline(&config, "Толщина 3/4, мм.", "Толщина 3/4 мм");
+}
+
+#[test]
+fn duplicate_removal_collapses_repeated_math_signs() {
+    for formulas in [true, false] {
+        let mut config = json!({"language": "ru", "text_formatting": {
+            "normalize_formulas": formulas,
+            "capitalize_sentences": false,
+            "final_punctuation": false
+        }});
+        for sign in ["+", "-", "−", "*", "×", "/", "÷", "=", "^"] {
+            assert_pipeline(
+                &config,
+                &format!("6 {sign} {sign} 2"),
+                &format!("6 {sign} 2"),
+            );
+        }
+        assert_pipeline(&config, "6 × × × 2", "6 × 2");
+        assert_pipeline(&config, "6 / / −2", "6 / −2");
+        for input in [
+            "6 − −2",
+            "6 + +2",
+            "6 − (−2)",
+            "\x606 ÷ ÷ 2\x60",
+            "diff / /",
+        ] {
+            assert_pipeline(&config, input, input);
+        }
+        config["text_formatting"]["remove_duplicates"] = json!(false);
+        assert_pipeline(&config, "6 + + 2", "6 + + 2");
+    }
+}
+
+#[test]
+fn duplicate_removal_respects_line_breaks_between_signs() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "normalize_formulas": true,
+        "final_punctuation": false
+    }});
+    for line_break in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+        let input = format!("6 +{line_break}+ 2");
+        assert_pipeline(&config, &input, &input);
+    }
+}
+
+#[test]
+fn removing_sentence_punctuation_keeps_formula_boundaries() {
+    for mode in ["no_sentence_breaks", "none"] {
+        let config = json!({"language": "ru", "text_formatting": {
+            "normalize_formulas": true,
+            "punctuation_mode": mode
+        }});
+        assert_pipeline(
+            &config,
+            "6 поделить на два равно три. Два плюс два.",
+            "6 ÷ 2 = 3\n2 + 2",
+        );
+        assert_pipeline(&config, "3/4 × 2? 8 × 8.", "3/4 × 2\n8 × 8");
+        assert_pipeline(&config, "6 ÷ 2.\n\n2 + 2.", "6 ÷ 2\n\n2 + 2");
+        assert_pipeline(&config, "4 + 4! 8 на 8. 3/4.", "4 + 4\n8 × 8\n3/4");
+        assert_pipeline(&config, "\x602 + 2. 8 × 8\x60", "\x602 + 2. 8 × 8\x60");
+        assert_pipeline(&config, "Готово. Проверим.", "Готово Проверим");
     }
 }
 

@@ -2499,18 +2499,38 @@ impl FormatStep for ParasiteWordsRemover {
 
 pub struct DuplicateWordsRemover {
     enabled: bool,
+    preserve_formulas: bool,
 }
 
 impl DuplicateWordsRemover {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled }
+        Self {
+            enabled,
+            preserve_formulas: false,
+        }
     }
 }
 
 impl FormatStep for DuplicateWordsRemover {
     fn protected_spans(&self, text: &str) -> Vec<std::ops::Range<usize>> {
         let mut spans = crate::text_protection::cleanup_spans(text);
-        spans.extend(numbers::repetition_spans(text, false));
+        spans.retain(|span| {
+            if &text[span.clone()] != "/" {
+                return true;
+            }
+            // A bare slash is also a root path. Only expose it between numbers.
+            let separator = |c: char| c == '/' || (c.is_whitespace() && !is_line_break(c));
+            let left = text[..span.start].trim_end_matches(separator);
+            let right = text[span.end..].trim_start_matches(separator);
+            let right = right.strip_prefix(['+', '-', '−']).unwrap_or(right);
+            !(left.ends_with(|c: char| c.is_ascii_digit())
+                && right.starts_with(|c: char| c.is_ascii_digit()))
+        });
+        spans.extend(numbers::repetition_spans(
+            text,
+            false,
+            self.preserve_formulas,
+        ));
         spans
     }
     fn name(&self) -> &str {
@@ -2578,15 +2598,9 @@ fn dedupe_adjacent_words(text: &str) -> String {
                 continue;
             }
             preceding_word = last_word.replace(lowered);
-        } else {
-            // Whitespace separates two distinct words; clear the dedupe
-            // memory only if the whitespace is a NEWLINE (paragraph
-            // break). Plain spaces are still within the same sentence
-            // and a duplicate across them is a real duplicate.
-            if tok.contains('\n') {
-                last_word = None;
-                preceding_word = None;
-            }
+        } else if tok.contains(is_line_break) {
+            last_word = None;
+            preceding_word = None;
         }
         out.push_str(&tok);
     }
@@ -2600,11 +2614,15 @@ const MAX_LOOP_PHRASE_WORDS: usize = 12;
 
 pub struct PhraseLoopCollapser {
     enabled: bool,
+    preserve_formulas: bool,
 }
 
 impl PhraseLoopCollapser {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled }
+        Self {
+            enabled,
+            preserve_formulas: false,
+        }
     }
 }
 
@@ -2613,7 +2631,11 @@ impl FormatStep for PhraseLoopCollapser {
         let mut spans = crate::text_protection::cleanup_spans(text);
         // Equal axes are meaningful repetition, including an unsupported 4D
         // chain that must not be shortened into a valid three-axis dimension.
-        spans.extend(numbers::repetition_spans(text, true));
+        spans.extend(numbers::repetition_spans(
+            text,
+            true,
+            self.preserve_formulas,
+        ));
         spans
     }
     fn name(&self) -> &str {
@@ -3111,6 +3133,7 @@ impl FormatStep for Capitalizer {
 pub struct PunctuationFinalizer {
     enabled: bool,
     add_period: bool,
+    preserve_formulas: bool,
 }
 
 impl PunctuationFinalizer {
@@ -3118,6 +3141,7 @@ impl PunctuationFinalizer {
         Self {
             enabled,
             add_period,
+            preserve_formulas: false,
         }
     }
 }
@@ -3158,6 +3182,12 @@ impl FormatStep for PunctuationFinalizer {
     fn apply_unprotected(&self, text: &str) -> String {
         if !self.enabled || text.is_empty() {
             return text.to_string();
+        }
+        if self.preserve_formulas {
+            let without_period = text.strip_suffix('.').unwrap_or(text);
+            if numbers::ends_with_formula_line(without_period) {
+                return without_period.to_owned();
+            }
         }
         if !self.add_period {
             return without_final_period(text);
@@ -3228,6 +3258,8 @@ pub struct TextFormattingConfig {
     /// Independent of general number normalization; requires dimension context.
     #[serde(default)]
     pub normalize_dimensions: bool,
+    #[serde(default)]
+    pub normalize_formulas: bool,
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
     #[serde(default)]
@@ -3335,6 +3367,7 @@ impl Default for TextFormattingConfig {
             correct_spelling: true,
             normalize_russian_numbers: false,
             normalize_dimensions: false,
+            normalize_formulas: false,
             punctuation_mode: PunctuationMode::Automatic,
             // Off by default: sentence splitting rewrites the user's
             // phrasing, which is a bigger intervention than the cleanup
@@ -3388,6 +3421,8 @@ impl Formatter {
         // switch) and dictionaries are separate settings and run without it.
         let clean = fmt.enabled;
         let automatic_punctuation = fmt.punctuation_mode == PunctuationMode::Automatic;
+        let preserve_formulas =
+            fmt.normalize_formulas && matches!(config.language.as_deref(), Some("ru" | "auto"));
         let rules = if config.replacements_paused {
             Vec::new()
         } else {
@@ -3424,11 +3459,17 @@ impl Formatter {
                 fmt.disabled_parasite_words.clone(),
                 fmt.active_parasite_words(),
             )),
-            Box::new(DuplicateWordsRemover::new(clean && fmt.remove_duplicates)),
+            Box::new(DuplicateWordsRemover {
+                enabled: clean && fmt.remove_duplicates,
+                preserve_formulas,
+            }),
             // After the single-word dedupe: with "да да да да" already
             // reduced to "да", the phrase collapser cannot mistake a run of
             // one repeated word for a two-word loop.
-            Box::new(PhraseLoopCollapser::new(clean && fmt.collapse_phrase_loops)),
+            Box::new(PhraseLoopCollapser {
+                enabled: clean && fmt.collapse_phrase_loops,
+                preserve_formulas,
+            }),
             // On with cleanup: double commas and stray spaces are never wanted,
             // and neither step touches Latin text, numbers or links. Configs
             // written before this keep `clean_commas`/`normalize_spaces`
@@ -3459,6 +3500,8 @@ impl Formatter {
                 enabled: clean,
                 normalize_numbers: fmt.normalize_russian_numbers,
                 normalize_dimensions: fmt.normalize_dimensions,
+                normalize_formulas: fmt.normalize_formulas,
+                separate_formulas: !automatic_punctuation,
                 language: config.language.clone(),
             }),
             Box::new(SentenceSplitter::new(
@@ -3472,10 +3515,11 @@ impl Formatter {
             }),
             Box::new(replacements),
             Box::new(Capitalizer::new(clean && fmt.capitalize_sentences)),
-            Box::new(PunctuationFinalizer::new(
-                clean && automatic_punctuation,
-                fmt.final_punctuation,
-            )),
+            Box::new(PunctuationFinalizer {
+                enabled: clean && automatic_punctuation,
+                add_period: fmt.final_punctuation,
+                preserve_formulas,
+            }),
         ];
         Self {
             split_paragraphs: clean && automatic_punctuation && fmt.split_paragraphs,
@@ -3913,6 +3957,7 @@ mod tests {
                 correct_spelling: true,
                 normalize_russian_numbers: false,
                 normalize_dimensions: false,
+                normalize_formulas: false,
                 punctuation_mode: PunctuationMode::Automatic,
                 split_sentences: false,
                 split_paragraphs: true,

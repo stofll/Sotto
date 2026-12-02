@@ -1,51 +1,117 @@
-//! Opt-in, deterministic formatting of Russian numerical values and dimensions.
+//! Opt-in formatting of Russian numbers, dimensions and formulas.
 
 use super::FormatStep;
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
-static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\p{L}\p{N}_]+(?:[.,][0-9]+)?|×").expect("valid number token pattern")
+const NUMBER_TOKENS: &str = r"[\p{L}\p{N}_]+(?:[.,][0-9]+)?|×";
+static TOKENS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(NUMBER_TOKENS).expect("valid number token pattern"));
+static FORMULA_TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"[+−-]?\b[0-9]+/[0-9]+\b|{NUMBER_TOKENS}"))
+        .expect("valid formula token pattern")
 });
 static NUMERIC_IDENTIFIERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[0-9]+(?:[.,:][0-9]+){2,}\b|\b[0-9]+:[0-9]+\b|\b[0-9]+(?:[.,][0-9]+)?[ \t]*(?:[-–—]|\.{2,}|…)[ \t]*[0-9]+(?:[.,][0-9]+)?\b")
         .expect("valid numeric identifier pattern")
 });
+static WRITTEN_FORMULAS: LazyLock<Regex> = LazyLock::new(|| {
+    const OPERAND: &str = r"[+−-]?\b[0-9]+(?:[.,/][0-9]+)?";
+    Regex::new(&format!(
+        r"(?:{OPERAND}(?:[ \t]+[+−×÷=][ \t]+{OPERAND})+|[+−-]?\b[0-9]+/[0-9]+)\b"
+    ))
+    .expect("valid written formula pattern")
+});
+
+pub(super) fn ends_with_formula_line(text: &str) -> bool {
+    let line = text
+        .rsplit(super::is_line_break)
+        .next()
+        .unwrap_or_default()
+        .trim();
+    WRITTEN_FORMULAS
+        .find(line)
+        .is_some_and(|found| found.as_str() == line)
+}
+
+fn separate_adjacent_formulas(mut text: String) -> String {
+    let mut previous_end = 0;
+    let mut separators = Vec::new();
+    for formula in WRITTEN_FORMULAS.find_iter(&text) {
+        let gap = &text[previous_end..formula.start()];
+        let punctuation = gap.trim_matches(horizontal_whitespace);
+        if previous_end > 0
+            && !punctuation.is_empty()
+            && punctuation
+                .chars()
+                .all(|c| matches!(c, '.' | '?' | '!' | '…'))
+        {
+            separators.push(previous_end..formula.start());
+        }
+        previous_end = formula.end();
+    }
+    for separator in separators.into_iter().rev() {
+        text.replace_range(separator, "\n");
+    }
+    text
+}
 
 /// Keep a spoken measurement's "мм" from being mistaken for a hesitation.
-/// Sentence punctuation is not stripped: "пять. мм" can start a new utterance.
+/// A comma can mark a pause before the unit. A period can start a new utterance.
 pub(super) fn preceded_by_number(text: &str) -> bool {
-    text.split_whitespace().next_back().is_some_and(|word| {
-        let word = word.to_lowercase();
-        small(&word).is_some()
-            || scale(&word).is_some()
-            || denominator(&word).is_some()
-            || literal(&word)
-            || joined_axis_value(&word).is_some()
-            || joined_decimal_digits(&word).is_some()
-    })
+    let text = text.strip_suffix(',').unwrap_or(text);
+    let mut words = text.split_whitespace().rev();
+    let Some(word) = words.next().map(str::to_lowercase) else {
+        return false;
+    };
+    small(&word).is_some()
+        || scale(&word).is_some()
+        || denominator(&word).is_some()
+        || literal(&word)
+        || joined_axis_value(&word).is_some()
+        || joined_decimal_digits(&word).is_some()
+        || fraction_denominator(&word).is_some()
+            && words.next().is_some_and(|numerator| {
+                let numerator = numerator.to_lowercase();
+                small(&numerator).is_some() || scale(&numerator).is_some() || literal(&numerator)
+            })
 }
 
 /// Keep deliberate digit sequences, and optionally dimension chains, away
 /// from repetition cleanup without inferring a value.
-pub(super) fn repetition_spans(text: &str, preserve_axes: bool) -> Vec<Range<usize>> {
-    let tokens = tokenize(text);
+pub(super) fn repetition_spans(
+    text: &str,
+    preserve_axes: bool,
+    preserve_formulas: bool,
+) -> Vec<Range<usize>> {
+    let tokens = tokenize(text, preserve_formulas);
     let mut spans = Vec::new();
+    if preserve_formulas {
+        spans.extend(WRITTEN_FORMULAS.find_iter(text).map(|found| found.range()));
+    }
     let mut cursor = 0;
     while cursor < tokens.len() {
-        if !number_word(&tokens[cursor].word) {
+        let word = &tokens[cursor].word;
+        if !(number_word(word) || preserve_formulas && written_fraction(word)) {
             cursor += 1;
             continue;
         }
         let start = cursor;
+        if preserve_formulas && !attached_left(text, &tokens[start]) {
+            if let Some((end, _)) = formula(text, &tokens, start) {
+                spans.push(tokens[start].span.start..tokens[end - 1].span.end);
+                cursor = end;
+                continue;
+            }
+        }
         let mut axes = 0;
         loop {
             axes += 1;
             let axis_start = cursor;
-            if let Some(end) = comma_separated_code_end(text, &tokens, axis_start) {
+            if let Some(end) = code_digits_end(text, &tokens, axis_start) {
                 spans.push(tokens[axis_start].span.start..tokens[end - 1].span.end);
             }
-            cursor = number_run(text, &tokens, cursor);
+            cursor = number_run(text, &tokens, cursor, number_word);
             if let Some(digits) = repeated_digits_start(text, &tokens, axis_start, cursor) {
                 spans.push(tokens[digits].span.start..tokens[cursor - 1].span.end);
             }
@@ -86,22 +152,19 @@ fn follows_digit_cue(text: &str, tokens: &[Token], start: usize) -> bool {
     })
 }
 
-fn comma_separated_code_end(text: &str, tokens: &[Token], start: usize) -> Option<usize> {
-    if digit(&tokens[start].word).is_none() || !follows_digit_cue(text, tokens, start) {
+fn code_digits_end(text: &str, tokens: &[Token], start: usize) -> Option<usize> {
+    if !decimal_digits(&tokens[start].word) || !follows_digit_cue(text, tokens, start) {
         return None;
     }
     let mut end = start + 1;
-    let mut has_comma = false;
-    while let Some(next) = tokens.get(end).filter(|token| digit(&token.word).is_some()) {
+    while let Some(next) = tokens.get(end).filter(|token| decimal_digits(&token.word)) {
         let gap = &text[tokens[end - 1].span.end..next.span.start];
-        let comma = comma_pause(gap);
-        if !comma && !horizontal_space(gap) {
+        if !comma_pause(gap) && !horizontal_space(gap) {
             break;
         }
-        has_comma |= comma;
         end += 1;
     }
-    has_comma.then_some(end)
+    (end - start >= 2).then_some(end)
 }
 
 fn repeated_digits_start(text: &str, tokens: &[Token], start: usize, end: usize) -> Option<usize> {
@@ -131,6 +194,8 @@ pub(super) struct RussianNumbers {
     pub enabled: bool,
     pub normalize_numbers: bool,
     pub normalize_dimensions: bool,
+    pub normalize_formulas: bool,
+    pub separate_formulas: bool,
     pub language: Option<String>,
 }
 
@@ -140,6 +205,8 @@ pub(crate) fn normalize_spoken_numbers(text: &str) -> String {
         enabled: true,
         normalize_numbers: true,
         normalize_dimensions: false,
+        normalize_formulas: false,
+        separate_formulas: false,
         language: Some("ru".into()),
     }
     .apply(text)
@@ -147,16 +214,16 @@ pub(crate) fn normalize_spoken_numbers(text: &str) -> String {
 
 impl FormatStep for RussianNumbers {
     fn name(&self) -> &str {
-        "Russian numbers and dimensions"
+        "Russian numbers, dimensions and formulas"
     }
 
     fn description(&self) -> &str {
-        "Write explicit Russian numerical values as digits and format dimensions"
+        "Format Russian numbers, dimensions and formulas"
     }
 
     fn enabled(&self) -> bool {
         self.enabled
-            && (self.normalize_numbers || self.normalize_dimensions)
+            && (self.normalize_numbers || self.normalize_dimensions || self.normalize_formulas)
             && matches!(self.language.as_deref(), Some("ru" | "auto"))
     }
 
@@ -168,6 +235,10 @@ impl FormatStep for RussianNumbers {
         // The generic cleanup mask also hides "8 мм". This step must see that
         // measurement to format "8 на 8 мм", while preserving technical text.
         let mut spans = crate::text_protection::technical_spans(text);
+        if self.normalize_formulas {
+            // Exact numeric fractions can be operands; paths and code remain masked.
+            spans.retain(|span| !written_fraction(&text[span.clone()]));
+        }
         spans.extend(NUMERIC_IDENTIFIERS.find_iter(text).map(|m| m.range()));
         spans
     }
@@ -176,23 +247,35 @@ impl FormatStep for RussianNumbers {
         if !self.enabled() {
             return text.to_owned();
         }
-        let tokens = tokenize(text);
+        let tokens = tokenize(text, self.normalize_formulas);
         let mut result = String::with_capacity(text.len());
         let mut copied = 0;
         let mut cursor = 0;
         while cursor < tokens.len() {
             let token = &tokens[cursor];
-            if !number_word(&token.word) || attached_right(text, token) {
+            if !(number_word(&token.word)
+                || self.normalize_formulas && written_fraction(&token.word))
+                || attached_right(text, token)
+            {
                 cursor += 1;
                 continue;
             }
             let attached_on_left = attached_left(text, token);
             if attached_on_left && !standalone_minus(text, token) {
-                cursor = number_run(text, &tokens, cursor);
+                cursor = number_run(text, &tokens, cursor, number_word);
                 continue;
             }
-            if self.normalize_dimensions && !attached_on_left {
-                if let Some((end, value)) = dimension(text, &tokens, cursor) {
+            if !attached_on_left {
+                let size = self
+                    .normalize_dimensions
+                    .then(|| dimension(text, &tokens, cursor))
+                    .flatten();
+                let formatted = size.or_else(|| {
+                    self.normalize_formulas
+                        .then(|| formula(text, &tokens, cursor))
+                        .flatten()
+                });
+                if let Some((end, value)) = formatted {
                     result.push_str(&text[copied..tokens[cursor].span.start]);
                     result.push_str(&value);
                     copied = tokens[end - 1].span.end;
@@ -200,7 +283,7 @@ impl FormatStep for RussianNumbers {
                     continue;
                 }
             }
-            let end = number_run(text, &tokens, cursor);
+            let end = number_run(text, &tokens, cursor, number_word);
             if attached_on_left
                 && !tokens[cursor..end]
                     .iter()
@@ -232,7 +315,11 @@ impl FormatStep for RussianNumbers {
             cursor = end;
         }
         result.push_str(&text[copied..]);
-        result
+        if self.normalize_formulas && self.separate_formulas {
+            separate_adjacent_formulas(result)
+        } else {
+            result
+        }
     }
 }
 
@@ -241,9 +328,14 @@ struct Token {
     word: String,
 }
 
-fn tokenize(text: &str) -> Vec<Token> {
+fn tokenize(text: &str, include_fractions: bool) -> Vec<Token> {
+    let pattern = if include_fractions {
+        &FORMULA_TOKENS
+    } else {
+        &TOKENS
+    };
     let mut tokens = Vec::new();
-    for found in TOKENS.find_iter(text) {
+    for found in pattern.find_iter(text) {
         let word = found.as_str().to_lowercase();
         let joined = joined_axis_value(&word)
             .map(|value| ("на", value))
@@ -338,11 +430,16 @@ fn standalone_minus(text: &str, token: &Token) -> bool {
         })
 }
 
-fn number_run(text: &str, tokens: &[Token], start: usize) -> usize {
+fn number_run(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+    continues: impl Fn(&str) -> bool,
+) -> usize {
     let mut end = start + 1;
     let mut comma_around_decimal = false;
     let mut leading_fraction_zero = false;
-    while let Some(right) = tokens.get(end).filter(|token| number_word(&token.word)) {
+    while let Some(right) = tokens.get(end).filter(|token| continues(&token.word)) {
         let left = &tokens[end - 1];
         let gap = &text[left.span.end..right.span.start];
         if !horizontal_space(gap) {
@@ -746,6 +843,170 @@ fn following_unit(text: &str, tokens: &[Token], end: usize) -> Option<(usize, Un
     }
 }
 
+fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
+    let (first_end, mut result) = formula_operand(text, tokens, start)?;
+    let mut end = first_end;
+    let mut uses_bare_times = false;
+    let boundary = |c| super::is_line_break(c) || matches!(c, '.' | '!' | '?' | '…');
+    let before = text[..tokens[start].span.start].trim_end_matches(horizontal_whitespace);
+    let starts_at_boundary = before.is_empty() || before.ends_with(boundary);
+    while let Some((symbol, next)) = formula_operator(text, tokens, end, end != first_end) {
+        // Bare "на" is also a preposition. Require a standalone expression.
+        if !uses_bare_times && tokens[end].word == "на" {
+            if !starts_at_boundary {
+                return None;
+            }
+            uses_bare_times = true;
+        }
+        let Some((next_end, value)) = formula_operand(text, tokens, next) else {
+            if tokens[end].word == "получается" {
+                break;
+            }
+            return None;
+        };
+        result.push(' ');
+        result.push(symbol);
+        result.push(' ');
+        result.push_str(&value);
+        end = next_end;
+    }
+    let standalone_operand = end == first_end;
+    if standalone_operand && (!starts_at_boundary || !result.contains('/')) {
+        return None;
+    }
+    if uses_bare_times || standalone_operand {
+        let after = text[tokens[end - 1].span.end..].trim_start_matches(horizontal_whitespace);
+        if !after.is_empty() && !after.starts_with(boundary) {
+            return None;
+        }
+    }
+    Some((end, result))
+}
+
+fn formula_operand(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
+    let word = &tokens.get(start)?.word;
+    let (end, value) = if written_fraction(word) {
+        (start + 1, word.clone())
+    } else {
+        if !number_word(word) {
+            return None;
+        }
+        let mut end = number_run(text, tokens, start, |word| {
+            number_word(word) && !matches!(word, "плюс" | "минус")
+        });
+        if tokens.get(end).is_some_and(|next| {
+            fraction_denominator(&next.word).is_some() && next_to(text, &tokens[end - 1], next)
+        }) {
+            end += 1;
+        }
+        let operand = &tokens[start..end];
+        let value = parse_number(operand).or_else(|| spoken_fraction(operand))?;
+        (end, value)
+    };
+    if attached_right(text, &tokens[end - 1])
+        || unsupported_fraction(text, tokens, end)
+        || following_unit(text, tokens, end).is_some()
+    {
+        return None;
+    }
+    Some((end, value))
+}
+
+fn formula_operator(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+    in_chain: bool,
+) -> Option<(char, usize)> {
+    let operator = tokens.get(start)?;
+    let gap = &text[tokens[start - 1].span.end..operator.span.start];
+    let between = gap.trim_matches(horizontal_whitespace);
+    if let Some(symbol) = between.chars().next() {
+        if matches!(symbol, '+' | '−' | '÷' | '=') && between.len() == symbol.len_utf8() {
+            return Some((symbol, start));
+        }
+    }
+    if operator.word == "×" && gap.chars().all(horizontal_whitespace) {
+        let right = tokens.get(start + 1)?;
+        let after = &text[operator.span.end..right.span.start];
+        return after
+            .chars()
+            .all(horizontal_whitespace)
+            .then_some(('×', start + 1));
+    }
+    let word = operator.word.as_str();
+    let takes_na = matches!(word, "умножить" | "делить" | "поделить" | "разделить");
+    let accepts_pause = takes_na || in_chain && matches!(word, "равно" | "получается");
+    if !(horizontal_space(gap) || accepts_pause && comma_pause(gap)) {
+        return None;
+    }
+    let symbol = match word {
+        "плюс" => '+',
+        "минус" => '−',
+        "на" => '×',
+        "равно" => '=',
+        "получается" if in_chain => '=',
+        "умножить" => '×',
+        "делить" | "поделить" | "разделить" => '÷',
+        _ => return None,
+    };
+    let next = if takes_na {
+        let preposition = tokens.get(start + 1)?;
+        if preposition.word != "на" || !next_to(text, operator, preposition) {
+            return None;
+        }
+        start + 2
+    } else {
+        start + 1
+    };
+    let right = tokens.get(next)?;
+    axis_starts_after(text, &tokens[next - 1], right).then_some((symbol, next))
+}
+
+fn written_fraction(text: &str) -> bool {
+    let text = text.strip_prefix(['+', '−', '-']).unwrap_or(text);
+    text.split_once('/')
+        .is_some_and(|(numerator, denominator)| {
+            !numerator.is_empty()
+                && numerator.bytes().all(|byte| byte.is_ascii_digit())
+                && denominator.bytes().all(|byte| byte.is_ascii_digit())
+                && denominator.bytes().any(|byte| byte != b'0')
+        })
+}
+
+fn fraction_denominator(word: &str) -> Option<u8> {
+    Some(match word {
+        "вторая" | "вторых" => 2,
+        "третья" | "третьих" | "треть" | "трети" | "третей" => 3,
+        "четвёртая" | "четвертая" | "четвёртых" | "четвертых" | "четверть" | "четверти"
+        | "четвертей" => 4,
+        "пятая" | "пятых" => 5,
+        "шестая" | "шестых" => 6,
+        "седьмая" | "седьмых" => 7,
+        "восьмая" | "восьмых" => 8,
+        "девятая" | "девятых" => 9,
+        _ => return None,
+    })
+}
+
+fn spoken_fraction(tokens: &[Token]) -> Option<String> {
+    let (ending, numerator) = tokens.split_last()?;
+    let denominator = fraction_denominator(&ending.word)?;
+    let numerator = parse_number(numerator)?;
+    let magnitude = numerator.parse::<i64>().ok()?.unsigned_abs();
+    let last_digit = if (11..=14).contains(&(magnitude % 100)) {
+        0
+    } else {
+        magnitude % 10
+    };
+    let agrees = match ending.word.as_str() {
+        "трети" | "четверти" => (2..=4).contains(&last_digit),
+        "третей" | "четвертей" => last_digit != 1 && !(2..=4).contains(&last_digit),
+        word => (word.ends_with(['я', 'ь'])) == (last_digit == 1),
+    };
+    agrees.then(|| format!("{numerator}/{denominator}"))
+}
+
 fn dimension_cue(text: &str, tokens: &[Token], start: usize) -> bool {
     start.checked_sub(1).is_some_and(|previous| {
         matches!(
@@ -774,7 +1035,7 @@ fn dimension_cue_with_descriptor(text: &str, tokens: &[Token], start: usize) -> 
 }
 
 pub(crate) fn has_size_cue_before_transition(prefix: &str) -> bool {
-    let tokens = tokenize(prefix);
+    let tokens = tokenize(prefix, false);
     tokens.last().is_some_and(|preposition| {
         matches!(preposition.word.as_str(), "с" | "со")
             && horizontal_space(&prefix[preposition.span.end..])
@@ -805,7 +1066,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut comma_before_third = false;
     let mut last_has_unit;
     loop {
-        let end = number_run(text, tokens, cursor);
+        let end = number_run(text, tokens, cursor, number_word);
         let last = &tokens[end - 1];
         let joined_start = cursor > start && joined_axis(&tokens[cursor - 1], &tokens[cursor]);
         let joined_fraction = end - cursor >= 2 && joined_decimal(&tokens[end - 2], last);
@@ -904,6 +1165,8 @@ mod tests {
             enabled: true,
             normalize_numbers: numbers,
             normalize_dimensions: dimensions,
+            normalize_formulas: false,
+            separate_formulas: false,
             language: Some("ru".into()),
         }
     }
@@ -1129,7 +1392,7 @@ mod tests {
             "8,8 x 8,8 × 8,8 мм",
         ] {
             let text = format!("размеры {chain}, проверено");
-            let spans = repetition_spans(&text, true);
+            let spans = repetition_spans(&text, true, false);
             assert_eq!(spans.len(), 1, "{text}");
             assert_eq!(&text[spans[0].clone()], chain, "{text}");
         }
@@ -1139,7 +1402,7 @@ mod tests {
             "пять миллиметров и пять миллиметров",
             "два на столе и три на столе",
         ] {
-            assert!(repetition_spans(text, true).is_empty(), "{text}");
+            assert!(repetition_spans(text, true, false).is_empty(), "{text}");
         }
     }
 }
