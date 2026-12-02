@@ -1506,7 +1506,7 @@ export const en: Record<string, string | string[]> = {
   "Оформлять размеры": "Format dimensions",
   "«тридцать пять на двадцать миллиметров» → «35 х 20 мм»; два или три измерения. «8,8 мм» остаётся десятичным числом": "«тридцать пять на двадцать миллиметров» → «35 х 20 мм»; two or three dimensions. «8,8 мм» stays a decimal measurement",
   "Диктовка формул": "Formula dictation",
-  "«два плюс два» → «2 + 2», отдельное «8 на 8» → «8 × 8». Записывает формулу без вычисления": "“два плюс два” → “2 + 2”, standalone “8 на 8” → “8 × 8”. Writes the formula without evaluating it",
+  "«два плюс два» → «2 + 2», «8 на 8» в отдельной фразе → «8 × 8». Выберите русский язык диктовки или автоопределение": "“два плюс два” → “2 + 2”, standalone “8 на 8” → “8 × 8”. Set the dictation language to Russian or Auto",
   "Пунктуация": "Punctuation",
   "Автоматически": "Automatic",
   "Без точек, ? и !": "No periods, ? or !",
