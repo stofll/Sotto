@@ -6,7 +6,9 @@ param(
     # Not $Profile: that is a PowerShell automatic variable, and shadowing it
     # in a script is the kind of thing that reads fine until someone dot-sources
     # this file.
-    [string] $BuildProfile = ''
+    [string] $BuildProfile = '',
+    # The verified archive can be staged before Cargo creates its profile.
+    [string] $LibraryDirectory = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,21 +91,37 @@ if ($targetTripleName) {
 }
 $candidates += (Join-Path $targetRoot $profileName)
 
-$sourceDir = $candidates | Where-Object { Test-RuntimeDir $_ } | Select-Object -First 1
+$sourceDir = if ($LibraryDirectory) {
+    $LibraryDirectory
+} else {
+    $candidates | Where-Object { Test-RuntimeDir $_ } | Select-Object -First 1
+}
 if (-not $sourceDir) {
     throw ("sherpa native runtime not found. Looked in: " + ($candidates -join '; '))
 }
+if (-not (Test-RuntimeDir $sourceDir)) {
+    throw "Incomplete sherpa native runtime in $sourceDir"
+}
 
-if (Test-Path -LiteralPath $stagingDir) {
+if (-not $LibraryDirectory -and (Test-Path -LiteralPath $stagingDir)) {
     Remove-Item -LiteralPath $stagingDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 
 foreach ($name in $required) {
-    Copy-Item -LiteralPath (Join-Path $sourceDir $name) -Destination (Join-Path $stagingDir $name)
+    $source = Join-Path $sourceDir $name
+    $destination = Join-Path $stagingDir $name
+    if (Test-Path -LiteralPath $destination) {
+        if ((Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) {
+            continue
+        }
+    }
+    Copy-Item -LiteralPath $source -Destination $destination -Force
 }
 
 Write-Host "Staged sherpa native runtime ($profileName) from $sourceDir in $stagingDir"
+
+if ($LibraryDirectory) { return }
 
 # Test and benchmark executables live in `deps`, and the Windows loader resolves
 # a DLL next to the executable that imports it — not next to the crate root.

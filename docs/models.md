@@ -17,6 +17,7 @@ The engine is selected from the manifest, not from the file name: `ModelEngine` 
 |---|---|---|---|---|
 | GigaAM | GigaAM v3 | NeMo CTC | ru | 214 MB |
 | GigaAM | GigaAM v4 | NeMo CTC | ru, en | 231 MB |
+| GigaAM | GigaAM Multilingual v2 | RNN-T | 21 languages, including ru/en | 773 MB |
 | GigaAM | GigaAM Multilingual | NeMo CTC | ru, en, kk, ky, uz | 214 MB |
 | GigaAM | GigaAM Multilingual Large | NeMo CTC | ru, en, kk, ky, uz | 564 MB |
 | Omnilingual | Omnilingual 300M | Omnilingual CTC | multilingual, 1600+ | 348 MB |
@@ -38,13 +39,15 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
-For GigaAM, when an unfinished fragment is followed by a capitalized Russian word, Sotto rechecks up to four seconds of audio on each side of the boundary using the same local model. If two words on each side match uniquely and their surrounding punctuation agrees, only the boundary punctuation and the next word's initial case can change. Words, existing sentence endings, initials, uppercase abbreviations and technical text are preserved. A disagreement or a failed recheck keeps the original join; cancellation discards the complete transcription. These short rechecks add processing time to long recordings and do not infer paragraph topics or repair missing words.
+For NeMo CTC versions of GigaAM, when an unfinished fragment is followed by a capitalized Russian word, Sotto rechecks up to four seconds of audio on each side of the boundary using the same local model. If two words on each side match uniquely and their surrounding punctuation agrees, only the boundary punctuation and the next word's initial case can change. Words, existing sentence endings, initials, uppercase abbreviations and technical text are preserved. A disagreement or a failed recheck keeps the original join; cancellation discards the complete transcription. These short rechecks add processing time to long recordings and do not infer paragraph topics or repair missing words.
 
 Parakeet Ultra is an additional model, not a replacement for TDT v3. The catalog uses the [mldecode int8 export](https://huggingface.co/mldecode/parakeet-ultra-onnx-int8) of [Moondream's model based on NVIDIA Parakeet](https://huggingface.co/moondream/parakeet-ultra), under CC-BY-4.0. Its graphs must remain together; they are not interchangeable with v3. The upstream Photon benchmarks and built-in VAD do not describe this CPU integration: Sotto uses its own segmentation and does not run Photon.
 
 GigaAM Multilingual and Large use the [fussraider exports](https://huggingface.co/fussraider/GigaAM-Multilingual-sherpa-onnx-ctc) of [Sber's MIT-licensed models](https://huggingface.co/ai-sage/GigaAM-Multilingual). They extend language coverage rather than replacing the punctuating Russian v3 model. Their English recognition is weaker than their Russian recognition in the upstream evaluation; compare models on your own speech before changing the default.
 
 GigaAM v4 uses the offline INT8 CTC export with capitalization, punctuation and number formatting in Russian and English. It is available under GigaAM in Models on Windows x64 and macOS arm64. The recognizer handles both languages through a shared vocabulary. [Pinned v4 CTC export](https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/d39e2a200f596315acef7003d246b65a73e9a327/ctc-e2e)
+
+GigaAM Multilingual v2 uses the offline INT8 RNN-T export. Select a supported language to condition recognition or choose Auto for detection. Both new GigaAM models are downloaded from the catalog on demand and run locally on the CPU. [Pinned Multilingual v2 export](https://huggingface.co/ai-babai/gigaam-multilingual-v2-onnx/tree/4e0da82538e6fc1fd8f27fe012451f83cc034974)
 
 Qwen3 uses the [Sherpa-maintained export](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25) of [Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B). An explicit language conditions its decoder; Auto leaves detection to the model. Enabled dictionary terms are passed as recognition hints for each fragment. To leave room for audio and output in the finite context, only the leading whole terms fitting 1,024 UTF-8 bytes are included; the complete dictionary remains available to local text correction. Changing the dictionary does not reload the model. None of these four additions provides live overlay text.
 
@@ -92,7 +95,7 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 Model cards show one thin speed bar with three fixed fills: one third, two thirds, or full. Higher fill means faster reference throughput; missing measurements use hatching. Hover or keyboard focus explains the relative speed without opening a detail panel. The thresholds are processing taking more than the audio duration, up to the audio duration, and at most a quarter of the audio duration. These categories do not rate accuracy or live-preview latency.
 
-The bundled reference catalog contains measurements of every built-in model on a Ryzen 7 5800X CPU with eight threads. Cards use the CPU reference for the exact artifact revision, measured under the language selected in Settings; a language the catalog does not hold falls back to the automatic-detection measurement. The device is always the processor, regardless of the current GPU setting. The reference is a comparative guide, not a predicted duration on the user's hardware. Short prepared-speech samples do not predict all accents, recording lengths or GPU performance.
+The bundled reference catalog uses measurements on a Ryzen 7 5800X CPU with eight threads. Cards use the CPU reference for the exact artifact revision, measured under the language selected in Settings; a language the catalog does not hold falls back to the automatic-detection measurement. The device is always the processor, regardless of the current GPU setting. The reference is a comparative guide, not a predicted duration on the user's hardware. Short prepared-speech samples do not predict all accents, recording lengths or GPU performance.
 
 The language is not cosmetic. In the bundled reference measurements, multilingual Whisper's detection pass for `auto` costs it 1.5–2 times the processing time of an explicit language, and moves `medium` a level down the bar. English-only Whisper models always decode English and skip that pass. The measured Sherpa models, Qwen3 included, do not run it either, and their measurements agree within a few percent. Selecting a language therefore changes what the Whisper cards claim, and the claim follows the setting so the two engine families stay on one honest scale.
 
@@ -150,13 +153,13 @@ Running the script without capturing its output verifies the archive but leaves 
 
 The development build and Windows tests use the libraries from the Cargo target directory.
 
-The Windows Tauri bundle automatically stages the four required DLLs, puts them in the installer resources, and after install/update copies them next to the executable, where the Windows loader finds them.
+The Windows installer includes the four Sherpa runtime DLLs and the GigaAM Multilingual v2 adapter. After installation or update, it copies them beside the executable, where the Windows loader finds them.
 
-On macOS, Sherpa and ONNX Runtime are statically linked into the app: no separate `.dylib` files are needed. All families run on CPU; Metal remains a Whisper accelerator.
+On macOS, Sotto links the regular Sherpa runtime into the application and bundles the GigaAM Multilingual v2 adapter in `Sotto.app/Contents/Frameworks`. Each contains a statically linked ONNX Runtime. Sherpa models run on the CPU, and Metal can accelerate Whisper.
 
 Linux remains Whisper-only for now: the Sherpa dependency does not link there.
 
-Mac CI verifies the absence of third-party dynamic dependencies with `scripts/check-macos-native-libs.sh` and runs a load, inference, and reopen check for both the regular and the streaming Zipformer.
+Mac CI checks that the Sotto executable and the GigaAM adapter link dynamically only to system libraries. It also runs a load, inference, and reopen check for both the regular and the streaming Zipformer.
 
 It can be run from `desktop/src-tauri` with `cargo test --locked --test test_sherpa_runtime -- --ignored`.
 

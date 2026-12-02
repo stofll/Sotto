@@ -63,6 +63,7 @@ export interface TextFormattingConfig {
   normalize_ellipsis: boolean;
   normalize_russian_numbers: boolean;
   normalize_dimensions: boolean;
+  normalize_formulas: boolean;
   punctuation_mode: "automatic" | "no_sentence_breaks" | "none";
   correct_spelling: boolean;
   split_sentences: boolean;

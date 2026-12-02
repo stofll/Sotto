@@ -131,7 +131,7 @@ fn model_directory(path: &Path) -> Result<std::path::PathBuf, std::io::Error> {
     std::path::absolute(path)
 }
 
-pub(super) fn code_revision() -> Result<Value, Box<dyn Error>> {
+pub(super) fn code_revision(executable: &Path) -> Result<Value, Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let head = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -155,11 +155,14 @@ pub(super) fn code_revision() -> Result<Value, Box<dyn Error>> {
     visit(&root.join("desktop/src-tauri/src"), &mut files)?;
     visit(&root.join("desktop/src-tauri/examples"), &mut files)?;
     visit(&root.join("desktop/src-tauri/build_support"), &mut files)?;
+    visit(&root.join("desktop/src-tauri/native/gigaam"), &mut files)?;
     files.extend([
         root.join("desktop/src-tauri/Cargo.lock"),
         root.join("desktop/src-tauri/Cargo.toml"),
         root.join("desktop/src-tauri/build.rs"),
         root.join("scripts/sherpa-runtime.lock"),
+        root.join("scripts/build-gigaam-runtime.mjs"),
+        root.join("scripts/native-components.json"),
         root.join("scripts/ggml-baseline.cmake"),
         root.join(".cargo/config.toml"),
         root.join("rust-toolchain.toml"),
@@ -170,9 +173,26 @@ pub(super) fn code_revision() -> Result<Value, Box<dyn Error>> {
         hash.update(path.strip_prefix(&root)?.to_string_lossy().as_bytes());
         hash.update(fs::read(path)?);
     }
-    Ok(
-        json!({"git_head": String::from_utf8(head.stdout)?.trim(), "native_source_sha256": format!("{:x}", hash.finalize()), "executable_sha256":sha(&fs::read(std::env::current_exe()?)?), "cargo_lock_sha256": sha(&fs::read(root.join("desktop/src-tauri/Cargo.lock"))?)}),
-    )
+
+    #[cfg(any(windows, target_os = "macos"))]
+    let gigaam_runtime_sha256 = {
+        let path = sherpa::gigaam_runtime_path(executable).ok_or("No executable directory")?;
+        match fs::read(path) {
+            Ok(bytes) => Some(sha(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let gigaam_runtime_sha256: Option<String> = None;
+
+    Ok(json!({
+        "git_head": String::from_utf8(head.stdout)?.trim(),
+        "native_source_sha256": format!("{:x}", hash.finalize()),
+        "executable_sha256": sha(&fs::read(executable)?),
+        "cargo_lock_sha256": sha(&fs::read(root.join("desktop/src-tauri/Cargo.lock"))?),
+        "gigaam_runtime_sha256": gigaam_runtime_sha256,
+    }))
 }
 
 fn vocabulary_prompt(
@@ -438,7 +458,7 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
         .map(|value| value.parse::<usize>())
         .transpose()?;
     let metadata = json!({
-        "type": "run", "schema": 1, "code": code_revision()?,
+        "type": "run", "schema": 1, "code": code_revision(&std::env::current_exe()?)?,
         "input_sha256": sha(&bytes), "config": config, "options": args,
         "compute": "cpu", "threads": threads, "os": std::env::consts::OS,
         "cpu": system.cpus().first().map(|c| c.brand()), "memory_bytes": system.total_memory(),

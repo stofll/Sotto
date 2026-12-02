@@ -1,6 +1,6 @@
 # Numbers, dimensions and punctuation
 
-Open **Processing → Text** and expand **Cleanup** to choose local formatting. **Russian numbers as digits** and **Format dimensions** are independent, off-by-default options; existing settings keep their previous behavior. They operate on recognized text in Rust, without an LLM or an additional network request. Dictation, file transcription and the local text preview use the same formatter.
+Open **Processing → Text** and expand **Cleanup** to choose local formatting. **Russian numbers as digits**, **Format dimensions** and **Formula dictation** are independent, off-by-default options. They operate on recognized text locally. Dictation, file transcription and the local text preview use the same formatter.
 
 For a first Russian measurement test, select Russian as the dictation language, enable **Cleanup**, **Russian numbers as digits** and **Format dimensions**, then choose the punctuation mode you want. Test in the text preview before using the settings in another application's input field. The number parser also accepts **Auto**; an explicit different language leaves its input unchanged.
 
@@ -45,6 +45,29 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 A recognizer comma before the third `на` is accepted in explicit size phrases with a single length unit after the final axis. Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases retain their original structure. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
 
 `8,8 мм` denotes a decimal, and slash notation such as `8/8 мм` can denote a fraction. Sotto preserves these written values, including when a preceding word mentions a size. Inspect the raw recognition text in history when a dimension or fractional digit is missing.
+
+## Formula dictation
+
+Turn on **Formula dictation** under **Cleanup** with Russian or Auto as the dictation language. Sotto writes spoken operators and their numeric operands as a formula without evaluating it. The switches for numbers and dimensions can be set independently. A line containing only a formula is written without a final period.
+
+| Recognized text | Local result before sentence styling |
+| --- | --- |
+| `два плюс два` | `2 + 2` |
+| `два умножить на три` | `2 × 3` |
+| `8 на 8` | `8 × 8` |
+| `минус пять минус два` | `-5 − 2` |
+| `шесть поделить на два получается три` | `6 ÷ 2 = 3` |
+| `2 × 3, поделить на 50` | `2 × 3 ÷ 50` |
+| `три четверти` | `3/4` |
+| `3/4 плюс одна вторая` | `3/4 + 1/2` |
+
+A bare `на` becomes multiplication only in a standalone expression. With **Format dimensions** on, `8 на 8 мм` and `размер 8 на 8` retain the dimension separator `х`. Ordinary phrases such as `перешли с 5 на 8` retain their words and meaning.
+
+The parser accepts `делить на`, `поделить на` and `разделить на`, including a recognition comma before a spoken multiplication or division. `Получается` writes an equals sign when a complete numeric expression precedes it and a numeric operand follows. Fractions with spoken denominators from two to nine work as standalone expressions or as operands, as do written fractions such as `3/4`. Explicit decimal phrases use the existing decimal grammar.
+
+**Remove hesitations and repeats** collapses consecutive copies of a standalone sign, such as `6 + + 2` → `6 + 2` and `6 ÷ ÷ 2` → `6 ÷ 2`. A sign attached to a value stays in place, as in `6 − −2`.
+
+With formula dictation on, both punctuation removal modes put adjacent formulas on separate lines when the recognizer separated them with sentence punctuation. For example, `два плюс два. восемь на восемь` becomes `2 + 2` and `8 × 8` on separate lines.
 
 ## Punctuation policy
 

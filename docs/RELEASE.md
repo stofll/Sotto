@@ -298,7 +298,7 @@ So instead of a flag, the release build moves the target directory itself: whisp
 
 `scripts/build-installer.sh` sets `CARGO_TARGET_DIR` to `<repo drive>:/sotto-build`; override with `SOTTO_BUILD_DIR`. The bundle therefore lands in `$CARGO_TARGET_DIR/release/bundle/nsis`, **not** under `desktop/src-tauri`.
 
-The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/pnpm-lock.yaml`. The release SBOM includes `native-components.json`: archive URLs and SHA-256 pins, the vendored Whisper source version, and the platform-specific ONNX Runtime versions. When updating a native dependency, review `scripts/native-components.json` together with the Cargo and runtime locks; this source inventory does not replace verification of the packaged binaries.
+The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/pnpm-lock.yaml`. Cargo builds the GigaAM Multilingual v2 adapter for Windows x64 and macOS arm64. Windows packages it beside the executable, and macOS signs it in `Sotto.app/Contents/Frameworks`. The release SBOM includes `native-components.json` with archive SHA-256 pins, the GigaAM adapter's Sherpa source revision, the vendored Whisper source version and each platform's ONNX Runtime version. Review it alongside the Cargo and runtime locks when updating native dependencies.
 
 The cost is a second build tree: a release build shares nothing with a plain `cargo build`, and the first one after this change compiles whisper.cpp from scratch.
 

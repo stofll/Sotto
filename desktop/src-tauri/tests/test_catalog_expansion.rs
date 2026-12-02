@@ -6,7 +6,7 @@ use sotto_lib::{model, model_download, sherpa::SherpaRecognizer};
 use std::sync::{atomic::AtomicBool, Arc};
 
 #[tokio::test]
-#[ignore = "downloads about 2.7 GB, or copies from SOTTO_TEST_CATALOG_DIR"]
+#[ignore = "downloads model bundles, or copies from SOTTO_TEST_CATALOG_DIR"]
 async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation() {
     let models = tempfile::tempdir().unwrap();
     std::env::set_var("SOTTO_MODELS_DIR", models.path());
@@ -35,6 +35,7 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         "gigaam-v4",
         "gigaam-multilingual",
         "gigaam-multilingual-large",
+        "gigaam-multilingual-v2",
         "qwen3-asr-0.6b",
     ] {
         if filter.as_deref().is_some_and(|value| value != id) {
@@ -135,10 +136,10 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         assert!(!recognizer.is_streaming());
         assert_eq!(recognizer.feed_preview(16_000, speech).unwrap(), None);
         let mut long = Vec::new();
-        if id == "qwen3-asr-0.6b" {
-            // This generative export collapses repeated speech even upstream.
-            // Distinct bookends verify decoding after a long pause without
-            // treating that known accuracy limitation as a stitching failure.
+        let distinct_bookends = matches!(id, "qwen3-asr-0.6b" | "gigaam-multilingual-v2");
+        if distinct_bookends {
+            // Distinct bookends verify decoding after a pause for models
+            // whose decoder may merge repeated speech.
             long.extend_from_slice(speech);
             long.extend(std::iter::repeat_n(0.0, 30 * 16_000));
             long.extend_from_slice(&english);
@@ -153,7 +154,7 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         let result = recognizer
             .transcribe_segmented(&long, fragment_seconds, None, None, || false)
             .unwrap();
-        if id == "qwen3-asr-0.6b" {
+        if distinct_bookends {
             let result = result.to_lowercase();
             let start = result.find(first_word).expect("Russian opening was lost");
             let end = result.find("country").expect("English ending was lost");

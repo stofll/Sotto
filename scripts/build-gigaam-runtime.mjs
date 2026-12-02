@@ -1,0 +1,125 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const crate = join(root, 'desktop/src-tauri');
+const { url, revision } = JSON.parse(
+  readFileSync(join(root, 'scripts/native-components.json'), 'utf8'),
+).gigaam;
+if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('GigaAM runtime needs a pinned revision');
+
+const windows = process.platform === 'win32';
+const target = process.env.TARGET;
+if (target !== (windows ? 'x86_64-pc-windows-msvc' : 'aarch64-apple-darwin')
+    || (!windows && process.platform !== 'darwin')) {
+  throw new Error(`Unsupported GigaAM runtime build for ${process.platform}/${target}`);
+}
+
+// Cargo's OUT_DIR is <profile>/build/<package>/out, including with --target.
+const profile = resolve(process.env.OUT_DIR, '../../..');
+const cache = join(dirname(profile), 'gigaam-runtime');
+const source = join(cache, 'sherpa-onnx');
+const build = join(cache, 'build');
+const filename = windows ? 'sotto-gigaam-runtime.dll' : 'libsotto-gigaam-runtime.dylib';
+
+function git(args, capture = false) {
+  return execFileSync('git', ['-C', source, ...args], {
+    encoding: 'utf8', stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+  })?.trim();
+}
+
+mkdirSync(source, { recursive: true });
+if (!existsSync(join(source, '.git'))) git(['init']);
+if (git(['status', '--porcelain'], true)) throw new Error(`Modified GigaAM runtime source at ${source}`);
+const head = spawnSync('git', ['-C', source, 'rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' });
+if (head.error || ![0, 1].includes(head.status)) throw head.error ?? new Error(head.stderr);
+if (head.stdout.trim() !== revision) {
+  git(['fetch', '--depth=1', url, revision]);
+  git(['checkout', '--detach', revision]);
+}
+
+const env = { ...process.env };
+// Cargo's toolchain file selects the Whisper CPU baseline only.
+delete env.CMAKE_TOOLCHAIN_FILE;
+// The fork selects its Windows ONNX Runtime using the Visual Studio platform.
+// Let CMake pick the installed Visual Studio version.
+if (windows) delete env.CMAKE_GENERATOR;
+const cmake = (args) => execFileSync('cmake', args, { stdio: 'inherit', env });
+cmake([
+  '-S', source, '-B', build,
+  ...(windows ? ['-A', 'x64'] : [
+    '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
+  ]),
+  `-DCMAKE_PROJECT_INCLUDE=${join(crate, 'native/gigaam/target.cmake')}`,
+  '-DCMAKE_BUILD_TYPE=Release',
+  `-DBUILD_SHARED_LIBS=${windows ? 'ON' : 'OFF'}`,
+  '-DSHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE=OFF',
+  '-DSHERPA_ONNX_ENABLE_TTS=OFF',
+  '-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF',
+  '-DSHERPA_ONNX_ENABLE_BINARY=OFF',
+  '-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF',
+  '-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF',
+  '-DSHERPA_ONNX_ENABLE_C_API=OFF',
+  '-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF',
+]);
+cmake(['--build', build, '--config', 'Release', '--target', 'sotto-gigaam-runtime', '--parallel', '8']);
+
+function stageFile(bytes, filename, directories) {
+  for (const dir of directories) {
+    mkdirSync(dir, { recursive: true });
+    const dest = join(dir, filename);
+    if (!existsSync(dest) || !bytes.equals(readFileSync(dest))) writeFileSync(dest, bytes);
+    console.log(`cargo:rerun-if-changed=${dest}`);
+  }
+}
+
+function onnxNotice(filename, sha256) {
+  if (windows) return readFileSync(join(build, '_deps/onnxruntime-src', filename), 'utf8');
+
+  // The static macOS archive omits notices. Use the source revision of ONNX Runtime 1.28.2.
+  const revision = '33ca9628233dc8f002435e868d4c2e9f82766ca1';
+  const path = join(cache, `onnxruntime-${revision}-${filename}`);
+  const url = `https://raw.githubusercontent.com/csukuangfj/onnxruntime/${revision}/${filename}`;
+  const cached = existsSync(path);
+  const bytes = cached ? readFileSync(path) : execFileSync('curl', ['-fsSL', '--retry', '3', url]);
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
+    throw new Error(`Invalid ONNX Runtime notice checksum for ${filename}`);
+  }
+  if (!cached) writeFileSync(path, bytes);
+  return bytes.toString('utf8');
+}
+
+const notices = [
+  readFileSync(join(source, 'LICENSE'), 'utf8'),
+  ...[
+    'eigen-src/COPYING.README',
+    'eigen-src/COPYING.MPL2',
+    'eigen-src/COPYING.APACHE',
+    'eigen-src/COPYING.BSD',
+    'eigen-src/COPYING.MINPACK',
+    'json-src/LICENSE.MIT',
+    'kaldi_decoder-src/LICENSE',
+    'kaldi_hmm_gmm-src/LICENSE',
+    'kaldi_native_fbank-src/LICENSE',
+    'kaldi_native_io-src/LICENSE',
+    'kaldifst-src/LICENSE',
+    'kissfft-src/COPYING',
+    'kissfft-src/LICENSES/BSD-3-Clause',
+    'openfst-src/COPYING',
+    'simple-sentencepiece-src/LICENSE',
+    'utf8proc-src/LICENSE.md',
+  ].map((file) => `${file}\n\n${readFileSync(join(build, '_deps', file), 'utf8')}`),
+  'ONNX Runtime',
+  onnxNotice('LICENSE', '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c'),
+  onnxNotice('ThirdPartyNotices.txt', '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2'),
+].join('\n\n');
+
+const staging = join(crate, '.tauri-native/gigaam');
+stageFile(readFileSync(join(build, 'sotto', filename)), filename, [
+  staging, profile, join(profile, 'deps'), join(profile, 'examples'),
+]);
+stageFile(Buffer.from(notices), 'GIGAAM-RUNTIME-LICENSE.txt', [staging, profile]);

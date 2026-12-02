@@ -10,6 +10,7 @@ const components = JSON.parse(readFileSync(new URL('./native-components.json', i
 test('inventory includes each pinned archive and its platform-specific ONNX Runtime', () => {
   const inventory = nativeInventory(cargo, runtime, components);
   assert.equal(inventory.vendored[0].name, 'whisper.cpp');
+  assert.equal(inventory.vendored[1].revision, components.gigaam.revision);
   assert.equal(inventory.archives.length, 2);
   assert.equal(inventory.archives.find((a) => a.target === 'win-x64-shared').components[1].version, '1.28.2');
   assert.equal(inventory.archives.find((a) => a.target === 'osx-arm64-static').components[1].version, '1.28.2');
@@ -23,6 +24,9 @@ test('dependency updates require a reviewed native inventory', () => {
   changed.whisper.crateVersion = components.whisper.crateVersion;
   changed.sherpaVersion = '999.0.0';
   assert.throws(() => nativeInventory(cargo, runtime, changed), /versions disagree/);
+  changed.sherpaVersion = components.sherpaVersion;
+  changed.gigaam.revision = 'master';
+  assert.throws(() => nativeInventory(cargo, runtime, changed), /Invalid GigaAM runtime source pin/);
 });
 
 test('missing target metadata and malformed hashes fail rather than emit an incomplete inventory', () => {

@@ -20,7 +20,7 @@ for (const failArchive of [false, true]) {
     const scratch = join(fixture, 'scratch');
     mkdirSync(binary);
     mkdirSync(scratch);
-    for (const name of ['Sotto.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll']) {
+    for (const name of ['Sotto.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll', 'sotto-gigaam-runtime.dll', 'GIGAAM-RUNTIME-LICENSE.txt']) {
       writeFileSync(join(binary, name), `synthetic ${name}`);
     }
     const output = failArchive ? join(fixture, 'not-a-directory', 'portable.zip') : join(fixture, 'portable.zip');
@@ -31,6 +31,12 @@ for (const failArchive of [false, true]) {
     if (failArchive) assert.notEqual(result.status, 0);
     else assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(readdirSync(scratch), [], 'temporary package contents must not remain');
-    if (!failArchive) assert.ok(readdirSync(fixture).includes('portable.zip'));
+    if (!failArchive) {
+      const archive = spawnSync('tar.exe', ['-tf', output], { encoding: 'utf8' });
+      assert.equal(archive.status, 0, archive.stderr);
+      const members = archive.stdout.split(/\r?\n/);
+      assert.ok(members.includes('sotto-gigaam-runtime.dll'));
+      assert.ok(members.includes('GIGAAM-RUNTIME-LICENSE.txt'));
+    }
   });
 }

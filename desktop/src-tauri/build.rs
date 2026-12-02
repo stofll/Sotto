@@ -94,6 +94,33 @@ fn main() {
     println!("cargo:rustc-env=SOTTO_WHISPER_VERSION={whisper}");
     println!("cargo:rustc-env=SOTTO_SHERPA_VERSION={sherpa}");
 
+    let _gigaam_build_lock = matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("windows" | "macos")
+    )
+    .then(|| {
+        println!("cargo:rerun-if-changed=native/gigaam");
+        println!("cargo:rerun-if-changed=../../scripts/build-gigaam-runtime.mjs");
+        println!("cargo:rerun-if-changed=../../scripts/native-components.json");
+        // Cargo profiles can build concurrently, with the same CMake cache
+        // and staged Tauri resources.
+        std::fs::create_dir_all(".tauri-native/gigaam").expect("create GigaAM staging directory");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(".tauri-native/gigaam/.build.lock")
+            .expect("open GigaAM build lock");
+        lock.lock().expect("lock GigaAM runtime build");
+        let status = std::process::Command::new("node")
+            .arg("../../scripts/build-gigaam-runtime.mjs")
+            .status()
+            .expect("start GigaAM runtime preparation");
+        assert!(status.success(), "GigaAM runtime preparation failed");
+        lock
+    });
+
     // tauri_build only emits rerun-if-changed for tauri.conf.json, not for the
     // icon file *contents*. When an icon is replaced in-place (same filename),
     // Cargo therefore reuses the previously compiled resource and the EXE keeps

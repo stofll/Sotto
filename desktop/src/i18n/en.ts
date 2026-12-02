@@ -1505,6 +1505,8 @@ export const en: Record<string, string | string[]> = {
   "«тридцать пять миллиметров» → «35 мм»; однозначные числительные и десятичные дроби при русском языке диктовки": "«тридцать пять миллиметров» → «35 мм»; unambiguous numbers and decimals in Russian dictation",
   "Оформлять размеры": "Format dimensions",
   "«тридцать пять на двадцать миллиметров» → «35 х 20 мм»; два или три измерения. «8,8 мм» остаётся десятичным числом": "«тридцать пять на двадцать миллиметров» → «35 х 20 мм»; two or three dimensions. «8,8 мм» stays a decimal measurement",
+  "Диктовка формул": "Formula dictation",
+  "«два плюс два» → «2 + 2», «8 на 8» в отдельной фразе → «8 × 8». Выберите русский язык диктовки или автоопределение": "“два плюс два” → “2 + 2”, standalone “8 на 8” → “8 × 8”. Set the dictation language to Russian or Auto",
   "Пунктуация": "Punctuation",
   "Автоматически": "Automatic",
   "Без точек, ? и !": "No periods, ? or !",

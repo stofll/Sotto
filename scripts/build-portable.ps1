@@ -6,8 +6,8 @@ $ErrorActionPreference = 'Stop'
 $binaryRoot = (Resolve-Path -LiteralPath $BinaryDirectory).Path
 $executable = Join-Path $binaryRoot 'Sotto.exe'
 if (-not (Test-Path -LiteralPath $executable)) { throw "Sotto.exe not found in $binaryRoot" }
-# Keep in step with `$required` in desktop/src-tauri/prepare-native-libs.ps1.
-foreach ($name in @('onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll')) {
+# The GigaAM adapter is built by Cargo alongside the Sherpa runtime.
+foreach ($name in @('onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll', 'sotto-gigaam-runtime.dll')) {
     if (-not (Test-Path -LiteralPath (Join-Path $binaryRoot $name))) { throw "Missing runtime: $name" }
 }
 $staging = Join-Path ([IO.Path]::GetTempPath()) ('sotto-portable-' + [guid]::NewGuid().ToString('N'))
@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     Copy-Item -LiteralPath $executable -Destination $staging
     Get-ChildItem -LiteralPath $binaryRoot -Filter '*.dll' -File | Copy-Item -Destination $staging
+    Copy-Item -LiteralPath (Join-Path $binaryRoot 'GIGAAM-RUNTIME-LICENSE.txt') -Destination $staging
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../desktop/src-tauri/resources/spelling/README_ru_RU.txt') -Destination (Join-Path $staging 'RUSSIAN-DICTIONARY-LICENSE.txt')
     New-Item -ItemType File -Path (Join-Path $staging 'portable.flag') | Out-Null
     Set-Content -LiteralPath (Join-Path $staging 'README.txt') -Encoding UTF8 -Value @"
