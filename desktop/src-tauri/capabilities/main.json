@@ -25,8 +25,10 @@
     "allow-delete-history-entry",
     "allow-delete-model",
     "allow-dictionary-presets",
+    "allow-dismiss-unsaved-dictation",
     "allow-dismiss-whats-new",
     "allow-download-model",
+    "allow-export-dictionary-set",
     "allow-export-replacement-rules",
     "allow-fetch-provider-models",
     "allow-get-config",
@@ -43,6 +45,7 @@
     "allow-list-history",
     "allow-list-microphones",
     "allow-list-models",
+    "allow-list-unsaved-dictations",
     "allow-logs-size",
     "allow-model-assessments",
     "allow-open-diagnostics-folder",
@@ -68,6 +71,7 @@
     "allow-test-ai-prompt",
     "allow-test-paste",
     "allow-transcribe-audio-file",
-    "allow-validate-hotkey"
+    "allow-validate-hotkey",
+    "allow-validate-replacement-rules"
   ]
 }

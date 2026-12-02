@@ -29,8 +29,10 @@ test('Bundle models match the native catalog: names, sizes, languages and stream
   const codes = (list) => [...list.matchAll(/"([^"]+)"/g)].map(([, code]) => code);
   const entries = manifest.split('BundleModelManifestEntry {').slice(1).map((entry) => {
     const field = (name) => entry.match(new RegExp(`\\b${name}: ([^,\\n]+),`))?.[1];
-    const languages = entry.match(/\blanguages: (None|Some\((.*)\)),/)?.[2];
-    const list = languages === undefined ? null : languages.match(/^&\[(.*)\]$/)?.[1] ?? constant(languages);
+    const languages = entry.match(/\blanguages: (None|Some\(([\s\S]*?)\)),/);
+    assert.ok(languages, `${field('label')}: missing languages field`);
+    const list = languages[1] === 'None' ? null : languages[2].match(/^&\[([\s\S]*)\]$/)?.[1] ?? constant(languages[2]);
+    assert.notEqual(list, undefined, `${field('label')}: unknown language list`);
     return {
       label: field('label').slice(1, -1),
       size: field('size').slice(1, -1),
@@ -67,9 +69,9 @@ test('CJK streaming search includes Nemotron, consistent with its native languag
 });
 
 test('Multilingual GigaAM cards do not promise punctuation', () => {
-  for (const name of ['GigaAM Multilingual', 'GigaAM Multilingual Large']) {
+  for (const name of ['GigaAM Multilingual', 'GigaAM Multilingual Large', 'GigaAM Multilingual v2']) {
     const model = models.find((item) => item.name === name);
     assert.ok(model, `${name}: missing card`);
-    assert.equal(Boolean(model.punctuation), false, `${name}: lowercase output without punctuation`);
+    assert.equal(Boolean(model.punctuation), false, `${name}: no punctuation guarantee`);
   }
 });

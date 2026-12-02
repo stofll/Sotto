@@ -1,6 +1,6 @@
 [package]
 name = "sotto"
-version = "0.4.3"
+version = "0.4.4-beta.1"
 description = "Sotto desktop shell"
 authors = ["Stofl <152594969+stofll@users.noreply.github.com>"]
 license = "MIT"
@@ -157,6 +157,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSEvent",
+    # Saving and restoring the clipboard around a paste (`clipboard_preserve`).
+    "NSPasteboard",
+    "NSPasteboardItem",
     "NSWindow",
     "bitflags",
 ] }

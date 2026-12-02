@@ -1,3 +1,8 @@
+export interface UnsavedDictation {
+  session_id: number;
+  text: string;
+}
+
 /** What happens to an LLM answer that misses the timeout (`llm_late_answer`). */
 export type LateAnswerMode = "notify" | "silent" | "off";
 /** How much a reasoning model may think; see `ReasoningMode` in ai/model_params.rs. */
@@ -56,6 +61,9 @@ export interface TextFormattingConfig {
   remove_duplicates: boolean;
   collapse_phrase_loops: boolean;
   normalize_ellipsis: boolean;
+  normalize_russian_numbers: boolean;
+  normalize_dimensions: boolean;
+  punctuation_mode: "automatic" | "no_sentence_breaks" | "none";
   correct_spelling: boolean;
   split_sentences: boolean;
   split_paragraphs: boolean;
@@ -114,6 +122,9 @@ export interface ConfigResult {
   paste_trailing_space: boolean;
   /** Press Enter after inserting. */
   paste_auto_submit: boolean;
+  /** Put the user's clipboard back after a paste; never copy in copy-only
+   *  mode. Disabled by default. */
+  preserve_clipboard?: boolean;
   auto_start: boolean;
   /** Sound cues for the dictation cycle. Enabled by default. */
   sound_feedback: boolean;
@@ -245,6 +256,12 @@ export interface ReplacementRule {
   case_sensitive: boolean;
   preserve_case: boolean;
   usage_count: number;
+}
+
+export interface ReplacementRuleValidationError {
+  /** Zero-based index in the submitted rule list. */
+  index: number;
+  message: string;
 }
 
 export interface ReplacementRuleMatch {

@@ -185,10 +185,12 @@ fn built_runtime_exports_the_recognizer_api() {
 
 #[cfg(all(test, windows))]
 #[test]
-fn cargo_profile_contains_the_portable_runtime_license() {
+fn cargo_profile_contains_the_portable_runtime_notices() {
     let profile = Path::new(env!("OUT_DIR")).ancestors().nth(3).unwrap();
     let license = profile.join("GIGAAM-RUNTIME-LICENSE.txt");
-    let contents = std::fs::read(&license)
+    let contents = std::fs::read_to_string(&license)
         .unwrap_or_else(|error| panic!("Missing portable runtime license at {license:?}: {error}"));
-    assert!(!contents.is_empty());
+    assert!(contents.contains("Apache License"));
+    assert!(contents.contains("Mark Borgerding"));
+    assert!(contents.contains("Microsoft Corporation"));
 }

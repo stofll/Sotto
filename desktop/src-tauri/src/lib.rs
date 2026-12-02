@@ -32,11 +32,13 @@ mod audio_worker;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
 mod clipboard;
+mod clipboard_preserve;
 pub mod cloud_stt;
 pub mod config;
 mod db;
 mod debug;
 mod dictation;
+mod dictation_recovery;
 mod dictionaries;
 mod engine_events;
 mod external_link;
@@ -1712,6 +1714,7 @@ pub fn run() {
                 engine_current_model,
             );
             app.manage(engine_state);
+            app.manage(dictation_recovery::Recovery::default());
             // Before any recording can duck again: queued first on the worker.
             crate::output_volume::recover();
             spawn_model_autoload(app.handle().clone());
@@ -1795,6 +1798,8 @@ pub fn run() {
             history::apply_history_ai_processing,
             late_answer::copy_history_entry,
             late_answer::open_history_entry,
+            dictation_recovery::list_unsaved_dictations,
+            dictation_recovery::dismiss_unsaved_dictation,
             // Settings.
             config::get_config,
             config::save_config,
@@ -1822,7 +1827,9 @@ pub fn run() {
             ai::process_text_ai,
             format_commands::preview_format,
             format_commands::preview_replacements,
+            format_commands::validate_replacement_rules,
             format_commands::export_replacement_rules,
+            format_commands::export_dictionary_set,
             // macOS: check Accessibility permission on demand (frontend can
             // call this after the user grants access in System Settings).
             accessibility::check_accessibility,
@@ -2099,10 +2106,8 @@ pub(crate) async fn post_process_transcription(
     let raw_text = inference.text.trim().to_string();
     let config = crate::config::Config::load(app).ok();
 
-    // 1. Local formatting (fillers, capitalization, replacements, …). Gated
-    //    by `text_formatting.enabled`; when disabled the formatter just
-    //    trims, so `formatted_text == raw_text` and the formatting stage
-    //    shows no change.
+    // 1. Local formatting. The Cleanup switch gates automatic edits;
+    //    dictionaries and explicit replacements keep their own switches.
     //
     //    The shared formatter classifies intentional empty results after
     //    protecting code and replacement matches. Incidental empty cleanup
@@ -2139,6 +2144,11 @@ pub(crate) async fn post_process_transcription(
             ai_cfg.language = speech_language(config.as_ref());
             ai_cfg.audio_duration_seconds = Some(inference.audio_seconds);
             ai_cfg.may_run_long = may_run_long;
+            if let Some(config) = &config {
+                ai_cfg.output_punctuation = crate::formatter::OutputPunctuation::from_config(
+                    &text_formatting_config(config),
+                );
+            }
             let api_key = if ai_cfg.api_key_ref.is_empty() {
                 None
             } else {
