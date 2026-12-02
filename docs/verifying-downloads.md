@@ -37,7 +37,7 @@ The installed app verifies this automatically before applying an update, and ref
 
 To check a downloaded artifact by hand, download the update artifact and its matching `.sig` file.
 
-The Windows installer also has a matching signature. Use the exact asset name from the release (for example, `Sotto_X.Y.Z_x64-setup-ui.exe` on Windows or the `.app.tar.gz` update archive on macOS, rather than the DMG).
+For Windows, download **Download for Windows (x64)** and extract its matching `Sotto_X.Y.Z_x64-setup-ui.exe.sig` from `Sotto-<tag>-windows-x64-fallback.zip`. The same ZIP contains the fallback installer and its signature. For macOS, use the `.app.tar.gz` update archive and the matching signature from the release.
 
 Tauri wraps the minisign signature in Base64. Decode it first, then pass the decoded file explicitly to [minisign](https://jedisct1.github.io/minisign/):
 

@@ -371,7 +371,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Setup signing failed" }
           python ../scripts/check-build-paths.py $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup contains build machine paths" }
-          gh release upload $env:RELEASE_TAG $setup "$setup.sig" --clobber
+          gh release upload $env:RELEASE_TAG "${setup}#Download for Windows (x64)" "$setup.sig" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Setup upload failed" }
 
       # The disk image comes from dmgbuild rather than the bundler: Tauri lays
@@ -503,8 +503,29 @@ jobs:
           # Both tauri-action matrix jobs have finished writing latest.json.
           # Finalize it here so a later macOS upload cannot restore the old NSIS URL.
           version=$(node -p "require('../desktop/package.json').version")
+          archive="Sotto-$RELEASE_TAG-windows-x64-fallback.zip"
+          fallback="Sotto_${version}_x64-setup.exe"
+          members=("$fallback" "$fallback.sig" "Sotto_${version}_x64-setup-ui.exe.sig")
+          # A retried finalization may already have moved some files into the ZIP.
+          loose=()
+          for file in "${members[@]}"; do
+            if [[ -f "$file" ]]; then loose+=("$file"); fi
+          done
+          if (( ${#loose[@]} < ${#members[@]} )); then
+            for file in "${loose[@]}"; do unzip -p "$archive" "$file" | cmp - "$file"; done
+            unzip -n "$archive" "${members[@]}"
+          fi
           node ../scripts/finalize-windows-updater.mjs . "$version" "$GH_REPO"
           gh release upload "$RELEASE_TAG" latest.json --clobber
+          if (( ${#loose[@]} == ${#members[@]} )); then
+            zip -MM "../$archive" "${members[@]}"
+            mv "../$archive" "$archive"
+            gh release upload "$RELEASE_TAG" "$archive" --clobber
+          fi
+          for file in "${loose[@]}"; do
+            gh release delete-asset "$RELEASE_TAG" "$file" --yes
+          done
+          rm -- "${members[@]}"
           # The format is exactly what `sha256sum -c` understands, so the file
           # carries no headers or comments: the explanation lives in
           # docs/verifying-downloads.md and the file stays machine-verifiable.
