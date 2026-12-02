@@ -167,4 +167,9 @@ jobs:
         if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.release_tag }}" sbom/* --clobber
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        working-directory: sbom
+        run: |
+          archive="Sotto-$RELEASE_TAG-metadata.zip"
+          zip -MM "$archive" licenses-npm-{dev,prod}.json native-components.json sbom-{npm,rust,rust-setup}.cdx.json
+          gh release upload "$RELEASE_TAG" "$archive" --clobber

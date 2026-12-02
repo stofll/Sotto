@@ -75,6 +75,13 @@ jobs:
             echo 'prepared=false' >> "$GITHUB_OUTPUT"
           fi
 
+  linux:
+    name: Experimental Linux packages
+    needs: resolve
+    uses: ./.github/workflows/linux-packages.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+
   browser-ui:
     needs: resolve
     if: needs.resolve.outputs.prepared != 'true'
@@ -456,8 +463,8 @@ jobs:
   # know about its own platform.
   checksums:
     name: Finalize updater and release checksums
-    needs: [release, sbom]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.sbom.result == 'success' }}
+    needs: [release, sbom, linux]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.sbom.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -469,6 +476,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sotto-linux-x86_64
+          path: packages
+      - name: Attach tested Linux packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          for file in packages/deb/*.deb packages/appimage/*.AppImage; do
+            test -s "$file"
+            gh release upload "$RELEASE_TAG" "$file#Experimental Linux x86_64 — ${file##*/}" --clobber
+          done
       - name: Compute SHA-256 and attach to the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

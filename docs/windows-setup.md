@@ -44,7 +44,7 @@ The embedded payload is checked again before extraction to a unique temporary di
 
 Local builds are unsigned candidates. Release automation signs the custom executable with the existing updater key and binds its signature to the application version. It updates the Windows manifest entries only after both platform builds finish, preserving the macOS entries. The standard NSIS package remains available as a fallback download. Publisher signing is separate from the updater's minisign signature; see [Release process](RELEASE.md).
 
-`sbom.yml` attaches the shell's Rust dependency inventory from `desktop/setup/src-tauri/Cargo.lock` as `sbom-rust-setup.cdx.json` to each release. Its frontend is included in the npm inventory, and the dependency audit checks its lockfile.
+The release metadata ZIP contains the shell's Rust dependency inventory from `desktop/setup/src-tauri/Cargo.lock` in `sbom-rust-setup.cdx.json`. Its frontend is included in the npm inventory, and the dependency audit checks its lockfile.
 
 ## Runtime behavior and limitations
 
