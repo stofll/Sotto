@@ -74,6 +74,7 @@ def test_sentence_style_sets_both_flags(app, page, choice, capitalize, final_dot
             "Russian numbers as digits",
         ),
         ("normalize_dimensions", "Оформлять размеры", "Format dimensions"),
+        ("normalize_formulas", "Диктовка формул", "Formula dictation"),
     ],
 )
 def test_local_cleanup_switch_persists_and_recovers_from_save_failure(

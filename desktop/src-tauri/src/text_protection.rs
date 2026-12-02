@@ -14,7 +14,7 @@ static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
 // Speech language: numeric context separates the millimetre unit from hesitation.
 static MILLIMETRES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b[0-9]+(?:[.,][0-9]+)?(?:[–-][0-9]+(?:[.,][0-9]+)?)?[ \t\u{00a0}\u{202f}]*мм\b",
+        r"(?i)\b[0-9]+(?:/[0-9]+|(?:[.,][0-9]+)?(?:[–-][0-9]+(?:[.,][0-9]+)?)?)[ \t\u{00a0}\u{202f}]*(,[ \t\u{00a0}\u{202f}]*)?(мм)\b",
     )
     .expect("valid millimetre pattern")
 });
@@ -114,7 +114,11 @@ pub(crate) fn technical_spans(text: &str) -> Vec<Range<usize>> {
 
 pub(crate) fn cleanup_spans(text: &str) -> Vec<Range<usize>> {
     let mut spans = technical_spans(text);
-    spans.extend(MILLIMETRES.find_iter(text).map(|m| m.range()));
+    spans.extend(MILLIMETRES.captures_iter(text).map(|m| {
+        // A pause comma remains subject to the punctuation setting.
+        let group = if m.get(1).is_some() { 2 } else { 0 };
+        m.get(group).expect("measurement capture").range()
+    }));
     spans.extend(PUNCTUATED_ABBREVIATION.find_iter(text).map(|m| m.range()));
     spans.extend(NUMBER_RANGE.find_iter(text).map(|m| m.range()));
     spans
