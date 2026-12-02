@@ -565,3 +565,100 @@ def test_paste_note_says_a_late_answer_is_still_coming(app, page):
     expect(page.get_by_test_id("overlay")).to_contain_text(
         "LLM не успела — ответ появится в истории"
     )
+
+
+def test_pixel_pill_listens_circles_and_sheds_its_lit_pixels(app, page):
+    recipe = {"shell": "pill", "style": {"stroke": "dither"}}
+    ui = app("overlay", config={"overlay": {"size": "s", "recipe": recipe}})
+    ui.emit("recording-started", 19)
+    canvas = page.locator("canvas.ovs-pill-highlight")
+    expect(canvas).to_be_visible()
+    pixels = """el => {
+      const rgba = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
+      let lit = 0, y = 0;
+      for (let i = 3; i < rgba.length; i += 4) {
+        if (rgba[i] > 28) { lit++; y += Math.floor(i / 4 / el.width); }
+      }
+      return { lit, y: y / Math.max(1, lit) };
+    }"""
+    ui.emit("audio-level", {"level": 0})
+    quiet = canvas.evaluate(pixels)["lit"]
+    for _ in range(4):
+        ui.emit("audio-level", {"level": 1})
+    page.wait_for_function(
+        f"(el) => ({pixels})(el).lit > {quiet} * 1.4", arg=canvas.element_handle()
+    )
+    ui.emit("recording-stopped", 19)
+    # Let the sweep reach the upper edge before releasing its pixels.
+    page.wait_for_function(
+        f"(el) => ( {pixels} )(el).y < el.height * .4", arg=canvas.element_handle()
+    )
+    ui.emit("paste-done", {"session_id": 19, "length": 16})
+    start = canvas.evaluate(pixels)
+    assert start["lit"] > 0
+    page.wait_for_function(
+        f"(el) => ({pixels})(el).y > {start['y']} + 3 && ({pixels})(el).lit > 0",
+        arg=canvas.element_handle(),
+    )
+    page.wait_for_function(
+        f"(el) => ({pixels})(el).lit === 0", arg=canvas.element_handle()
+    )
+
+
+def test_listening_stays_on_lower_edge_and_rotation_keeps_the_tail_attached(app, page):
+    ui = app(
+        "overlay",
+        config={
+            "overlay": {
+                "size": "s",
+                "recipe": {"shell": "pill", "style": {"stroke": "dither"}},
+            }
+        },
+    )
+    ui.emit("recording-started", 21)
+    canvas = page.locator("canvas.ovs-pill-highlight")
+    expect(canvas).to_be_visible()
+    regions = """el => {
+      const w = el.width, h = el.height;
+      const data = el.getContext('2d').getImageData(0, 0, w, h).data;
+      let outsideBase = 0, interior = 0, bottom = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (data[(y*w+x)*4+3] < 28) continue;
+        if (y < h*.78 || x < w*.10 || x > w*.90) outsideBase++;
+        else bottom++;
+        if (x > w*.22 && x < w*.78 && y > h*.27 && y < h*.73) interior++;
+      }
+      return {outsideBase, interior, bottom};
+    }"""
+    for _ in range(10):
+        ui.emit("audio-level", {"level": 1})
+        page.wait_for_timeout(40)
+        assert canvas.evaluate(regions)["outsideBase"] == 0
+    assert canvas.evaluate(regions)["bottom"] > 10
+    ui.emit("recording-stopped", 21)
+    # Sample a whole lap, including the upper edge where loose pixels would fall inside.
+    for _ in range(26):
+        page.wait_for_timeout(95)
+        assert canvas.evaluate(regions)["interior"] == 0
+
+
+def test_pixel_pill_reduced_motion_holds_the_edge_and_skips_the_fall(app, page):
+    ui = app(
+        "overlay",
+        config={
+            "overlay": {"recipe": {"shell": "pill", "style": {"stroke": "dither"}}}
+        },
+    )
+    ui.emit("recording-started", 20)
+    ui.emit("recording-stopped", 20)
+    canvas = page.locator("canvas.ovs-pill-highlight")
+    expect(canvas).to_be_visible()
+    page.emulate_media(reduced_motion="reduce")
+    page.wait_for_timeout(70)
+    frame = canvas.evaluate("el => el.toDataURL()")
+    page.wait_for_timeout(120)
+    assert canvas.evaluate("el => el.toDataURL()") == frame
+    ui.emit("paste-done", {"session_id": 20, "length": 1})
+    assert canvas.evaluate(
+        "el => !el.getContext('2d').getImageData(0,0,el.width,el.height).data.some(Boolean)"
+    )

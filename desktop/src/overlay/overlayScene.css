@@ -62,6 +62,10 @@
 .ovs[data-glow="1"] .ovs-gfx { box-shadow: 0 0 calc(5px + var(--overlay-energy, .1) * 12px) var(--overlay-wave-mid) inset; opacity: calc(.06 + var(--overlay-energy, .1) * .24); }
 .ovs[data-glow="2"] .ovs-gfx { background: radial-gradient(circle at 50% 60%, var(--overlay-wave-mid), transparent 70%); box-shadow: 0 0 calc(8px + var(--overlay-energy, .1) * 22px) var(--overlay-wave-mid) inset; opacity: calc(.1 + var(--overlay-energy, .1) * .45); }
 .ovs[data-glow="2"] .ovs-skin { box-shadow: 0 0 calc(var(--overlay-energy, .1) * 30px) color-mix(in srgb, var(--overlay-wave-mid) 50%, transparent); }
+/* The canvas spans the native window's 4 px margin, so released pixels can cross the skin. */
+.ovs-pill-highlight { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; z-index: 4; filter: hue-rotate(calc((var(--overlay-hue, 55) - 55) * 1deg)); }
+.ovs:is([data-fill="light"], [data-fill="paper"]) .ovs-pill-highlight { filter: hue-rotate(calc((var(--overlay-hue, 55) - 55) * 1deg)) brightness(.68); }
+.ovs[data-stroke="dither"] .ovs-skin::after { border: 1px solid color-mix(in srgb, var(--overlay-edge) 16%, transparent); }
 /* The processing sweep: a bright segment runs around the edge. */
 .ovs-bb {
   position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; z-index: 5; pointer-events: none; opacity: 0; transition: opacity .25s;

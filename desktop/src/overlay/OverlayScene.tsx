@@ -1,4 +1,5 @@
 import { useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { PillHighlight } from "./PillHighlight";
 import { Icon } from "../components/Icon";
 import { dissolveAllowed, useShellDissolve } from "./shellDissolve";
 import { t } from "../i18n";
@@ -148,10 +149,9 @@ export function OverlayScene(props: SceneProps) {
   // The band continues the black of the camera notch, so it ignores the fill; the error row is an ordinary pill.
   const band = recipe.shell === "notch" && layout === "notch";
   const fill = band ? "black" : recipe.style.fill;
-  const layers = <><FillLayers fill={fill} texture={recipe.style.texture} source={source} phase={phase} shown={shown} still={still}/><div className="ovs-gfx"/><div className="ovs-bb"/><div className="ovs-flash"/></>;
-
-  // The corner radius of the shell's own skin; the split and the ring give each skin theirs.
   const radius = shellRadius(recipe, size);
+  const layers = <><FillLayers fill={fill} texture={recipe.style.texture} source={source} phase={phase} shown={shown} still={still}/><div className="ovs-gfx"/>{recipe.style.stroke !== "dither" && <div className="ovs-bb"/>}<div className="ovs-flash"/></>;
+
   const ringShape = recipe.shell === "ring" && layout === "ring";
   const skinless = recipe.shell === "caps" || recipe.shell === "split" || recipe.shell === "ring" || band;
 
@@ -225,6 +225,8 @@ export function OverlayScene(props: SceneProps) {
       } as CSSProperties}>
       {recipe.shell === "caps" ? <div className="ovs-chip-radius" style={{ "--ovs-radius": `${shellRadius(recipe, size)}px` } as CSSProperties}>{body}</div> : body}
     </div>
+    {recipe.style.stroke === "dither" && shown && (phase === "recording" || (processing.edge && phase === "processing") || (phase === "pasted" && !needsText && processing.edge)) &&
+      <PillHighlight width={shellWidth} height={shellHeight} radius={radius} phase={phase} pace={PROCESS_PACE[processing.speed]} source={source} still={still}/>}
     {ghosts}
     <div className="ovs-limitb"><span className="ovs-dot"/><span className="ovs-tt">{props.timer}</span></div>
   </div>;

@@ -9,7 +9,7 @@ import { OverlayMatrix } from "../../overlay/OverlayMatrix";
 import { overlayPalette } from "../../overlay/overlayPalette";
 import type { OverlayPreferences } from "../../overlay/overlayPreferences";
 import {
-  LABEL_MAX_CHARS, normalizeLabel, CANCEL_DRAWS, CANCEL_SHOWS, CANCEL_SPOTS, COMPACT_SHELLS, DRAWINGS, PASTED_EXITS, PASTED_HOLDS, MOTIONS, PROCESS_DRAWS, PROCESS_PACE, PROCESS_SPEEDS, SHELLS, cancelDraws, cancelShows, processDraws, SHELL_LAYOUT, STYLE_OPTIONS, WINDOW_SIZE, fitsShell, regionOf, shellRadius,
+  LABEL_MAX_CHARS, normalizeLabel, CANCEL_DRAWS, CANCEL_SHOWS, CANCEL_SPOTS, COMPACT_SHELLS, DRAWINGS, PASTED_EXITS, PASTED_HOLDS, MOTIONS, PROCESS_DRAWS, PROCESS_PACE, PROCESS_SPEEDS, SHELLS, cancelDraws, cancelShows, processDraws, SHELL_LAYOUT, STYLE_OPTIONS, fitStroke, WINDOW_SIZE, fitsShell, regionOf, shellRadius,
   recipeHasMatrix, type ElementType, type ProcessDraw, type PastedExit, type PastedHold, type ProcessSpeed, type Recipe, type RecipePasted, type RecipeProcessing, type RecipeMatrix, type RecipeStyle, type RegionKind, type Shell, type UserTemplate,
 } from "../../overlay/overlayRecipe";
 import { DraftPart, FigurePart, LevelPart, ModePart, ProcessLead, RecPart, TimerPart } from "../../overlay/sceneParts";
@@ -468,10 +468,11 @@ function StyleTab({ recipe, preferences, onRecipe, onLook, onLookPreview, onLook
     </section>
     {(Object.keys(STYLE_OPTIONS) as (keyof RecipeStyle)[]).map((key) => {
       const [title, options] = names[key];
+      const choices = key === "stroke" ? STYLE_OPTIONS.stroke.filter((stroke) => fitStroke(recipe.shell, stroke) === stroke) : STYLE_OPTIONS[key];
       return <section className="ove-sec" key={key}>
         <header className="ove-sec__head"><b>{title}</b></header>
         <div className="ove-opts">
-          {(STYLE_OPTIONS[key] as readonly string[]).map((value) => <button key={value} type="button" className="ove-opt"
+          {(choices as readonly string[]).map((value) => <button key={value} type="button" className="ove-opt"
             aria-pressed={recipe.style[key] === value}
             onClick={() => onRecipe({ ...recipe, style: { ...recipe.style, [key]: value } }, `${title}: ${(options as Record<string, string>)[value].toLowerCase()}`)}>
             <span className={`ove-mini ove-mini--${key}`} data-value={value}>{key === "font" ? "07" : null}</span>

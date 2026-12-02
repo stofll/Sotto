@@ -30,6 +30,13 @@ describe("normalizeRecipe", () => {
 describe("fill and texture", () => {
   const styled = (style: unknown) => normalizeRecipe({ shell: "pill", style })!.style;
 
+  it("restores the pixel highlight on a pill and fits other shells with a hairline", () => {
+    const style = { stroke: "dither" };
+    expect(styled(style).stroke).toBe("dither");
+    expect(normalizeRecipe({ shell: "ring", style })!.style.stroke).toBe("hair");
+    expect(styled({}).stroke).toBe("none");
+  });
+
   it("keeps the new fills and textures and falls back field by field", () => {
     expect(styled({ fill: "smoke", texture: "grain" })).toMatchObject({ fill: "smoke", texture: "grain" });
     expect(styled({ fill: "paper", texture: "chroma", radius: "sharp" })).toMatchObject({ fill: "paper", texture: "chroma", radius: "sharp" });

@@ -91,6 +91,7 @@ export const en: Record<string, string | string[]> = {
   "Обрабатываю": "Processing",
   "Оверлей": "Overlay",
   "Отступ от края": "Edge offset",
+  "Пиксельный блик": "Pixel highlight",
   "Пилюля": "Pill",
   "Медь": "Copper",
   "Свой цвет": "Custom colour",

@@ -2167,6 +2167,7 @@ button.card { appearance: none; font: inherit; color: inherit; }
 .ove-mini--radius[data-value="sharp"] { border-radius: 1px; }
 .ove-mini--stroke[data-value="none"] { box-shadow: none; }
 .ove-mini--stroke[data-value="hair"] { box-shadow: inset 0 0 0 1px var(--overlay-edge); }
+.ove-mini--stroke[data-value="dither"] { border: 2px dotted var(--overlay-wave-top); }
 .ove-mini--stroke[data-value="rim"] { box-shadow: inset 0 0 0 3px var(--overlay-shell-top); }
 .ove-mini--fill[data-value="light"] { background: oklch(0.95 calc(var(--overlay-chroma) * .2) var(--overlay-hue)); color: oklch(0.5 var(--overlay-chroma) var(--overlay-hue)); }
 .ove-mini--fill[data-value="black"] { background: #0a0a0c; }

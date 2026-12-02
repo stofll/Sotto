@@ -65,7 +65,7 @@ export function normalizeLabel(value: unknown): string {
 
 export const STYLE_OPTIONS = {
   radius: ["round", "soft", "sharp"],
-  stroke: ["none", "hair", "rim"],
+  stroke: ["none", "hair", "rim", "dither"],
   fill: ["palette", "light", "black", "none", "smoke", "paper"],
   texture: ["none", "grain", "scan", "screen", "vignette", "chroma"],
   glow: ["0", "1", "2"],
@@ -74,6 +74,10 @@ export const STYLE_OPTIONS = {
 export type RecipeStyle = { [K in keyof typeof STYLE_OPTIONS]: typeof STYLE_OPTIONS[K][number] };
 /** A bare shell: the stroke, rim or hairline, is something to add in the constructor. */
 export const DEFAULT_STYLE: RecipeStyle = { radius: "round", stroke: "none", fill: "palette", texture: "none", glow: "1", font: "sans" };
+
+export function fitStroke(shell: Shell, stroke: RecipeStyle["stroke"]): RecipeStyle["stroke"] {
+  return shell !== "pill" && stroke === "dither" ? "hair" : stroke;
+}
 
 export const MOTIONS = ["quiet", "soft", "spring", "pixel"] as const;
 export type Motion = typeof MOTIONS[number];
@@ -210,7 +214,7 @@ export function normalizeRecipe(raw: unknown): Recipe | null {
   const motion = pick(MOTIONS, value.motion, "soft");
   const label = normalizeLabel(value.label);
   return {
-    shell, slots, draw, style, motion,
+    shell, slots, draw, style: { ...style, stroke: fitStroke(shell, style.stroke) }, motion,
     ...(label ? { label } : {}),
     matrix: {
       speech: pick(MATRIX_SPEECH, rawMatrix.speech, DEFAULT_MATRIX.speech),

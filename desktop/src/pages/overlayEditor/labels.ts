@@ -90,7 +90,7 @@ export const kindPlaces = (): Record<RegionKind, string> => ({
 
 export const styleNames = (): { [K in keyof RecipeStyle]: [string, Record<RecipeStyle[K], string>] } => ({
   radius: [t("Скругление"), { round: t("Круглое"), soft: t("Мягкое"), sharp: t("Острое") }],
-  stroke: [t("Обводка"), { none: t("Нет"), hair: t("Тонкая"), rim: t("Обод") }],
+  stroke: [t("Обводка"), { none: t("Нет"), hair: t("Тонкая"), rim: t("Обод"), dither: t("Пиксельный блик") }],
   fill: [t("Заливка"), { palette: t("Палитра"), light: t("Светлая"), black: t("Чёрная"), none: t("Нет"), smoke: t("Дым"), paper: t("Бумага") }],
   texture: [t("Текстура"), { none: t("Нет"), grain: t("Зерно"), scan: t("Сканлайны"), screen: t("Точечный экран"), vignette: t("Виньетка"), chroma: t("Хроматика") }],
   glow: [t("Свечение от голоса"), { "0": t("Нет"), "1": t("Тихое"), "2": t("Яркое") }],

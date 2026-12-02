@@ -1,5 +1,5 @@
 import {
-  DRAWINGS, SHELL_REGIONS, compatible, defaultProcessing, emptySlots, fitCancel, fitProcessDraw, fitsShell, regionOf,
+  DRAWINGS, SHELL_REGIONS, compatible, defaultProcessing, emptySlots, fitCancel, fitProcessDraw, fitStroke, fitsShell, regionOf,
   type ElementType, type Recipe, type RegionKind, type Shell,
 } from "../../overlay/overlayRecipe";
 
@@ -87,6 +87,7 @@ export function removePart(recipe: Recipe, type: ElementType): Recipe {
 export function changeShell(recipe: Recipe, shell: Shell): EditResult & { ok: true } {
   const next = clone(recipe);
   next.shell = shell;
+  next.style = { ...recipe.style, stroke: fitStroke(shell, recipe.style.stroke) };
   next.slots = emptySlots(shell);
   next.cancel = fitCancel(shell, recipe.cancel);
   const regions = SHELL_REGIONS[shell];
