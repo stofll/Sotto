@@ -422,7 +422,7 @@ Everything below is uploaded by CI. A missing entry means a job failed or was sk
 |---|---|
 | `Sotto_X.Y.Z_aarch64.dmg` | `release` job, macOS |
 | `Sotto_aarch64.app.tar.gz` + `.sig` | `release` job, macOS — the updater artifact |
-| `Sotto_X.Y.Z_x64-setup-ui.exe` | Main installer labeled **Download for Windows (x64)** and Windows updater artifact |
+| `Sotto-vX.Y.Z-windows-x64-setup.exe` | Main Windows installer and Windows updater artifact |
 | `Sotto-<tag>-windows-x64-fallback.zip` | Fallback NSIS installer and detached signatures for both Windows installers |
 | `Sotto-<tag>-windows-x64-portable.zip` | `release` job, Windows — manual-update portable build |
 | `latest.json` | `release` job, then Windows setup selection in `checksums` after both builds finish |

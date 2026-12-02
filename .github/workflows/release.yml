@@ -361,7 +361,7 @@ jobs:
         run: |
           $version = node -p "require('./package.json').version"
           $payload = Join-Path $env:CARGO_TARGET_DIR "$env:CARGO_BUILD_TARGET/release/bundle/nsis/Sotto_${version}_x64-setup.exe"
-          $setup = Join-Path $env:RUNNER_TEMP "Sotto_${version}_x64-setup-ui.exe"
+          $setup = Join-Path $env:RUNNER_TEMP "Sotto-v${version}-windows-x64-setup.exe"
           $digest = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
           pnpm setup:package --payload $payload --sha256 $digest --output $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup build failed" }
@@ -371,7 +371,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Setup signing failed" }
           python ../scripts/check-build-paths.py $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup contains build machine paths" }
-          gh release upload $env:RELEASE_TAG "${setup}#Download for Windows (x64)" "$setup.sig" --clobber
+          gh release upload $env:RELEASE_TAG $setup "$setup.sig" --clobber
           if ($LASTEXITCODE -ne 0) { throw "Setup upload failed" }
 
       # The disk image comes from dmgbuild rather than the bundler: Tauri lays
@@ -505,7 +505,7 @@ jobs:
           version=$(node -p "require('../desktop/package.json').version")
           archive="Sotto-$RELEASE_TAG-windows-x64-fallback.zip"
           fallback="Sotto_${version}_x64-setup.exe"
-          members=("$fallback" "$fallback.sig" "Sotto_${version}_x64-setup-ui.exe.sig")
+          members=("$fallback" "$fallback.sig" "Sotto-v${version}-windows-x64-setup.exe.sig")
           # A retried finalization may already have moved some files into the ZIP.
           loose=()
           for file in "${members[@]}"; do

@@ -26,7 +26,7 @@ English · [Русский](README.ru.md)
 
 | System | Release asset |
 | --- | --- |
-| **Windows x64 · installer** | `Sotto_X.Y.Z_x64-setup-ui.exe` |
+| **Windows x64 · installer** | `Sotto-vX.Y.Z-windows-x64-setup.exe` |
 | **Windows x64 · portable** | `Sotto-vX.Y.Z-windows-x64-portable.zip` — [portable instructions](docs/portable.md) |
 | **macOS · Apple Silicon** | `Sotto_X.Y.Z_aarch64.dmg` |
 

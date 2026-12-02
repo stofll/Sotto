@@ -17,7 +17,7 @@ export function withSetupUpdater(manifest, { version, repository, signature, exe
   const platforms = { ...manifest.platforms };
   const keys = ["windows-x86_64", "windows-x86_64-nsis"].filter(key => platforms[key]);
   if (!keys.length) throw new Error("Manifest has no Windows x64 NSIS target");
-  const filename = `Sotto_${version}_x64-setup-ui.exe`;
+  const filename = `Sotto-v${version}-windows-x64-setup.exe`;
   for (const key of keys) {
     platforms[key] = {
       ...platforms[key],
@@ -32,7 +32,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [directory, version, repository] = process.argv.slice(2);
   if (!directory || !version || !repository) throw new Error("Usage: node scripts/finalize-windows-updater.mjs <assets> <version> <owner/repo>");
   const manifestPath = join(directory, "latest.json");
-  const setup = join(directory, `Sotto_${version}_x64-setup-ui.exe`);
+  const setup = join(directory, `Sotto-v${version}-windows-x64-setup.exe`);
   const manifest = withSetupUpdater(JSON.parse(readFileSync(manifestPath, "utf8")), {
     version, repository,
     signature: readFileSync(`${setup}.sig`, "utf8"), executable: readFileSync(setup),
