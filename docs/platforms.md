@@ -29,6 +29,6 @@ Open [Sotto releases](https://github.com/stofll/Sotto/releases) and download the
 
 From the download directory, install the Debian package with `sudo apt install ./<filename>.deb`. To try the AppImage, run `chmod +x ./<filename>.AppImage` and then `./<filename>.AppImage`, replacing the placeholder with the downloaded name. If FUSE is unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 ./<filename>.AppImage`. Download a newer package to update.
 
-The AppImage uses the host's graphics, audio and font libraries. On a minimal Ubuntu 24.04 X11 installation, install the tested runtime dependencies with `sudo apt install libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b`.
+The AppImage uses the host's graphics, audio and font libraries. On a minimal Ubuntu 24.04 X11 installation, install the tested runtime dependencies with `sudo apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b`.
 
 CI builds on Ubuntu 22.04 and checks that both packages open a window under Xvfb on Ubuntu 24.04. It also checks Debian package removal. The AppImage smoke test uses extraction mode. Microphone capture, global hotkeys and paste still need verification on a real desktop. To report results, include the workflow run, package format, distribution and X11 or Wayland session. Try recording and stopping with the hotkey, pasting into a focused editor, and cancelling a second recording.
