@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run each package with a fresh desktop session and synthetic application state.
+set -euo pipefail
+
+binary=$(realpath -- "$1")
+profile=$(mktemp -d)
+trap 'rm -rf -- "$profile"' EXIT
+export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
+export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/runtime" SOTTO_DATA_DIR="$profile/sotto"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+
+xvfb-run -a dbus-run-session -- bash -eu -c '
+  "$1" > "$HOME/startup.log" 2>&1 &
+  pid=$!
+  trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
+  for ((n=0; n<45; n++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    if xdotool search --onlyvisible --name "^Sotto$" >/dev/null; then
+      sleep 2
+      if kill -0 "$pid" 2>/dev/null; then exit 0; fi
+      break
+    fi
+    sleep 1
+  done
+  cat "$HOME/startup.log" >&2
+  exit 1
+' _ "$binary"

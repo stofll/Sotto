@@ -7,9 +7,7 @@ Sotto is a desktop dictation application for Windows and macOS. The table below 
 | Windows x64 | Supported | Whisper and the Sherpa-ONNX bundles | Release workflow target |
 | macOS arm64 | Supported | Whisper and the Sherpa-ONNX bundles | Release workflow target |
 | macOS x64 | Not currently promised | A local native build requires a separately pinned Sherpa x64 runtime; none is currently in `scripts/sherpa-runtime.lock` | Confirm per release |
-| Linux | Experimental CI/build target | Whisper when built locally | No supported artifact currently documented |
-
-Linux builds are experimental; full functionality is not guaranteed.
+| Linux x86_64 | Experimental | Whisper on CPU in CI packages | Test `.deb` and AppImage from GitHub Actions |
 
 The bundle catalogue is gated on `#[cfg(any(windows, target_os = "macos"))]`, so Windows and macOS carry the same set; there are no Windows-only entries in it. See [Models](models.md) for the families and their languages.
 
@@ -24,3 +22,9 @@ Platform-specific prerequisites, permissions, and the commands contributors shou
 - Whisper is the portable local engine; GPU acceleration depends on the build target and available native toolchain.
 - Sound cues play only on Windows. On macOS the settings are saved, but no cue is heard yet.
 - Microphone capture, global shortcuts, clipboard access, and accessibility behavior are platform-specific. Report a problem with OS version, hardware, app version, and exact reproduction steps.
+
+## Trying the Linux packages
+
+Open [Experimental Linux packages](https://github.com/stofll/Sotto/actions/workflows/linux-packages.yml), select a successful run and download the `sotto-linux-x86_64` artifact while signed in. Extract the archive. On Ubuntu, install the Debian package with `sudo apt install ./deb/*.deb`. To try the AppImage, run `chmod +x appimage/*.AppImage` and then `./appimage/*.AppImage`. Download a newer artifact to update. The test packages are retained for seven days.
+
+CI builds on Ubuntu 22.04 and checks that both packages open a window under Xvfb on Ubuntu 24.04. It also checks Debian package removal. The AppImage smoke test uses extraction mode. Microphone capture, global hotkeys and paste still need verification on a real desktop. To report results, include the workflow run, package format, distribution and X11 or Wayland session. Try recording and stopping with the hotkey, pasting into a focused editor, and cancelling a second recording.
