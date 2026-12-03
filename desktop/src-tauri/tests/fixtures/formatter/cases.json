@@ -3079,7 +3079,7 @@
     "id": "dictionary-endings-after-phonetic-folding",
     "category": "dictionary-preservation",
     "input": "Проверь данные на endpointе и новые пол реквесты.",
-    "expected": "Проверь данные на endpointе и новые пол реквесты.",
+    "expected": "Проверь данные на endpointе и новые пул-реквесты.",
     "config": {"language":"ru","text_formatting":{"enabled_presets":["development"]}}
   },
   {
@@ -3151,6 +3151,55 @@
     "input": "Итогуу проверки вобщем готовы.",
     "expected": "Итогуу проверки вобщем готовы.",
     "config": {"language":"auto"}
+  },
+  {
+    "id": "development-gigaam-names",
+    "category": "term-aliases",
+    "input": "Проверь виндовс, Виндовс и гедхаб.",
+    "expected": "Проверь Windows, Windows и GitHub.",
+    "config": {"language":"ru","text_formatting":{"enabled_presets":["development"]}}
+  },
+  {
+    "id": "development-gigaam-inflections",
+    "category": "term-aliases",
+    "input": "Сравни пол реквесты и новые полреквесты, автора полреквеста и ветку с полреквестом.",
+    "expected": "Сравни пул-реквесты и новые пул-реквесты, автора пул-реквеста и ветку с пул-реквестом.",
+    "config": {"language":"ru","text_formatting":{"enabled_presets":["development"]}}
+  },
+  {
+    "id": "development-contextual-issue",
+    "category": "term-aliases",
+    "input": "Создадим ишью. Проверь открытые ишь. Уже открыто 2 ишь. Проверим «открытые ишь».",
+    "expected": "Создадим issue. Проверь открытые issue. Уже открыто 2 issue. Проверим «открытые issue».",
+    "config": {"language":"ru","text_formatting":{"enabled_presets":["development"]}}
+  },
+  {
+    "id": "development-ordinary-russian",
+    "category": "term-aliases",
+    "input": "Наш гид сказал: ишь ты. Открытые двери.",
+    "expected": "Наш гид сказал: ишь ты. Открытые двери.",
+    "config": {"language":"ru","text_formatting":{"enabled_presets":["development"]}}
+  },
+  {
+    "id": "development-issue-boundaries",
+    "category": "term-aliases",
+    "input": "Открытые. Ишь ты. Открытые\nишь какой. Создадим\u2029ишь ты. Проверь `создадим ишью` и 2 ишь.",
+    "expected": "Открытые. Ишь ты. Открытые\nишь какой. Создадим\u2029ишь ты. Проверь `создадим ишью` и 2 ишь.",
+    "config": {"language":"ru","text_formatting":{"enabled_presets":["development"],"capitalize_sentences":false}}
+  },
+  {
+    "id": "development-gigaam-disabled",
+    "category": "term-aliases",
+    "input": "Проверь виндовс, гедхаб, полреквесты и открытые ишь.",
+    "expected": "Проверь виндовс, гедхаб, полреквесты и открытые ишь.",
+    "config": {"language":"ru"}
+  },
+  {
+    "id": "release-digits",
+    "category": "repetitions",
+    "input": "Проверяем релиз новый ноль четыре четыре и версию ноль пять пять.",
+    "expected": "Проверяем релиз новый ноль четыре четыре и версию ноль пять пять.",
+    "config": {"language":"ru"}
   },
   {
     "id": "technical-inflections-reviewed",

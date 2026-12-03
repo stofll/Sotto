@@ -397,6 +397,7 @@ export type ApiKeyStatus = Record<string, ApiKeyInfo>;
 
 /** One dictionary correction in the preview: `from` became `to`, `count` times. */
 export interface DictionaryMatch {
+  exact: boolean;
   from: string;
   to: string;
   count: number;
