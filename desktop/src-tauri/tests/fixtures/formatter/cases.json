@@ -3202,6 +3202,13 @@
     "config": {"language":"ru"}
   },
   {
+    "id": "release-digits-after-comma-pause",
+    "category": "repetitions",
+    "input": "Проверяем релиз, ноль четыре четыре сегодня.",
+    "expected": "Проверяем релиз, ноль четыре четыре сегодня.",
+    "config": {"language":"ru"}
+  },
+  {
     "id": "technical-inflections-reviewed",
     "category": "russian-spelling",
     "input": "Комиты готовы, проверь комитами и пул реквестов.",
