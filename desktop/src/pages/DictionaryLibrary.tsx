@@ -155,7 +155,6 @@ function TermGroups({ words, matching }: { words: string[]; matching: Map<string
   return <>
     {exact.length > 0 && <section className="dictionary-group">
       <h3 className="dictionary-group__title">{t("Точные написания")} <span className="dictionary-note">{exact.length}</span></h3>
-      <p className="dictionary-note">{t("Меняются только эти варианты, слово в слово.")}</p>
       <div className="dictionary-variants">
         {exact.map((word, index) => <div key={`${index}:${word}`} className="dictionary-variants__row">
           <span className="mono">{word}</span>
@@ -178,15 +177,14 @@ function TermGroups({ words, matching }: { words: string[]; matching: Map<string
 
 /** The answer of the check field: what the set turned the spelling into, and
  * by which route — or that it leaves it alone. */
-function CheckResult({ probe, result, matching }: { probe: string; result: DictionaryMatch[] | null; matching: Map<string, TermMatching> | null }) {
+function CheckResult({ probe, result }: { probe: string; result: DictionaryMatch[] | null }) {
   if (!probe.trim()) return <p className="dictionary-note">{t("Введите, как модель могла услышать слово, — увидите, во что его превратит этот набор.")}</p>;
   if (!result) return null;
   if (!result.length) return <p className="dictionary-note">{t("Не меняется")}</p>;
   return <p className="dictionary-check__result">{result.map((item) => {
-    const exact = matching?.get(item.to)?.variants.some((variant) => variant.toLowerCase() === item.from.toLowerCase());
     return <span key={`${item.from}-${item.to}`}>
       <span className="mono">{item.from}</span> → <span className="mono dictionary-check__to">{item.to}</span>
-      <span className="pill">{exact ? t("точное написание") : t("по звучанию")}</span>
+      <span className="pill">{item.exact ? t("точное написание") : t("по звучанию")}</span>
     </span>;
   })}</p>;
 }
@@ -364,7 +362,7 @@ function DictionaryDialog({ session, formatting, onSave, onClose }: { session: S
           </> : !session.draft && <>
             <div className="dictionary-check">
               <label className="dictionary-label">{t("Проверить слово")}<input className="field" value={probe} onChange={(event) => setProbe(event.target.value)} placeholder={t("например: пул реквест")}/></label>
-              <div aria-live="polite"><CheckResult probe={probe} result={probeResult} matching={matching}/></div>
+              <div aria-live="polite"><CheckResult probe={probe} result={probeResult}/></div>
             </div>
             <div className="dictionary-label"><div className="dictionary-term-heading"><span>{t("Термины")}</span><span className="dictionary-note">{entry.words.length}</span></div></div>
             {entry.words.length > 0 && <label className="dictionary-label">{t("Поиск по терминам")}<input className="field" value={termFilter} onChange={(event) => { setTermFilter(event.target.value); setTermPage(0); }}/></label>}

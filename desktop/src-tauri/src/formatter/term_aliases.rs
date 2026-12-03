@@ -5,6 +5,7 @@ use std::collections::HashMap;
 // Literal aliases deliberately do not use phonetic folding or edit distance.
 // Ordinary words (e.g. «ритме», Maine, cloud, code) are not aliases.
 const TERMS: &[(&str, &[&str])] = &[
+    ("Windows", &["виндовс"]),
     ("issue", &["issu"]),
     ("sidebar", &["side bar", "сайдбар", "сайтбар"]),
     // Fuzzy matching confuses unrelated recognition output with these terms.
@@ -17,6 +18,7 @@ const TERMS: &[(&str, &[&str])] = &[
             "гитхаба",
             "гитхабе",
             "гидхаб",
+            "гедхаб",
             "гидхабе",
             "гидхап",
             "гитхапе",
@@ -227,6 +229,10 @@ const INFLECTED: &[(&str, &str, &str)] = &[
     ("commit", "комитам", "коммитам"),
     ("commit", "комитами", "коммитами"),
     ("commit", "комитах", "коммитах"),
+    ("pull request", "пол реквесты", "пул-реквесты"),
+    ("pull request", "полреквесты", "пул-реквесты"),
+    ("pull request", "полреквеста", "пул-реквеста"),
+    ("pull request", "полреквестом", "пул-реквестом"),
     ("pull request", "пул реквесты", "пул-реквесты"),
     ("pull request", "пул реквеста", "пул-реквеста"),
     ("pull request", "пул реквесту", "пул-реквесту"),
@@ -237,6 +243,19 @@ const INFLECTED: &[(&str, &str, &str)] = &[
     ("pull request", "пул реквестами", "пул-реквестами"),
     ("pull request", "пул реквестах", "пул-реквестах"),
 ];
+
+// «Ишь» is also a Russian interjection. Match only reviewed issue-tracker phrases.
+fn issue_context(preceding: &[&str]) -> bool {
+    let Some((last, rest)) = preceding.split_last() else {
+        return false;
+    };
+    let cue = |word: &str| {
+        word.trim_start_matches(['«', '“', '„', '"', '(', '['])
+            .to_lowercase()
+    };
+    matches!(cue(last).as_str(), "создадим" | "открытые")
+        || (*last == "2" && rest.last().is_some_and(|word| cue(word) == "открыто"))
+}
 
 impl TermAliases {
     pub fn new(terms: &[super::CustomTerm]) -> Self {
@@ -300,6 +319,7 @@ impl TermAliases {
 
     pub fn find<'a>(
         &self,
+        preceding: &[&str],
         words: &[&str],
         terms: &'a [super::CustomTerm],
     ) -> Option<(usize, Option<&'a str>)> {
@@ -322,6 +342,16 @@ impl TermAliases {
             );
             if let Some(target) = self.matches.get(&key) {
                 best = Some((index + 1, target.map(|i| terms[i].canonical.as_str())));
+            } else if matches!(key.as_str(), "ишь" | "ишью")
+                && super::leading_punctuation(word).is_empty()
+                && issue_context(preceding)
+            {
+                if let Some(term) = terms
+                    .iter()
+                    .find(|t| t.canonical.eq_ignore_ascii_case("issue"))
+                {
+                    best = Some((1, Some(term.canonical.as_str())));
+                }
             } else if let Some(target) = self.inflected.get(key.as_str()) {
                 best = Some((index + 1, Some(*target)));
             }

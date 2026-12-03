@@ -961,7 +961,6 @@ export const en: Record<string, string | string[]> = {
   "по звучанию": "by sound",
   "Не меняется": "Unchanged",
   "например: пул реквест": "for example: pull reckwest",
-  "Меняются только эти варианты, слово в слово.": "Only these spellings change, word for word.",
   "Исправляется, если распознанное звучит почти так же: «пул реквест» → pull request. Обычные русские слова не трогаются.": "Corrected when the recognized text sounds almost the same: “pull reckwest” → pull request. Ordinary Russian words are left alone.",
   "и по звучанию": "and by sound",
   "Введите, как модель могла услышать слово, — увидите, во что его превратит этот набор.": "Type how the model might have heard a word to see what this set turns it into.",

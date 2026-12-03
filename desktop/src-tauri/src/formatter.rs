@@ -1273,6 +1273,7 @@ const PRESET_DEVELOPMENT: &[&str] = &[
     "Kubernetes",
     "nginx",
     // Languages and tools
+    "Windows",
     "Rust",
     "Cargo",
     "Cargo.toml",
@@ -1704,6 +1705,7 @@ type DictionaryLog = Arc<Mutex<Vec<DictionaryMatch>>>;
 /// One dictionary correction as the preview and the set check report it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DictionaryMatch {
+    pub exact: bool,
     pub from: String,
     pub to: String,
     pub count: usize,
@@ -1852,7 +1854,13 @@ impl CustomWordsCorrector {
         self
     }
 
-    fn record(&self, matches: Option<&Mutex<Vec<DictionaryMatch>>>, from: &str, to: &str) {
+    fn record(
+        &self,
+        matches: Option<&Mutex<Vec<DictionaryMatch>>>,
+        from: &str,
+        to: &str,
+        exact: bool,
+    ) {
         let Some(log) = matches.or(self.log.as_deref()) else {
             return;
         };
@@ -1863,10 +1871,11 @@ impl CustomWordsCorrector {
         let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match log
             .iter_mut()
-            .find(|item| item.from == from && item.to == to)
+            .find(|item| item.from == from && item.to == to && item.exact == exact)
         {
             Some(item) => item.count += 1,
             None => log.push(DictionaryMatch {
+                exact,
                 from: from.to_string(),
                 to: to.to_string(),
                 count: 1,
@@ -1933,10 +1942,13 @@ impl CustomWordsCorrector {
         words: &[&str],
         start: usize,
         scratch: &mut DistanceScratch,
-    ) -> Option<(usize, &str)> {
+    ) -> Option<(usize, &str, bool)> {
         let limit = self.max_window().min(words.len() - start);
-        if let Some((n, target)) = self.aliases.find(&words[start..start + limit], &self.terms) {
-            return target.map(|canonical| (n, canonical));
+        if let Some((n, target)) =
+            self.aliases
+                .find(&words[..start], &words[start..start + limit], &self.terms)
+        {
+            return target.map(|canonical| (n, canonical, true));
         }
         let mut best: Option<(f64, usize, &CustomTerm, usize)> = None;
         let mut ambiguous = false;
@@ -2105,7 +2117,7 @@ impl CustomWordsCorrector {
         {
             return None;
         }
-        Some((n, term.canonical.as_str()))
+        Some((n, term.canonical.as_str(), false))
     }
 
     fn has_competing_longer_term(
@@ -2255,16 +2267,20 @@ impl FormatStep for CustomWordsCorrector {
         let mut out = String::with_capacity(text.len());
         let mut i = 0;
         let mut scratch = DistanceScratch::default();
+        let mut line_start = 0;
         while i < tokens.len() {
+            if tokens[i].gap.contains(is_line_break) {
+                line_start = i;
+            }
             let line_end = tokens
                 .iter()
                 .enumerate()
                 .skip(i + 1)
                 .take(self.max_window())
-                .find(|(_, token)| token.gap.contains(['\n', '\r']))
+                .find(|(_, token)| token.gap.contains(is_line_break))
                 .map_or(tokens.len(), |(end, _)| end);
-            match self.best_match(&raws[..line_end], i, &mut scratch) {
-                Some((n, canonical)) => {
+            match self.best_match(&raws[line_start..line_end], i - line_start, &mut scratch) {
+                Some((n, canonical, exact)) => {
                     let first = &tokens[i];
                     let last = &tokens[i + n - 1];
                     // Quotes and brackets around a term belong to the sentence
@@ -2279,7 +2295,7 @@ impl FormatStep for CustomWordsCorrector {
                     } else {
                         apply_case_of(&matched, canonical)
                     };
-                    self.record(matches, &matched, &corrected);
+                    self.record(matches, &matched, &corrected, exact);
                     out.push_str(&corrected);
                     out.push_str(trailing_punctuation(last.raw));
                     i += n;
@@ -3788,6 +3804,7 @@ mod cache_tests {
         assert_eq!(
             matches.into_inner().unwrap(),
             vec![DictionaryMatch {
+                exact: false,
                 from: "таури".into(),
                 to: "Tauri".into(),
                 count: 1
@@ -3912,6 +3929,7 @@ mod cache_tests {
                     assert_eq!(
                         matches.into_inner().unwrap(),
                         vec![DictionaryMatch {
+                            exact: false,
                             from: "таури".into(),
                             to: "Tauri".into(),
                             count
@@ -4800,6 +4818,7 @@ mod tests {
         assert_eq!(
             result.dictionary_matches,
             vec![DictionaryMatch {
+                exact: true,
                 from: "гидхап".into(),
                 to: "GitHub".into(),
                 count: 2,
@@ -4812,6 +4831,9 @@ mod tests {
         let words = || vec!["OpenRouter".to_string(), "pull request".to_string()];
         let reviewed = check_terms("опн роутер", words(), true);
         assert_eq!(reviewed[0].to, "OpenRouter");
+        assert!(reviewed[0].exact);
+        assert!(check_terms("создадим ишью", vec!["issue".into()], true)[0].exact);
+        assert!(check_terms("полреквестом", words(), true)[0].exact);
         assert_eq!(
             check_terms("пул реквест", words(), true)[0].to,
             "pull request"

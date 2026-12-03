@@ -144,12 +144,28 @@ pub(super) fn repetition_spans(
 fn follows_digit_cue(text: &str, tokens: &[Token], start: usize) -> bool {
     start.checked_sub(1).is_some_and(|previous| {
         let cue = &tokens[previous];
-        matches!(
-            cue.word.as_str(),
-            "код" | "пин" | "номер" | "телефон" | "промокод"
-        ) && text[cue.span.end..tokens[start].span.start]
-            .chars()
-            .all(|c| matches!(c, ':' | '№') || horizontal_whitespace(c))
+        let gap = &text[cue.span.end..tokens[start].span.start];
+        let release_cue = cue.word == "новый"
+            && previous.checked_sub(1).is_some_and(|i| {
+                tokens[i].word == "релиз"
+                    && horizontal_space(&text[tokens[i].span.end..cue.span.start])
+            });
+        (release_cue
+            || matches!(
+                cue.word.as_str(),
+                "код"
+                    | "пин"
+                    | "номер"
+                    | "телефон"
+                    | "промокод"
+                    | "релиз"
+                    | "версия"
+                    | "версию"
+            ))
+            && (comma_pause(gap)
+                || gap
+                    .chars()
+                    .all(|c| matches!(c, ':' | '№') || horizontal_whitespace(c)))
     })
 }
 
