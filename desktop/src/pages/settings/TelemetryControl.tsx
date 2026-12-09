@@ -30,7 +30,7 @@ function useTelemetryAnswer(onConfigChanged: ConfigChanged) {
 
 /** Shown before sending starts, so consent covers what the user has read.
  *  Every way out except «Включить» leaves telemetry as it was. */
-function TelemetryExplanation({ busy, failure, onEnable, onClose }: { busy: boolean; failure: ReactNode; onEnable: () => void; onClose: () => void }) {
+function TelemetryExplanation({ busy, failure, confirmLabel = t("Включить"), onEnable, onClose }: { busy: boolean; failure: ReactNode; confirmLabel?: string; onEnable: () => void; onClose: () => void }) {
   return <Modal title={t("Что отправляет телеметрия")} busy={busy} onClose={onClose}>
     <div className="modal__body telemetry-explanation">
       <p><strong>{t("Записи, текст, пути, ключи, имя компьютера и микрофона, заголовки окон не отправляются.")}</strong></p>
@@ -48,7 +48,7 @@ function TelemetryExplanation({ busy, failure, onEnable, onClose }: { busy: bool
     </div>
     <div className="modal__foot">
       <button type="button" className="btn btn--ghost" disabled={busy} onClick={onClose}>{t("Отмена")}</button>
-      <button type="button" className="btn btn--primary" disabled={busy} onClick={onEnable}>{t("Включить")}</button>
+      <button type="button" className="btn btn--primary" disabled={busy} onClick={onEnable}>{confirmLabel}</button>
     </div>
   </Modal>;
 }
@@ -90,7 +90,7 @@ export function TelemetryConsentCard({ onConfigChanged, onDismiss }: { onConfigC
       </div>
     </div>
     <button className="btn btn--ghost btn--icon window-banner__close" type="button" disabled={busy} aria-label={t("Закрыть подсказку")} onClick={onDismiss}><Icon name="x" size={14}/></button>
-    {explaining && <TelemetryExplanation busy={busy} failure={failure}
+    {explaining && <TelemetryExplanation busy={busy} failure={failure} confirmLabel={t("Оставить")}
       onEnable={() => void save(true).then((saved) => { if (saved) setExplaining(false); })}
       onClose={() => { setExplaining(false); clearError(); }}/>}
   </Card>;

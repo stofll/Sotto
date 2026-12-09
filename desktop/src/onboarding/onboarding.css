@@ -25,7 +25,9 @@
 
 .onboarding__model, .onboarding__preset { transition: border-color .16s ease, background .16s ease; }
 .onboarding__model:hover, .onboarding__preset:hover { border-color: var(--line-strong); }
-.onboarding__model label, .onboarding__preset-btn { display: flex; flex-direction: column; height: 100%; width: 100%; cursor: pointer; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; }
+.onboarding__model label, .onboarding__preset-btn { position: relative; display: flex; flex-direction: column; height: 100%; width: 100%; cursor: pointer; text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; }
+.onboarding__radio { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+.onboarding__radio:disabled { cursor: default; }
 .onboarding__model--selected, .onboarding__preset--selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--bg-2)); }
 .onboarding__model--selected:hover, .onboarding__preset--selected:hover { border-color: var(--accent-text); }
 .onboarding__model:focus-within, .onboarding__preset:focus-within { box-shadow: var(--ring); }

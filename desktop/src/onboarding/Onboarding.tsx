@@ -77,8 +77,6 @@ function modelTags(model: ModelInfo): { label: string; accent?: boolean }[] {
     tags.push({ label: t("Потоковая"), accent: true }, { label: "RU · EN" });
   } else if (model.id === "turbo") {
     tags.push({ label: t("Много языков") }, { label: "GPU / CPU" });
-  } else if (model.downloaded) {
-    tags.push({ label: t("Скачана"), accent: true });
   }
   return tags;
 }
@@ -94,7 +92,7 @@ function ModelChoice({ model, selected, disabled, onChoose }: { model: ModelInfo
   const tags = modelTags(model);
   return <Card pad="rows" className={`onboarding__model${selected ? " onboarding__model--selected" : ""}`}>
     <label>
-      <input className="sr-only" type="radio" name="onboarding-model" value={model.id} checked={selected} disabled={disabled} aria-labelledby={`${id}-name`} aria-describedby={`${id}-about`} onChange={onChoose}/>
+      <input className="onboarding__radio" type="radio" name="onboarding-model" value={model.id} checked={selected} disabled={disabled} aria-labelledby={`${id}-name`} aria-describedby={`${id}-about`} onChange={onChoose}/>
       <div className="onboarding__choice-head">
         <h2 id={`${id}-name`}>{model.label}</h2>
         <SelectionMark checked={selected}/>
@@ -219,11 +217,14 @@ export default function Onboarding(props: OnboardingProps) {
 
   async function togglePreset(id: string) {
     setFailed(null);
-    const nextPresets = enabledPresets.includes(id)
-      ? enabledPresets.filter((item) => item !== id)
-      : [...enabledPresets, id];
     let reason = "";
-    if (!await onConfigChanged({ text_formatting: { enabled_presets: nextPresets } as TextFormattingConfig }, (message) => { reason = message; })) {
+    if (!await onConfigChanged((current) => {
+      const currentPresets = current.text_formatting?.enabled_presets ?? [];
+      const nextPresets = currentPresets.includes(id)
+        ? currentPresets.filter((item) => item !== id)
+        : [...currentPresets, id];
+      return { text_formatting: { enabled_presets: nextPresets } as TextFormattingConfig };
+    }, (message) => { reason = message; })) {
       setFailed(reason);
     }
   }
