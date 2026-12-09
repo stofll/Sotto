@@ -61,6 +61,7 @@ const APP_COMMANDS: &[&str] = &[
     "export_dictionary_set",
     "check_accessibility",
     "test_paste",
+    "track_ui_event",
     "preview_sound_cue",
     "import_sound_cue",
     "preview_output_duck",

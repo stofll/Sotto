@@ -33,6 +33,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 mod numbers;
@@ -768,15 +769,39 @@ fn expand_capture_references(template: &str, caps: &regex::Captures<'_>) -> Stri
 // Format steps
 // ---------------------------------------------------------------------------
 
+/// Zero-allocation counters collected during live dictation formatting.
+#[derive(Debug, Default)]
+pub struct FormatCounts {
+    replacements_applied: AtomicUsize,
+    dictionary_corrections: AtomicUsize,
+}
+
+impl FormatCounts {
+    fn snapshot(&self) -> FormatCountsSnapshot {
+        FormatCountsSnapshot {
+            replacements_applied: self.replacements_applied.load(Ordering::Relaxed),
+            dictionary_corrections: self.dictionary_corrections.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FormatCountsSnapshot {
+    pub replacements_applied: usize,
+    pub dictionary_corrections: usize,
+}
+
 pub trait FormatStep {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn apply_unprotected(&self, text: &str) -> String;
-    /// Preview diagnostics belong to one call, even when matchers are shared.
+    /// Preview diagnostics and telemetry counts belong to one call, even when
+    /// matchers are shared.
     fn apply_unprotected_with_matches(
         &self,
         text: &str,
         _matches: Option<&Mutex<Vec<DictionaryMatch>>>,
+        _counts: Option<&FormatCounts>,
     ) -> String {
         self.apply_unprotected(text)
     }
@@ -2252,12 +2277,13 @@ impl FormatStep for CustomWordsCorrector {
         "имена, термины и бренды из словаря пользователя"
     }
     fn apply_unprotected(&self, text: &str) -> String {
-        self.apply_unprotected_with_matches(text, None)
+        self.apply_unprotected_with_matches(text, None, None)
     }
     fn apply_unprotected_with_matches(
         &self,
         text: &str,
         matches: Option<&Mutex<Vec<DictionaryMatch>>>,
+        counts: Option<&FormatCounts>,
     ) -> String {
         if !self.enabled || self.terms.is_empty() {
             return text.to_string();
@@ -2295,6 +2321,11 @@ impl FormatStep for CustomWordsCorrector {
                     } else {
                         apply_case_of(&matched, canonical)
                     };
+                    if matched != corrected {
+                        if let Some(counts) = counts {
+                            counts.dictionary_corrections.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     self.record(matches, &matched, &corrected, exact);
                     out.push_str(&corrected);
                     out.push_str(trailing_punctuation(last.raw));
@@ -3036,10 +3067,25 @@ impl FormatStep for ContextReplacements {
         "замена слов из списка"
     }
     fn apply_unprotected(&self, text: &str) -> String {
+        self.apply_unprotected_with_matches(text, None, None)
+    }
+    fn apply_unprotected_with_matches(
+        &self,
+        text: &str,
+        _matches: Option<&Mutex<Vec<DictionaryMatch>>>,
+        counts: Option<&FormatCounts>,
+    ) -> String {
         if !self.enabled || self.rules.is_empty() {
             return text.to_string();
         }
-        let (text, _, removed_text) = apply_compiled_replacements(text, &self.rules);
+        let (text, stats, removed_text) = apply_compiled_replacements(text, &self.rules);
+        if stats.total > 0 {
+            if let Some(counts) = counts {
+                counts
+                    .replacements_applied
+                    .fetch_add(stats.total as usize, Ordering::Relaxed);
+            }
+        }
         if self.clean_commas_after_deletion && removed_text && text.contains(',') {
             let cleaner = CommaCleaner::new(true);
             let spans = cleaner.protected_spans(&text);
@@ -3546,7 +3592,7 @@ impl Formatter {
 
     /// Apply the pipeline.
     pub fn process(&self, text: &str) -> String {
-        self.process_inner(text, false, None)
+        self.process_inner(text, false, None, None)
     }
 
     fn process_inner(
@@ -3554,6 +3600,7 @@ impl Formatter {
         text: &str,
         restore_accidental_empty: bool,
         matches: Option<&Mutex<Vec<DictionaryMatch>>>,
+        counts: Option<&FormatCounts>,
     ) -> String {
         let mut current = text.trim().to_string();
         if current.is_empty() {
@@ -3564,7 +3611,7 @@ impl Formatter {
             if step.enabled() {
                 let had_text = !current.trim().is_empty();
                 if step.edits_protected_text() {
-                    current = step.apply_unprotected_with_matches(&current, matches);
+                    current = step.apply_unprotected_with_matches(&current, matches, counts);
                     before_replacements = false;
                 } else {
                     let mut spans = step.protected_spans(&current);
@@ -3574,7 +3621,7 @@ impl Formatter {
                         }
                     }
                     current = crate::text_protection::apply(&current, spans, |s| {
-                        step.apply_unprotected_with_matches(s, matches)
+                        step.apply_unprotected_with_matches(s, matches, counts)
                     });
                 }
                 if had_text && current.trim().is_empty() && step.permits_empty_output() {
@@ -3698,7 +3745,19 @@ fn formatter_from_value(config: &Value, cache: &Mutex<FormatterCache>) -> Arc<Fo
 /// Dictation/file delivery keeps the raw text if incidental cleanup erased it.
 /// Silence hallucinations and explicit deletion rules deliberately stay empty.
 pub fn format_transcription_with_config_value(config: &Value, text: &str) -> String {
-    formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, true, None)
+    formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, true, None, None)
+}
+
+/// Same as [`format_transcription_with_config_value`], also returning the
+/// zero-allocation counts of applied replacements and dictionary corrections.
+pub fn format_transcription_with_counts(
+    config: &Value,
+    text: &str,
+) -> (String, FormatCountsSnapshot) {
+    let counts = FormatCounts::default();
+    let formatted = formatter_from_value(config, &FORMATTER_CACHE)
+        .process_inner(text, true, None, Some(&counts));
+    (formatted, counts.snapshot())
 }
 
 /// Run the full text-formatting pipeline on `text` using the given
@@ -3711,7 +3770,7 @@ pub fn preview_format(text: &str, config: &Value) -> Result<PreviewFormatResult,
     // `Formatter` the live dictation path uses.
     let log = Mutex::new(Vec::new());
     let formatted =
-        formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, false, Some(&log));
+        formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, false, Some(&log), None);
     let dictionary_matches = log
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -3798,7 +3857,7 @@ mod cache_tests {
         assert_eq!(reused.process("alpha"), "Beta.");
         let matches = Mutex::new(Vec::new());
         assert_eq!(
-            reused.process_inner("таури", false, Some(&matches)),
+            reused.process_inner("таури", false, Some(&matches), None),
             "Tauri."
         );
         assert_eq!(
@@ -3925,7 +3984,7 @@ mod cache_tests {
                 let formatter = Arc::clone(&formatter);
                 scope.spawn(move || {
                     let matches = Mutex::new(Vec::new());
-                    formatter.process_inner(text, false, Some(&matches));
+                    formatter.process_inner(text, false, Some(&matches), None);
                     assert_eq!(
                         matches.into_inner().unwrap(),
                         vec![DictionaryMatch {

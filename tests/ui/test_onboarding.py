@@ -329,7 +329,10 @@ def test_download_uses_the_choice_even_while_its_save_is_queued(app, page):
         "save_config", result={**ui.state()["config"], "onboarding_model": "gigaam-v4"}
     )
     ui.saved("onboarding_step", 2)
-    assert ui.calls("download_model")[0]["args"] == {"model": "gigaam-v4"}
+    assert ui.calls("download_model")[0]["args"] == {
+        "model": "gigaam-v4",
+        "source": "onboarding",
+    }
     assert ui.state()["config"]["onboarding_model"] == "gigaam-v4"
 
 
@@ -416,7 +419,7 @@ def test_replay_from_help_and_release_notes_are_deferred(app, page):
 
 
 TELEMETRY = "Разрешить обезличенную телеметрию"
-TELEMETRY_NOTICE = "Обезличенная телеметрия включена"
+TELEMETRY_NOTICE = "Обезличенная аналитика помогает развивать Sotto"
 EXPLANATION = "Что отправляет телеметрия"
 
 
@@ -555,11 +558,21 @@ def test_telemetry_question_stores_the_answer_once(app, page, answer, value):
     question = page.get_by_text(TELEMETRY_NOTICE, exact=True)
     expect(question).to_be_visible()
     ui.queue("save_config", {"error": "Synthetic disk full"})
-    page.get_by_role("button", name=answer, exact=True).click()
-    expect(page.get_by_role("alert")).to_have_text(
-        "Не удалось сохранить настройку: Synthetic disk full"
-    )
-    page.get_by_role("button", name=answer, exact=True).click()
+    if value:
+        page.get_by_role("button", name=answer, exact=True).click()
+        expect(page.get_by_role("alert")).to_have_text(
+            "Не удалось сохранить настройку: Synthetic disk full"
+        )
+        page.get_by_role("button", name=answer, exact=True).click()
+    else:
+        page.get_by_role("button", name=answer, exact=True).click()
+        confirm = page.get_by_role("dialog", name="Точно отключить аналитику?")
+        expect(confirm).to_be_visible()
+        confirm.get_by_role("button", name="Всё равно отключить", exact=True).click()
+        expect(confirm.get_by_role("alert")).to_have_text(
+            "Не удалось сохранить настройку: Synthetic disk full"
+        )
+        confirm.get_by_role("button", name="Всё равно отключить", exact=True).click()
     ui.saved("telemetry_enabled", value)
     expect(question).to_have_count(0)
     page.reload()

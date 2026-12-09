@@ -2,6 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ConfigChange, ConfigPatch, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult, TextFormattingConfig } from "../bridge/types";
 import { getDictionaryPresets } from "../bridge/dictionaries";
+import { trackUiEvent } from "../bridge/telemetry";
 import { Card, Switch, type DownloadProgress, type TabId } from "../components/Shell";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
@@ -20,6 +21,7 @@ import "./onboarding.css";
 
 export type OnboardingProps = {
   active: boolean;
+  isReplay?: boolean;
   toolbarTarget: HTMLDivElement | null;
   config: ConfigResult;
   models: ModelInfo[];
@@ -112,7 +114,7 @@ function ModelChoice({ model, selected, disabled, onChoose }: { model: ModelInfo
 /** Remains mounted after completion while its banner or a background download
  *  still has something to show, then ends the session through `onEnd`. */
 export default function Onboarding(props: OnboardingProps) {
-  const { active, toolbarTarget, config, models, modelsLoading, onRetryModels, microphones, microphonesLoading, runtime, progress, onConfigChanged, onModelsChanged, onNavigate, onToggleTheme, onCardShown, onEnd } = props;
+  const { active, isReplay = false, toolbarTarget, config, models, modelsLoading, onRetryModels, microphones, microphonesLoading, runtime, progress, onConfigChanged, onModelsChanged, onNavigate, onToggleTheme, onCardShown, onEnd } = props;
   const locale = useLocale();
   const step = onboardingStep(config.onboarding_step);
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
@@ -129,6 +131,7 @@ export default function Onboarding(props: OnboardingProps) {
   const [banner, setBanner] = useState(false);
   const [moving, setMoving] = useState(() => document.hasFocus() && document.visibilityState !== "hidden");
   const saving = useRef(false);
+  const trackedStep = useRef<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const bannerCopy = useRef<HTMLDivElement>(null);
   const assessments = useModelAssessments(models.map((model) => `${model.id}:${model.downloaded}`).join(","), active && step === 1);
@@ -146,6 +149,16 @@ export default function Onboarding(props: OnboardingProps) {
   const enabledPresets = config.text_formatting?.enabled_presets ?? [];
 
   useEffect(() => { if (active) heading.current?.focus(); }, [active, step]);
+  useEffect(() => {
+    if (!active) {
+      trackedStep.current = null;
+      return;
+    }
+    const key = `${step}:${isReplay}`;
+    if (trackedStep.current === key) return;
+    trackedStep.current = key;
+    trackUiEvent({ type: "onboarding_step_viewed", step, is_replay: isReplay });
+  }, [active, step, isReplay]);
   useEffect(() => { if (!active && banner) bannerCopy.current?.focus(); }, [active, banner]);
   useEffect(() => { if (idle) onEnd(); }, [idle, onEnd]);
   useEffect(() => {
@@ -191,17 +204,28 @@ export default function Onboarding(props: OnboardingProps) {
     return result;
   }
 
-  async function finish() {
+  async function finish(skipped: boolean) {
     // Shown before the write lands, so the finished flow never renders a frame
     // with neither the introduction nor its banner.
     setBanner(true);
     if (!await save({ onboarding_completed: true })) { setBanner(false); return; }
+    if (skipped) {
+      trackUiEvent({ type: "onboarding_skipped", step, is_replay: isReplay });
+    } else {
+      trackUiEvent({
+        type: "onboarding_completed",
+        selected_model: chosen?.id ?? config.model ?? null,
+        enabled_presets: enabledPresets,
+        download_started: downloading,
+        is_replay: isReplay,
+      });
+    }
     onNavigate(onboardingExitTab(config, models, downloading));
   }
 
   async function next() {
     if (step !== 3) await save({ onboarding_step: step + 1 });
-    else await finish();
+    else await finish(false);
   }
 
   async function choose(model: ModelInfo) {
@@ -245,7 +269,7 @@ export default function Onboarding(props: OnboardingProps) {
       // Persist the choice before launching. The download itself does not hold
       // navigation and continues if the window is hidden or the flow is skipped.
       if (!await save({ onboarding_model: chosen.id })) return;
-      void actions.startDownload(chosen);
+      void actions.startDownload(chosen, "onboarding");
     }
     await save({ onboarding_step: 2 });
   }
@@ -293,7 +317,7 @@ export default function Onboarding(props: OnboardingProps) {
     {toolbarTarget && createPortal(<div className="onboarding__toolbar">
       <UiLanguagePicker value={config.ui_language} onConfigChanged={onConfigChanged}/>
       <button className="btn btn--ghost btn--icon" type="button" aria-label={t("Переключить тему")} onClick={onToggleTheme}><Icon name={config.theme === "light" ? "sun" : "moon"} size={15}/></button>
-      <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void finish()}>{t("Пропустить введение")}</button>
+      <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void finish(true)}>{t("Пропустить введение")}</button>
     </div>, toolbarTarget)}
     <div className="onboarding__stage" key={step}>
       <div className="onboarding__progress" aria-label={t("Шаг {p0} из {p1}", { p0: step + 1, p1: 4 })}>

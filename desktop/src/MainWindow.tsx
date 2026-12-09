@@ -9,9 +9,10 @@ import { Icon } from "./components/Icon";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
 import { AccessibilityNotice } from "./components/AccessibilityNotice";
 import { UpdateNotice } from "./components/UpdateNotice";
-import { TelemetryConsentCard } from "./pages/settings/TelemetryControl";
 import { shouldOfferTelemetryConsent } from "./pages/telemetrySettings";
 import { applyAccent, resolveAccent, storedAccent } from "./accent";
+
+const TelemetryConsentBanner = lazy(() => import("./pages/settings/TelemetryConsentBanner"));
 
 const COLLAPSE_STORAGE_KEY = "sotto.ui.sidebarCollapsed";
 const AUTO_COLLAPSE_BELOW = 1100;
@@ -316,11 +317,13 @@ export function MainWindow() {
     }
   }
 
+  const [onboardingReplay, setOnboardingReplay] = useState(false);
+
   async function startOnboarding() {
     const saved = await onConfigChanged((current) => ({
       onboarding_completed: false, onboarding_step: 0, onboarding_model: current.model ?? "turbo",
     }));
-    if (saved) { setOnboardingSession(true); setIntroductionShown(true); setTab("settings"); }
+    if (saved) { setOnboardingReplay(true); setOnboardingSession(true); setIntroductionShown(true); setTab("settings"); }
   }
 
   useEffect(() => {
@@ -588,9 +591,9 @@ export function MainWindow() {
                   <Icon name="settings" size={12}/>  {t("Скачать модель")} </button>
               </div>
             )}
-            {askTelemetry && <TelemetryConsentCard onConfigChanged={onConfigChanged} onDismiss={() => setTelemetryQuestionHidden(true)}/>}
+            {askTelemetry && <Suspense fallback={null}><TelemetryConsentBanner onConfigChanged={onConfigChanged} onDismiss={() => setTelemetryQuestionHidden(true)}/></Suspense>}
             {(onboardingSession || onboardingActive) && config && !loading && <Suspense fallback={null}>
-              <Onboarding toolbarTarget={onboardingToolbar} active={onboardingActive} config={config} models={models}
+              <Onboarding toolbarTarget={onboardingToolbar} active={onboardingActive} isReplay={onboardingReplay} config={config} models={models}
                 modelsLoading={startup.models === "loading"} onRetryModels={() => { void startupLoaders.current.models?.(); }}
                 microphones={microphones} microphonesLoading={startup.microphones === "loading"} runtime={runtime} progress={downloadProgress}
                 onConfigChanged={onConfigChanged} onModelsChanged={setModels} onNavigate={setTab} onToggleTheme={() => void toggleTheme()} onCardShown={setOnboardingCard} onEnd={endOnboarding}/>
