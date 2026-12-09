@@ -45,18 +45,18 @@ fn clamp_session_timeout(minutes: u64) -> u64 {
     )
 }
 
-/// Product policy: send nothing until the user explicitly opts in.
+/// Product policy: enabled by default until the user explicitly opts out.
 pub fn enabled_from_config(config: Option<&Config>) -> bool {
     config
         .map(|cfg| enabled_from_value(cfg.as_value()))
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 pub fn enabled_from_value(value: &Value) -> bool {
     value
         .get(TELEMETRY_ENABLED_KEY)
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// Return the configured session timeout, clamped to the supported range.
@@ -1448,10 +1448,10 @@ mod tests {
     }
 
     #[test]
-    fn config_defaults_to_disabled_and_thirty_minutes() {
+    fn config_defaults_to_enabled_and_thirty_minutes() {
         let config = json!({});
-        assert!(!enabled_from_value(&config));
-        assert!(!enabled_from_config(None));
+        assert!(enabled_from_value(&config));
+        assert!(enabled_from_config(None));
         assert_eq!(
             session_timeout_minutes_from_value(&config),
             DEFAULT_SESSION_TIMEOUT_MINUTES

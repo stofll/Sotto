@@ -15,10 +15,10 @@ const FALLBACK_MODELS: ModelInfo[] = [
 
 const BUNDLE_FALLBACKS: ModelInfo[] = [
   {
-    id: "gigaam-v3",
-    label: "GigaAM v3",
-    size: "214 MB",
-    ram: "~0.5 GB",
+    id: "gigaam-v4",
+    label: "GigaAM v4",
+    size: "231 MB",
+    ram: "~0.8 GB",
     downloaded: false,
     selected: false,
     loaded: false,
@@ -26,7 +26,7 @@ const BUNDLE_FALLBACKS: ModelInfo[] = [
     compute_backend: "CPU",
     cpu_only: true,
     family: "GigaAM",
-    languages: ["ru"],
+    languages: ["ru", "en"],
   },
   {
     id: "parakeet-tdt-v3",

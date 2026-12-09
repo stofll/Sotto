@@ -1857,14 +1857,31 @@ pub fn run() {
         // The app's one lifecycle seam. Closing the usage session here is
         // best-effort: it only queues the event, so a shutdown that outruns
         // the outbox worker loses it rather than delaying the exit.
-        .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::Exit => {
                 // Quitting from the tray mid-recording skips every stop path.
                 crate::output_volume::restore_before_exit();
                 app_handle
                     .state::<crate::telemetry::Telemetry>()
                     .finish_usage_session();
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                // Closing the main window hides it instead of quitting, so
+                // clicking the Dock icon must bring it back even when the
+                // overlay window is visible.
+                let main_visible = app_handle
+                    .get_webview_window("main")
+                    .and_then(|window| window.is_visible().ok())
+                    .unwrap_or(false);
+                if !has_visible_windows || !main_visible {
+                    let _ = crate::show_main_window(app_handle);
+                }
+            }
+            _ => {}
         });
 }
 

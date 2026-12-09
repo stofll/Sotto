@@ -1,19 +1,20 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ConfigChange, ConfigPatch, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult } from "../bridge/types";
-import { Card, type DownloadProgress, type TabId } from "../components/Shell";
+import type { ConfigChange, ConfigPatch, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult, TextFormattingConfig } from "../bridge/types";
+import { getDictionaryPresets } from "../bridge/dictionaries";
+import { Card, Switch, type DownloadProgress, type TabId } from "../components/Shell";
 import { Icon } from "../components/Icon";
+import { Hint } from "../components/Hint";
 import { AccessibilityNotice } from "../components/AccessibilityNotice";
-import { TelemetryControl } from "../pages/settings/TelemetryControl";
-import { hasTelemetryDecision } from "../pages/telemetrySettings";
 import { HotkeyDisplay, RecordingModeSegmented } from "../pages/settings/CaptureSection";
 import { MicPicker } from "../pages/settings/MicrophoneSection";
 import { UiLanguagePicker } from "../pages/settings/LanguageSection";
 import { ModelActionOverlays, useModelActions } from "../pages/modelActions";
 import { downloadSpaceText } from "../pages/modelAssessment";
 import { useModelAssessments } from "../pages/useModelAssessments";
+import { presetLabel } from "../pages/dictionarySets";
 import { DEFAULT_HOTKEY, hotkeyParts } from "../hotkey";
-import { t, useLocale } from "../i18n";
+import { t, tPlural, useLocale } from "../i18n";
 import { onboardingExitTab, onboardingModels, onboardingStep } from "./modelChoices";
 import "./onboarding.css";
 
@@ -39,22 +40,73 @@ export type OnboardingProps = {
   onEnd: () => void;
 };
 
+type PresetSummary = { id: string; count: number | null };
+
+const BUILTIN_PRESET_IDS = ["development", "ai_voice", "work_apps"] as const;
+
+const PRESET_SAMPLES: Record<string, string[]> = {
+  development: ["Git", "Docker", "TypeScript"],
+  ai_voice: ["Whisper", "Claude", "ChatGPT"],
+  work_apps: ["Figma", "Slack", "Notion"],
+};
+
+const SPEECH_BARS = [
+  { height: 8, opacity: 0.45, delay: "-0.15s", duration: "1.55s" },
+  { height: 15, opacity: 0.65, delay: "-0.75s", duration: "1.85s" },
+  { height: 22, opacity: 0.85, delay: "-0.35s", duration: "1.45s" },
+  { height: 28, opacity: 1, delay: "-1.05s", duration: "1.7s" },
+  { height: 24, opacity: 0.95, delay: "-0.55s", duration: "1.5s" },
+  { height: 30, opacity: 1, delay: "-1.3s", duration: "1.9s" },
+  { height: 21, opacity: 0.85, delay: "-0.25s", duration: "1.6s" },
+  { height: 14, opacity: 0.65, delay: "-0.9s", duration: "1.75s" },
+  { height: 8, opacity: 0.45, delay: "-0.45s", duration: "1.5s" },
+];
+
 function modelDescription(model: ModelInfo) {
-  if (model.id === "gigaam-v3") return t("Для русской речи. Сама ставит знаки, текст приходит в конце фразы.");
+  if (model.id === "gigaam-v4") return t("Русский и английский. Сама ставит знаки, текст приходит в конце фразы.");
   if (model.id === "nemotron-streaming") return t("Потоковая: слова появляются, пока вы говорите. Русский и английский.");
   if (model.id === "turbo") return t("Если языков много. Может распознавать на видеокарте.");
   return t("Модель, которой вы пользуетесь сейчас.");
 }
 
+function modelTags(model: ModelInfo): { label: string; accent?: boolean }[] {
+  const tags: { label: string; accent?: boolean }[] = [];
+  if (model.id === "gigaam-v4") {
+    tags.push({ label: "RU · EN" }, { label: "CPU" });
+  } else if (model.id === "nemotron-streaming") {
+    tags.push({ label: t("Потоковая"), accent: true }, { label: "RU · EN" });
+  } else if (model.id === "turbo") {
+    tags.push({ label: t("Много языков") }, { label: "GPU / CPU" });
+  } else if (model.downloaded) {
+    tags.push({ label: t("Скачана"), accent: true });
+  }
+  return tags;
+}
+
+function SelectionMark({ checked }: { checked: boolean }) {
+  return <span className={`onboarding__check${checked ? " onboarding__check--on" : ""}`} aria-hidden="true">
+    {checked && <Icon name="check" size={11}/>}
+  </span>;
+}
+
 function ModelChoice({ model, selected, disabled, onChoose }: { model: ModelInfo; selected: boolean; disabled: boolean; onChoose: () => void }) {
   const id = useId();
+  const tags = modelTags(model);
   return <Card pad="rows" className={`onboarding__model${selected ? " onboarding__model--selected" : ""}`}>
     <label>
-      <input type="radio" name="onboarding-model" value={model.id} checked={selected} disabled={disabled} aria-labelledby={`${id}-name`} aria-describedby={`${id}-about`} onChange={onChoose}/>
-      <h2 id={`${id}-name`}>{model.label}</h2>
-      <span className="mono">{model.size}</span>
+      <input className="sr-only" type="radio" name="onboarding-model" value={model.id} checked={selected} disabled={disabled} aria-labelledby={`${id}-name`} aria-describedby={`${id}-about`} onChange={onChoose}/>
+      <div className="onboarding__choice-head">
+        <h2 id={`${id}-name`}>{model.label}</h2>
+        <SelectionMark checked={selected}/>
+      </div>
+      {tags.length > 0 && <div className="onboarding__tags">
+        {tags.map((tag) => <span key={tag.label} className={`onboarding__tag${tag.accent ? " onboarding__tag--accent" : ""}`}>{tag.label}</span>)}
+      </div>}
       <p id={`${id}-about`}>{modelDescription(model)}</p>
-      {model.downloaded && <span className="tag">{t("Скачана")}</span>}
+      <div className="onboarding__choice-foot">
+        <span className="mono">{model.size}</span>
+        {model.downloaded && <span className="tag">{t("Скачана")}</span>}
+      </div>
     </label>
   </Card>;
 }
@@ -73,6 +125,7 @@ export default function Onboarding(props: OnboardingProps) {
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);
   const chosen = choices.find((model) => model.id === (picked ?? config.onboarding_model ?? config.model)) ?? choices[0];
+  const [presets, setPresets] = useState<PresetSummary[]>(() => BUILTIN_PRESET_IDS.map((id) => ({ id, count: null })));
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [banner, setBanner] = useState(false);
@@ -92,6 +145,7 @@ export default function Onboarding(props: OnboardingProps) {
   const inFlight = actions.activeDownloads;
   const downloading = inFlight.length > 0;
   const idle = !active && !banner && !downloading && !actions.status;
+  const enabledPresets = config.text_formatting?.enabled_presets ?? [];
 
   useEffect(() => { if (active) heading.current?.focus(); }, [active, step]);
   useEffect(() => { if (!active && banner) bannerCopy.current?.focus(); }, [active, banner]);
@@ -100,6 +154,18 @@ export default function Onboarding(props: OnboardingProps) {
     onCardShown?.(!active && banner);
     return () => onCardShown?.(false);
   }, [active, banner, onCardShown]);
+  useEffect(() => {
+    if (!active || step !== 3) return;
+    let cancelled = false;
+    void getDictionaryPresets()
+      .then((sets) => {
+        if (!cancelled && Array.isArray(sets) && sets.length > 0) {
+          setPresets(sets.map(([id, words]) => ({ id, count: words.length })));
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [active, step]);
   useEffect(() => {
     if (!active) return;
     const pause = () => setMoving(false);
@@ -137,9 +203,7 @@ export default function Onboarding(props: OnboardingProps) {
 
   async function next() {
     if (step !== 3) await save({ onboarding_step: step + 1 });
-    // Leaving the last step answers its telemetry question, even unticked, so
-    // the main window does not ask it again.
-    else if (hasTelemetryDecision(config.telemetry_enabled) || await save({ telemetry_enabled: false })) await finish();
+    else await finish();
   }
 
   async function choose(model: ModelInfo) {
@@ -149,6 +213,17 @@ export default function Onboarding(props: OnboardingProps) {
     let reason = "";
     if (!await onConfigChanged({ onboarding_model: model.id }, (message) => { reason = message; })) {
       setPicked(null);
+      setFailed(reason);
+    }
+  }
+
+  async function togglePreset(id: string) {
+    setFailed(null);
+    const nextPresets = enabledPresets.includes(id)
+      ? enabledPresets.filter((item) => item !== id)
+      : [...enabledPresets, id];
+    let reason = "";
+    if (!await onConfigChanged({ text_formatting: { enabled_presets: nextPresets } as TextFormattingConfig }, (message) => { reason = message; })) {
       setFailed(reason);
     }
   }
@@ -195,13 +270,13 @@ export default function Onboarding(props: OnboardingProps) {
     </Card>;
   }
 
-  const titles = [t("Нажали. Сказали. Текст уже там."), t("Одна модель, чтобы начать"), t("Ваше сочетание"), t("Можно не трогать")];
+  const titles = [t("Нажали. Сказали. Текст уже там."), t("Одна модель, чтобы начать"), t("Ваше сочетание"), t("Словари и запуск")];
   const cloudNote = t("У вас настроено облачное распознавание: запись отправляется выбранному сервису. Выбор локальной модели вернёт распознавание на этот компьютер.");
   const leads = [
     cloud ? cloudNote : null,
     t("Выберите модель для своего языка. Модель не того языка может распознать бессмыслицу. Остальные модели останутся в каталоге."),
     t("Сочетание уже работает. Можно оставить его или выбрать своё."),
-    t("Всё это можно поменять позже в настройках."),
+    t("Включите полезные наборы терминов и проверьте поведение при старте. Всё это можно поменять позже."),
   ];
   const disk = chosen ? assessments.values[chosen.id] : undefined;
   const insufficient = !chosen?.downloaded && disk?.download?.insufficient;
@@ -211,6 +286,8 @@ export default function Onboarding(props: OnboardingProps) {
     : step !== 1 || chosenDownloading ? t("Дальше")
     : !chosen?.downloaded ? (cloud ? t("Скачать и перейти на локальную") : t("Скачать и продолжить"))
     : cloud ? t("Перейти на локальную модель") : t("Дальше");
+  const keys = hotkeyParts(config.hotkey);
+
   return <div className="onboarding" data-moving={moving} data-testid="onboarding">
     {toolbarTarget && createPortal(<div className="onboarding__toolbar">
       <UiLanguagePicker value={config.ui_language} onConfigChanged={onConfigChanged}/>
@@ -218,15 +295,20 @@ export default function Onboarding(props: OnboardingProps) {
       <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void finish()}>{t("Пропустить введение")}</button>
     </div>, toolbarTarget)}
     <div className="onboarding__stage" key={step}>
-      <header className="onboarding__heading">
+      <div className="onboarding__progress" aria-label={t("Шаг {p0} из {p1}", { p0: step + 1, p1: 4 })}>
+        <div className="onboarding__bars" aria-hidden="true">
+          {[0, 1, 2, 3].map((index) => <span key={index} className={`onboarding__bar${index <= step ? " onboarding__bar--done" : ""}`}/>)}
+        </div>
         <span className="onboarding__counter">{t("Шаг {p0} из {p1}", { p0: step + 1, p1: 4 })}</span>
+      </div>
+      <header className="onboarding__heading">
         <h1 ref={heading} tabIndex={-1}>{titles[step]}</h1>
         {leads[step] && <p>{leads[step]}</p>}
       </header>
       {step === 0 && <div className="onboarding__grid">
-        <Card pad="rows"><Icon name="play" size={28}/><h2>{t("Сочетание")}</h2><div className="onboarding__keys">{hotkeyParts(config.hotkey).map((key, index) => <kbd className="kbd" key={index}>{key}</kbd>)}</div><p>{config.recording_mode === "push_to_talk" ? t("Говорите, удерживая сочетание. Отпустите, чтобы закончить.") : t("Одно нажатие начинает запись, второе заканчивает.")}</p></Card>
-        <Card pad="rows"><div className="onboarding__speech" aria-hidden="true">{[2, 4, 6, 8, 6, 4, 2].map((height, index) => <i key={index} style={{ height: height * 4 }}/>)}</div><h2>{t("Речь")}</h2><p>{cloud ? t("Сейчас запись отправляется выбранному облачному сервису.") : t("Говорите как обычно. При локальном распознавании голос никуда не отправляется.")}</p></Card>
-        <Card pad="rows"><Icon name="text" size={28}/><h2>{t("Текст в поле")}</h2><p>{t("Готовый текст появляется там, где курсор.")}</p></Card>
+        <Card pad="rows"><Icon name="play" size={26}/><h2>{t("Сочетание")}</h2><div className="onboarding__keys">{keys.map((key, index) => <Fragment key={`${key}-${index}`}><kbd className="kbd">{key}</kbd>{index < keys.length - 1 && <span className="onboarding__plus" aria-hidden="true">+</span>}</Fragment>)}</div><p>{config.recording_mode === "push_to_talk" ? t("Говорите, удерживая сочетание. Отпустите, чтобы закончить.") : t("Одно нажатие начинает запись, второе заканчивает.")}</p></Card>
+        <Card pad="rows"><div className="onboarding__speech" aria-hidden="true">{SPEECH_BARS.map((bar, index) => <i key={index} style={{ height: bar.height, opacity: bar.opacity, animationDelay: bar.delay, animationDuration: bar.duration }}/>)}</div><h2>{t("Речь")}</h2><p>{cloud ? t("Сейчас запись отправляется выбранному облачному сервису.") : t("Говорите как обычно. При локальном распознавании голос никуда не отправляется.")}</p></Card>
+        <Card pad="rows"><Icon name="text" size={26}/><h2>{t("Текст в поле")}</h2><p>{t("Готовый текст появляется там, где курсор.")}</p></Card>
       </div>}
       {step === 1 && <>
         {modelsLoading ? <p role="status">{t("Загрузка…")}</p> : <div className="onboarding__grid" role="radiogroup" aria-label={t("Модель распознавания")}>
@@ -246,16 +328,55 @@ export default function Onboarding(props: OnboardingProps) {
           : <MicPicker microphone={config.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}<p>{t("Проверьте микрофон сейчас, чтобы получить системное разрешение до первой диктовки.")}</p></Card>
         {runtime?.os === "macos" && <AccessibilityNotice/>}
       </div>}
-      {step === 3 && <Card pad="rows" className="onboarding__options">
-        {!runtime?.portable && <label className="checkbox-row"><input type="checkbox" className="checkbox" checked={config.auto_start ?? false} onChange={(event) => void onConfigChanged({ auto_start: event.target.checked })}/>{t("Запускать вместе с системой")}</label>}
-        <label className="checkbox-row"><input type="checkbox" className="checkbox" checked={config.sound_feedback ?? true} onChange={(event) => void onConfigChanged({ sound_feedback: event.target.checked })}/>{t("Звук начала и конца записи")}</label>
-        <div><strong>{t("LLM-обработка")}</strong><p>{t("Необязательная обработка текста требует своего ключа. Настроить её можно позже в разделе «Провайдеры и ключи».")}</p></div>
-        <div><TelemetryControl value={config.telemetry_enabled} onConfigChanged={onConfigChanged}/><p>{t("Перед включением покажем состав событий. Записи и текст не отправляются.")}</p></div>
-      </Card>}
+      {step === 3 && <div className="onboarding__final">
+        <section className="onboarding__section">
+          <div className="onboarding__section-head">
+            <span className="set-label">{t("Встроенные словари")}</span>
+            <span className="onboarding__section-note">{t("Помогают точнее писать названия инструментов и сервисов")}</span>
+          </div>
+          <div className="onboarding__grid">
+            {presets.map((preset) => {
+              const meta = presetLabel(preset.id);
+              const enabled = enabledPresets.includes(preset.id);
+              return <Card key={preset.id} pad="rows" className={`onboarding__preset${enabled ? " onboarding__preset--selected" : ""}`}>
+                <button type="button" className="onboarding__preset-btn" aria-pressed={enabled} onClick={() => void togglePreset(preset.id)}>
+                  <div className="onboarding__choice-head">
+                    <h2>{meta.name}</h2>
+                    <SelectionMark checked={enabled}/>
+                  </div>
+                  <p>{meta.description}</p>
+                  {(PRESET_SAMPLES[preset.id]?.length ?? 0) > 0 && <div className="onboarding__samples">
+                    {PRESET_SAMPLES[preset.id].map((sample) => <span key={sample} className="onboarding__sample mono">{sample}</span>)}
+                  </div>}
+                  <div className="onboarding__choice-foot">
+                    <span className="mono">{preset.count !== null ? `${preset.count} ${tPlural(preset.count, ["термин", "термина", "терминов"])}` : ""}</span>
+                    <span className="onboarding__preset-state">{enabled ? t("Включён") : t("Выключен")}</span>
+                  </div>
+                </button>
+              </Card>;
+            })}
+          </div>
+        </section>
+        <Card pad="rows" className="onboarding__options">
+          {!runtime?.portable && <div className="onboarding__option-row">
+            <div className="onboarding__option-label">
+              <span>{t("Запускать вместе с системой")}</span>
+            </div>
+            <Switch on={config.auto_start ?? false} label={t("Запускать вместе с системой")} onChange={(checked) => void onConfigChanged({ auto_start: checked })}/>
+          </div>}
+          <div className="onboarding__option-row">
+            <div className="onboarding__option-label">
+              <span>{t("Звук в начале и конце записи")}</span>
+              <Hint text={t("Звуковое сопровождение о начале и завершении записи.")}/>
+            </div>
+            <Switch on={config.sound_feedback ?? true} label={t("Звук в начале и конце записи")} onChange={(checked) => void onConfigChanged({ sound_feedback: checked })}/>
+          </div>
+        </Card>
+      </div>}
       {failed !== null && <p className="inline-error" role="alert">{t("Не удалось сохранить настройку: {p0}", { p0: failed })}</p>}
       <footer className="onboarding__actions">
         {step > 0 && <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void save({ onboarding_step: step - 1 })}>{t("Назад")}</button>}
-        {step > 0 && <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void next()}>{t("Пропустить шаг")}</button>}
+        {step === 1 && <button className="btn btn--ghost" type="button" disabled={busy} onClick={() => void next()}>{t("Пропустить шаг")}</button>}
         <button className="btn btn--primary" type="button" disabled={busy || (step === 1 && (modelsLoading || !chosen || !!insufficient))} onClick={() => void (step === 1 ? begin() : next())}>{primary}</button>
       </footer>
     </div>

@@ -35,6 +35,9 @@ fn migrate_provider_urls(config: &mut Value) {
     }
 }
 
+#[cfg(target_os = "macos")]
+const DEFAULT_HOTKEY: &str = "cmd+shift+space";
+#[cfg(not(target_os = "macos"))]
 const DEFAULT_HOTKEY: &str = "ctrl+shift+space";
 
 // The application permits one process, but settings and hotkey commands can
