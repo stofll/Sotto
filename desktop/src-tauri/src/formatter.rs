@@ -2321,7 +2321,7 @@ impl FormatStep for CustomWordsCorrector {
                     } else {
                         apply_case_of(&matched, canonical)
                     };
-                    if matched != corrected {
+                    if matched.trim_matches(|c: char| !c.is_alphanumeric()) != corrected {
                         if let Some(counts) = counts {
                             counts.dictionary_corrections.fetch_add(1, Ordering::Relaxed);
                         }

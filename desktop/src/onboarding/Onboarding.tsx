@@ -132,6 +132,7 @@ export default function Onboarding(props: OnboardingProps) {
   const [moving, setMoving] = useState(() => document.hasFocus() && document.visibilityState !== "hidden");
   const saving = useRef(false);
   const trackedStep = useRef<string | null>(null);
+  const startedDownload = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const bannerCopy = useRef<HTMLDivElement>(null);
   const assessments = useModelAssessments(models.map((model) => `${model.id}:${model.downloaded}`).join(","), active && step === 1);
@@ -152,6 +153,7 @@ export default function Onboarding(props: OnboardingProps) {
   useEffect(() => {
     if (!active) {
       trackedStep.current = null;
+      startedDownload.current = false;
       return;
     }
     const key = `${step}:${isReplay}`;
@@ -216,7 +218,7 @@ export default function Onboarding(props: OnboardingProps) {
         type: "onboarding_completed",
         selected_model: chosen?.id ?? config.model ?? null,
         enabled_presets: enabledPresets,
-        download_started: downloading,
+        download_started: startedDownload.current || downloading,
         is_replay: isReplay,
       });
     }
@@ -269,6 +271,7 @@ export default function Onboarding(props: OnboardingProps) {
       // Persist the choice before launching. The download itself does not hold
       // navigation and continues if the window is hidden or the flow is skipped.
       if (!await save({ onboarding_model: chosen.id })) return;
+      startedDownload.current = true;
       void actions.startDownload(chosen, "onboarding");
     }
     await save({ onboarding_step: 2 });

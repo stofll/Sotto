@@ -103,7 +103,7 @@ Emitted separately so deliberate cancellation is not counted as a reliability fa
 All UI-originated events pass through a single typed Rust command (`track_ui_event`) with fixed enum variants and never start a usage session:
 
 - `onboarding.step_viewed` (`step`, `is_replay`), `onboarding.completed` (`selected_model`, allow-listed `enabled_presets`, `download_started`, `is_replay`), `onboarding.skipped` (`step`, `is_replay`)
-- `model.download_started` (`model_id`, `engine`, `source`: `onboarding` or `catalog`), `model.download_completed` (`model_id`, `engine`, `duration_seconds`), `model.download_failed` (`model_id`, `engine`, `reason`: `network`, `disk_space`, `checksum`, `io`, or `other`), `model.download_cancelled`, `model.deleted`
+- `model.download_started` (`model_id`, `engine`, `source`: `onboarding` or `catalog`), `model.download_completed` (`model_id`, `engine`, `duration_seconds`), `model.download_failed` (`model_id`, `engine`, `reason`: `network`, `disk_space`, `checksum`, or `other`), `model.download_cancelled`, `model.deleted`
 - `history.reprocessed` (`llm_provider`, `llm_service`, `llm_model` only when accepted, `success`), `history.copied` (`variant`: `final`, `raw`, `formatted`, `rejected`, or `bulk`), `mic_test.started`
 
 ### `usage_session.finished`
@@ -175,7 +175,7 @@ The producer omits unavailable optional properties; it does not send a literal `
 | Question | Event and breakdown | Filter or interpretation |
 | --- | --- | --- |
 | Which transcription routes are used? | `transcription.completed` → `pipeline_mode` | Always populated in the current producer: `local`, `hybrid`, `cloud`, or `other`. |
-| Which route dominates a usage session? | `usage_session.finished` → `dominant_pipeline_mode` | This event has no `pipeline_mode`; `app.started` has neither field. |
+| Which route dominates a usage session? | `usage_session.finished` → `dominant_pipeline_mode` | This event has no `pipeline_mode`; `app.started` reports the configured `pipeline_mode` in schema version 2. |
 | Which STT adapters complete work? | `transcription.completed` → `stt_provider` | `local`, `compatible`, `elevenlabs`, `azure_speech` or `gemini`; cloud failures and cancellations can omit the provider. |
 | Which LLM providers are used successfully? | `transcription.completed` → `llm_provider` | Filter `llm_used = true` and provider is set. |
 | Which LLM providers fall back? | `transcription.completed` → `llm_provider` | Filter `llm_fallback = true`; inspect missing providers separately. For a fallback rate, divide by relevant LLM operations, not all transcriptions. |

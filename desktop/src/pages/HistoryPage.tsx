@@ -434,7 +434,9 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
       const variant: HistoryCopyVariant | null =
         suffix === "raw" || suffix === "formatted" || suffix === "final" || suffix === "rejected"
           ? suffix
-          : null;
+          : suffix === "llm"
+            ? "final"
+            : null;
       if (variant) trackUiEvent({ type: "history_copied", variant });
       setCopiedBlockKey(key);
       window.setTimeout(() => setCopiedBlockKey((current) => current === key ? null : current), 1400);

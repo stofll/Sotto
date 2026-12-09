@@ -301,7 +301,6 @@ pub enum DownloadFailureReason {
     Network,
     DiskSpace,
     Checksum,
-    Io,
     Other,
 }
 

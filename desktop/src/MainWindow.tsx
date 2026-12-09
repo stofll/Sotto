@@ -320,10 +320,12 @@ export function MainWindow() {
   const [onboardingReplay, setOnboardingReplay] = useState(false);
 
   async function startOnboarding() {
+    setOnboardingReplay(true);
     const saved = await onConfigChanged((current) => ({
       onboarding_completed: false, onboarding_step: 0, onboarding_model: current.model ?? "turbo",
     }));
-    if (saved) { setOnboardingReplay(true); setOnboardingSession(true); setIntroductionShown(true); setTab("settings"); }
+    if (saved) { setOnboardingSession(true); setIntroductionShown(true); setTab("settings"); }
+    else setOnboardingReplay(false);
   }
 
   useEffect(() => {
