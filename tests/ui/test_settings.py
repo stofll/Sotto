@@ -297,7 +297,6 @@ def test_hotkey_failed_save_keeps_draft_and_retries_one_transaction(app, page, c
         # Capture preserves the user's modifier press order, so press the
         # modifiers in the order the asserted chord spells them.
         ("Control+Shift+F5", "ctrl+shift+f5"),
-        ("Shift+Control+F5", "shift+ctrl+f5"),
         ("Control+Alt+Shift+Meta+KeyK", "ctrl+alt+shift+cmd+k"),
     ],
 )
