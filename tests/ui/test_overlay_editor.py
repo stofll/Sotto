@@ -517,11 +517,11 @@ def test_notch_shell_follows_a_move_to_a_screen_without_a_notch(app, page):
     expect(shell).to_have_css("height", "32px")
 
 
-def test_notch_shell_error_opens_into_the_pill_row(app, page):
-    page.set_viewport_size({"width": 308, "height": 64})
+def test_notch_shell_stays_in_band_on_error(app, page):
+    page.set_viewport_size({"width": 356, "height": 32})
     ui = app("overlay", config={"overlay": {"recipe": {"shell": "notch"}}})
     ui.emit("recording-started", 46)
     ui.emit("whisper-failed", {"session_id": 46, "message": "Synthetic failure"})
     expect(page.locator(".ovs")).to_have_attribute("data-phase", "error")
-    expect(page.locator(".ovs")).to_have_attribute("data-needs-text", "1")
-    expect(page.locator(".ovs-band")).to_have_count(0)
+    expect(page.locator(".ovs")).to_have_attribute("data-needs-text", "0")
+    expect(page.locator(".ovs-band")).to_have_count(1)
