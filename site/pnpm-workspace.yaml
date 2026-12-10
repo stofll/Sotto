@@ -13,3 +13,13 @@ allowBuilds:
   # on any unreviewed build script. workerd's script sets up the binary behind
   # `wrangler dev`, which a static-assets deploy never starts.
   workerd: false
+
+# css-what 7.0.0 has three moderate advisories (GHSA-4x64-245j-54h4,
+# GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff) fixed in 8.1.0, while svgo 4.1.0
+# and its css-select 6.0.0 dependency still declare ^7.0.0. 8.1.0 keeps the
+# selector AST API both consume (parse, isTraversal, SelectorType,
+# AttributeAction), so override just those two edges rather than the package
+# everywhere.
+overrides:
+  css-select@6.0.0>css-what: 8.1.0
+  svgo@4.1.0>css-what: 8.1.0
