@@ -278,7 +278,7 @@ export function OverlayEditor({ config, onConfigChanged, onClose, template }: {
     : match?.kind === "mine" ? t("мой шаблон «{p0}»", { p0: match.template.name })
     : match ? t("шаблон «{p0}»", { p0: systemTemplateNames()[match.key] }) : null;
   const draftOpen = frame.phase === "recording" && frame.streaming && recipe.slots.below === "draft";
-  const layout = recipeLayout(recipe, draftOpen, frame.phase === "error");
+  const layout = recipeLayout(recipe, draftOpen, false);
   const [windowWidth, windowHeight] = WINDOW_SIZE[layout][preferences.size];
   const composeScale = Math.max(0.5, Math.min(1.6, (stageBox.width - 48) / windowWidth, Math.min(220, stageBox.height - 40) / windowHeight));
   // A narrow window caps the stage's height, so the screen is letterboxed rather than cropped.
@@ -287,7 +287,10 @@ export function OverlayEditor({ config, onConfigChanged, onClose, template }: {
   const [originX, originY] = windowOrigin(preferences.anchor, preferences.edge_offset, windowWidth, windowHeight, layout === "notch");
   const ghosts: Record<string, string> = {};
   if (SHELL_REGIONS[recipe.shell].below) ghosts.below = recipe.slots.below ? t("Черновик: раскроет карточку с первым словом") : t("строка текста · сюда черновик");
-  if (SHELL_REGIONS[recipe.shell].edge) ghosts.edge = recipe.slots.edge ? t("Край: {p0}", { p0: names.draws.level[recipe.draw.level].toLowerCase() }) : t("край · сюда луч");
+  const edgeKinds = SHELL_REGIONS[recipe.shell].edge;
+  if (edgeKinds) ghosts.edge = recipe.slots.edge
+    ? t("Край: {p0}", { p0: names.draws.level[recipe.draw.level].toLowerCase() })
+    : edgeKinds.includes("edge") ? t("край · сюда луч или блик") : t("край · сюда пиксельный блик");
   const language = (config?.language || "ru").toUpperCase();
   const statusText = frame.phase === "processing" ? t("Обрабатываю") : frame.phase === "pasted"
     ? t("{p0} символов вставлено", { p0: samplePhrase().length }) : frame.phase === "error" ? t("Не удалось открыть микрофон") : "";
@@ -551,8 +554,8 @@ function CancelPopover({ recipe, stageRef, onRecipe, onClose }: {
 const PASTED_SECONDS = { short: 1, normal: 1.8, long: 3.5 } as const;
 
 function AfterRecording({ recipe, preferences, names, place }: { recipe: Recipe; preferences: ReturnType<typeof preferencesOf>; names: Names; place: "stage" | "page" }) {
-  const shell = recipe.shell, round = COMPACT_SHELLS.includes(shell), opensIntoPill = round, draft = regionOf(recipe, "draft");
-  const pill = WINDOW_SIZE.pill[preferences.size].join("×"), stream = WINDOW_SIZE.streaming[preferences.size].join("×");
+  const shell = recipe.shell, round = COMPACT_SHELLS.includes(shell), draft = regionOf(recipe, "draft");
+  const stream = WINDOW_SIZE.streaming[preferences.size].join("×");
   const rows: Array<[string, string]> = [
     [t("Обработка"), t("«{p0}»; {p1}", { p0: processNames()[recipe.processing.draw], p1: round ? t("в центре корпуса")
       : shell === "card" ? t("статус встаёт в тело, остальное уходит") : shell === "caps" ? t("статус в чипе, по словам проходит блик")
@@ -561,7 +564,7 @@ function AfterRecording({ recipe, preferences, names, place }: { recipe: Recipe;
       p0: round || !recipe.pasted.words ? t("галочка в корпусе") : t("галочка и число вставленных символов"),
       p1: PASTED_SECONDS[recipe.pasted.hold].toLocaleString(localeTag()),
     })],
-    [t("Ошибка"), opensIntoPill ? t("корпус раскрывается в пилюлю {p0}", { p0: pill }) : t("текст ошибки на месте статуса")],
+    [t("Ошибка"), round && shell !== "mini" ? t("красный знак ошибки в корпусе") : t("короткая подпись «Ошибка» на месте статуса")],
     [t("Текст модели"), !draft ? t("не показывается: черновика нет") : draft === "below" ? t("окно переходит в {p0}, пока идёт стриминг", { p0: stream }) : t("в области «{p0}»", { p0: names.regions[draft] })],
     [t("Отсчёт лимита"), regionOf(recipe, "timer") ? t("таймер считает назад цветом предупреждения") : t("таймера нет, отсчёт заменит детали внутри корпуса")],
     [t("Отмена"), t("{p0}; видна: {p1}", { p0: cancelSpotNames()[recipe.cancel.at], p1: cancelShowNames()[recipe.cancel.show].toLowerCase() })],

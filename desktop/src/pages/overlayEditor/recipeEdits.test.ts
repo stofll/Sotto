@@ -186,12 +186,13 @@ describe("changeShell and the processing drawing", () => {
 
 describe("the split, ring and notch shells", () => {
   it("each system template is a recipe that survives normalisation unchanged", () => {
-    for (const shell of ["split", "ring", "notch"] as const) {
-      const template = SYSTEM_TEMPLATES[shell];
-      expect(template.shell).toBe(shell);
+    for (const key of ["split", "ring", "notch", "glint"] as const) {
+      const template = SYSTEM_TEMPLATES[key];
       expect(normalizeRecipe(template)).toEqual(template);
       expect(Object.values(template.slots).some(Boolean)).toBe(true);
     }
+    expect(SYSTEM_TEMPLATES.glint.draw.level).toBe("dither");
+    expect(SYSTEM_TEMPLATES.glint.processing.draw).toBe("dither");
   });
 
   it("puts a new part where the shell was designed to hold it", () => {

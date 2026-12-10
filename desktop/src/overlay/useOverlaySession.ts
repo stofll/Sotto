@@ -244,8 +244,8 @@ export function useOverlaySession() {
   // Arrived text is the safety net for when the enable event missed the window
   // warm-up: there is nowhere to show a hypothesis inside the pill.
   const streaming = state === "recording" && (armedSession !== null || previewText.length > 0);
-  // The late-answer note and LLM warnings need full text width; mini already fits the short error word.
-  const needsText = (state === "error" && preferences.recipe?.shell !== "mini") || state === "late" || (state === "pasted" && !!aiProblem);
+  // The late-answer note and LLM warnings need full text width; recipe errors stay in their shell's own size.
+  const needsText = (state === "error" && !preferences.recipe) || state === "late" || (state === "pasted" && !!aiProblem);
   const layout = overlayLayout(preferences.form, streaming, needsText);
   useEffect(() => {
     void tauriInvoke("set_overlay_presentation", { streaming, needsText }).catch(() => {});

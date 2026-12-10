@@ -59,7 +59,7 @@ const DECODE_CHARS: Partial<Record<Shell, number>> = { island: 14, card: 30 };
 export function OverlayScene(props: SceneProps) {
   const { recipe, size, phase, streaming, source, interactive, still } = props;
   const shown = props.shown ?? true;
-  const needsText = props.needsText ?? (phase === "error" && recipe.shell !== "mini");
+  const needsText = props.needsText ?? false;
   const draftOpen = phase === "recording" && streaming && recipe.slots.below === "draft";
   const layout = recipeLayout(recipe, draftOpen, needsText);
   const [shellWidth, shellHeight] = shellSize(recipe, size, layout, phase, shown, props.notch);
@@ -149,11 +149,11 @@ export function OverlayScene(props: SceneProps) {
     // An LLM warning always keeps its words: it is the reason the note needs text.
     status = <><CheckMark big={sign}/><span className={!sign && (recipe.pasted.words || needsText) ? "ovs-lbl ovs-lbl--ok" : "sr-only"}>{props.status}</span></>;
   } else if (phase === "error") {
+    const sign = compact && !needsText && recipe.shell !== "mini";
     const shortError = t("Ошибка");
-    status = <>
-      <span className="ovs-lbl ovs-lbl--err">{shortError}</span>
-      {props.status !== shortError && <span className="sr-only">{props.status}</span>}
-    </>;
+    status = sign
+      ? <><Icon name="x" size={18} className="ovs-lbl--err"/><span className="sr-only">{props.status}</span></>
+      : <><span className="ovs-lbl ovs-lbl--err">{shortError}</span>{props.status !== shortError && <span className="sr-only">{props.status}</span>}</>;
   }
   // Keyed by phase: each new status enters on its own instead of swapping its words in place.
   const stl = <div key={phase} className="ovs-stl" role={phase === "recording" ? undefined : "status"}>{status}</div>;
@@ -258,7 +258,7 @@ export function OverlayScene(props: SceneProps) {
     {showPixelHighlight &&
       <Suspense fallback={null}>
         <PillHighlightLazy width={shellWidth} height={shellHeight} radius={radius} phase={phase} pace={PROCESS_PACE[processing.speed]}
-          source={source} quiet={recipe.motion === "quiet"} still={still}/>
+          source={source} shellRef={surfaceRef} quiet={recipe.motion === "quiet"} still={still}/>
       </Suspense>}
     {ghosts}
     <div className="ovs-limitb"><span className="ovs-dot"/><span className="ovs-tt">{props.timer}</span></div>

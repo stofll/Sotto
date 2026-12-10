@@ -1,19 +1,36 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { easeStep, frameRunner, onFrame } from "./frameClock";
 import type { LevelSource } from "./levelSource";
 import { FALL_SECONDS, SPILL, advanceSweep, paintPillPixels, pillCells, type HighlightFrame } from "./pillPixels";
 
 type Props = {
   width: number; height: number; radius: number; phase: "recording" | "processing" | "pasted" | "error";
-  source: LevelSource; pace: number; quiet?: boolean; still?: boolean;
+  source: LevelSource; pace: number; shellRef?: RefObject<HTMLDivElement | null>; quiet?: boolean; still?: boolean;
 };
 
-export function PillHighlight({ width, height, radius, phase, source, pace, quiet, still }: Props) {
+export function PillHighlight({ width, height, radius, phase, source, pace, shellRef, quiet, still }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const cells = useMemo(() => pillCells(width, height, radius), [width, height, radius]);
+  // Follow the shell's rendered box while it animates width/height (e.g. island or streaming pill);
+  // on pasted keep the last lit box so falling pixels release from where they stood instead of jumping.
+  const [box, setBox] = useState<[number, number]>([width, height]);
+  useEffect(() => {
+    if (phase === "pasted" && !still) return;
+    setBox([width, height]);
+    const el = shellRef?.current;
+    if (!el || still || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const w = Math.round(el.offsetWidth), h = Math.round(el.offsetHeight);
+      if (w > 0 && h > 0) setBox((prev) => prev[0] === w && prev[1] === h ? prev : [w, h]);
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [width, height, phase, still, shellRef]);
+  const [liveW, liveH] = box;
+  const cells = useMemo(() => pillCells(liveW, liveH, radius), [liveW, liveH, radius]);
   // The fall releases the exact lit cells from the last frame, even on a short dictation.
   const frame = useRef<HighlightFrame>({ head: .68 });
-  const w = width + 2 * SPILL, h = height + 2 * SPILL;
+  const w = liveW + 2 * SPILL, h = liveH + 2 * SPILL;
 
   useEffect(() => {
     const canvas = ref.current, ctx = canvas?.getContext("2d");
@@ -34,6 +51,10 @@ export function PillHighlight({ width, height, radius, phase, source, pace, quie
       };
       const reduced = motion.matches || !!quiet;
       if (phase === "pasted" && reduced) { clear(); return; }
+      if (phase === "pasted" && "error" in frame.current) {
+        // Switching directly from Error to Inserted in the constructor must not replay error crumble.
+        frame.current = { head: .68 };
+      }
       if (phase === "error") {
         frame.current = { error: true };
       } else if (phase === "recording") {

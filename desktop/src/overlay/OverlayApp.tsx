@@ -123,7 +123,7 @@ function RecipeOverlay({ session, recipe }: { session: OverlaySession; recipe: R
     <Suspense fallback={<SceneFallback loading phase={scenePhase(state)} timer={clock.text} status={status}
       close={{ label: finished(state) ? t("Закрыть") : t("Отменить запись"), text: t("Отмена"), onClick: session.handleClose, disabled: session.isClosing }}/>}>
       <OverlayScene key={session.dictationKey} recipe={recipe} size={preferences.size} phase={scenePhase(state)}
-        streaming={session.streaming} notch={notch} needsText={(state === "error" && recipe.shell !== "mini") || state === "late" || (state === "pasted" && !!session.aiProblem)}
+        streaming={session.streaming} notch={notch} needsText={state === "late" || (state === "pasted" && !!session.aiProblem)}
         draft={session.previewText} draftPlaceholder={t("Говорите — текст появится здесь")}
         timer={state === "loading" ? "--:--" : clock.text} limited={clock.limited} status={status}
         figures={{
