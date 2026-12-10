@@ -568,7 +568,7 @@ def test_paste_note_says_a_late_answer_is_still_coming(app, page):
 
 
 def test_pixel_pill_listens_circles_and_sheds_its_lit_pixels(app, page):
-    recipe = {"shell": "pill", "style": {"stroke": "dither"}}
+    recipe = {"shell": "pill", "slots": {"edge": "level"}, "draw": {"level": "dither"}}
     ui = app("overlay", config={"overlay": {"size": "s", "recipe": recipe}})
     ui.emit("recording-started", 19)
     canvas = page.locator("canvas.ovs-pill-highlight")
@@ -611,7 +611,11 @@ def test_listening_stays_on_lower_edge_and_rotation_keeps_the_tail_attached(app,
         config={
             "overlay": {
                 "size": "s",
-                "recipe": {"shell": "pill", "style": {"stroke": "dither"}},
+                "recipe": {
+                    "shell": "pill",
+                    "slots": {"edge": "level"},
+                    "draw": {"level": "dither"},
+                },
             }
         },
     )
@@ -621,19 +625,19 @@ def test_listening_stays_on_lower_edge_and_rotation_keeps_the_tail_attached(app,
     regions = """el => {
       const w = el.width, h = el.height;
       const data = el.getContext('2d').getImageData(0, 0, w, h).data;
-      let outsideBase = 0, interior = 0, bottom = 0;
+      let upperEdge = 0, interior = 0, bottom = 0;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         if (data[(y*w+x)*4+3] < 28) continue;
-        if (y < h*.78 || x < w*.10 || x > w*.90) outsideBase++;
-        else bottom++;
+        if (y < h*.32 && x > w*.18 && x < w*.82) upperEdge++;
+        if (y >= h*.65) bottom++;
         if (x > w*.22 && x < w*.78 && y > h*.27 && y < h*.73) interior++;
       }
-      return {outsideBase, interior, bottom};
+      return {upperEdge, interior, bottom};
     }"""
     for _ in range(10):
         ui.emit("audio-level", {"level": 1})
         page.wait_for_timeout(40)
-        assert canvas.evaluate(regions)["outsideBase"] == 0
+        assert canvas.evaluate(regions)["upperEdge"] == 0
     assert canvas.evaluate(regions)["bottom"] > 10
     ui.emit("recording-stopped", 21)
     # Sample a whole lap, including the upper edge where loose pixels would fall inside.
@@ -646,7 +650,13 @@ def test_pixel_pill_reduced_motion_holds_the_edge_and_skips_the_fall(app, page):
     ui = app(
         "overlay",
         config={
-            "overlay": {"recipe": {"shell": "pill", "style": {"stroke": "dither"}}}
+            "overlay": {
+                "recipe": {
+                    "shell": "pill",
+                    "slots": {"edge": "level"},
+                    "draw": {"level": "dither"},
+                }
+            }
         },
     )
     ui.emit("recording-started", 20)

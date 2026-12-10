@@ -19,7 +19,7 @@ describe("normalizeRecipe", () => {
       matrix: { density: 8, speech: "field" },
     })!;
     // A beam has no place in a pill row, so the level falls back to its default drawing only where it fits.
-    expect(recipe.slots).toEqual({ start: null, center: null, end: null, below: "draft" });
+    expect(recipe.slots).toEqual({ start: null, center: null, end: null, below: "draft", edge: null });
     expect(recipe.draw.timer).toBe("capsule");
     expect(recipe.style).toMatchObject({ radius: "round", fill: "black" });
     expect(recipe.motion).toBe("soft");
@@ -30,11 +30,20 @@ describe("normalizeRecipe", () => {
 describe("fill and texture", () => {
   const styled = (style: unknown) => normalizeRecipe({ shell: "pill", style })!.style;
 
-  it("restores the pixel highlight on a pill and fits other shells with a hairline", () => {
-    const style = { stroke: "dither" };
-    expect(styled(style).stroke).toBe("dither");
-    expect(normalizeRecipe({ shell: "ring", style })!.style.stroke).toBe("hair");
-    expect(styled({}).stroke).toBe("none");
+  it("places the pixel highlight on supported shells, pairs processing by default, and excludes unsupported shells", () => {
+    for (const shell of ["pill", "island", "card", "mini", "bead", "stack"] as const) {
+      const recipe = normalizeRecipe({ shell, slots: { edge: "level" }, draw: { level: "dither" } })!;
+      expect(recipe.slots.edge).toBe("level");
+      expect(recipe.draw.level).toBe("dither");
+      expect(recipe.processing.draw).toBe("dither");
+      expect(recipe.processing.edge).toBe(false);
+    }
+    for (const shell of ["ring", "notch", "split", "caps"] as const) {
+      expect(processDraws(shell)).not.toContain("dither");
+      const recipe = normalizeRecipe({ shell, slots: { edge: "level" }, draw: { level: "dither" }, processing: { draw: "dither" } })!;
+      expect(recipe.processing.draw).not.toBe("dither");
+    }
+    expect(styled({ stroke: "dither" }).stroke).toBe("none");
   });
 
   it("keeps the new fills and textures and falls back field by field", () => {
@@ -192,7 +201,7 @@ describe("data elements", () => {
     expect(normalizeRecipe({ shell: "bead", slots: { core: "limit" } })?.slots.core).toBe("limit");
     expect(normalizeRecipe({ shell: "pill", slots: { start: "limit", center: "limit" } })?.slots).toMatchObject({ start: "limit", center: null });
     // The stack's places are tall: neither the ring nor a short figure fits.
-    expect(normalizeRecipe({ shell: "stack", slots: { top: "limit", bottom: "words" } })?.slots).toEqual({ top: null, bottom: null });
+    expect(normalizeRecipe({ shell: "stack", slots: { top: "limit", bottom: "words" } })?.slots).toEqual({ top: null, bottom: null, edge: null });
   });
 
   it("keeps the figures in a side place and the text elements in a wide one too", () => {

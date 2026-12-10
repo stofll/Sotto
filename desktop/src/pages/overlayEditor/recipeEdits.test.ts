@@ -93,6 +93,17 @@ describe("placeInto", () => {
   it("refuses a drawing that does not fit the region", () => {
     expect(placeInto(pill, "timer", "big", "start")).toMatchObject({ ok: false, reason: "no-fit", region: "start" });
   });
+
+  it("pairs the pixel highlight level with its processing sweep by default and moves it out of the centre", () => {
+    const result = addPart(pill, "level", "dither");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.recipe.slots.center).toBeNull();
+    expect(result.recipe.slots.edge).toBe("level");
+    expect(result.recipe.draw.level).toBe("dither");
+    expect(result.recipe.processing.draw).toBe("dither");
+    expect(result.recipe.processing.edge).toBe(false);
+  });
 });
 
 describe("changeShell", () => {

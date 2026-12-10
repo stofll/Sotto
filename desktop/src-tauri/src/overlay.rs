@@ -778,8 +778,10 @@ fn position_overlay(window: &tauri::WebviewWindow) -> Result<(), String> {
     let state = current_state();
     let layout = prefs.layout(
         streaming && state.as_deref() == Some("recording"),
-        // The late-answer note is all text and buttons, like an error.
-        needs_text || matches!(state.as_deref(), Some("error" | "late")),
+        // The late-answer note needs full text width; mini already fits the short error word.
+        needs_text
+            || (state.as_deref() == Some("error") && prefs.shell != Some("mini"))
+            || state.as_deref() == Some("late"),
     );
     let (mut width, mut height) = prefs.window_size(layout);
     let scale = monitor.scale_factor();

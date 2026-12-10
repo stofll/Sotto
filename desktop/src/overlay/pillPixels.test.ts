@@ -51,4 +51,37 @@ describe("pill highlight transitions", () => {
     }
     expect(Math.max(...distances) - Math.min(...distances)).toBeGreaterThan(10);
   });
+
+  it("lights a curved bottom arc on round shells such as bead and stack", () => {
+    const bead = pillCells(56, 56, 28);
+    const stack = pillCells(64, 104, 32);
+    expect(dots({ level: .7 }, 0, bead).length).toBeGreaterThan(10);
+    expect(dots({ level: .7 }, 0, stack).length).toBeGreaterThan(10);
+  });
+
+  it("expands strongly from a quiet resting ember to a wide bright voice band", () => {
+    const quiet = dots({ level: 0 });
+    const loud = dots({ level: .8 });
+    expect(loud.length).toBeGreaterThan(quiet.length * 3);
+    const span = (list: typeof quiet) => Math.max(...list.map((d) => d.x)) - Math.min(...list.map((d) => d.x));
+    expect(span(loud)).toBeGreaterThan(span(quiet) * 2);
+  });
+
+  it("animates crests and colours over time even at a steady voice level", () => {
+    expect(dots({ level: .4, time: 0 })).not.toEqual(dots({ level: .4, time: .5 }));
+  });
+
+  it("crumbles red pixels on error independently of palette hue", () => {
+    const initial = dots({ error: true }, 0);
+    expect(initial.length).toBeGreaterThan(20);
+    for (const grain of initial) {
+      const [r, g, b] = grain.colour.match(/\d+/g)!.map(Number);
+      expect(r).toBeGreaterThan(g);
+      expect(r).toBeGreaterThan(b);
+    }
+    const fallen = dots({ error: true }, .35);
+    expect(fallen.length).toBeGreaterThan(0);
+    const avgY = (list: typeof initial) => list.reduce((sum, item) => sum + item.y, 0) / list.length;
+    expect(avgY(fallen)).toBeGreaterThan(avgY(initial));
+  });
 });

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Hint } from "../../components/Hint";
 import { Icon } from "../../components/Icon";
@@ -9,7 +9,7 @@ import { OverlayMatrix } from "../../overlay/OverlayMatrix";
 import { overlayPalette } from "../../overlay/overlayPalette";
 import type { OverlayPreferences } from "../../overlay/overlayPreferences";
 import {
-  LABEL_MAX_CHARS, normalizeLabel, CANCEL_DRAWS, CANCEL_SHOWS, CANCEL_SPOTS, COMPACT_SHELLS, DRAWINGS, PASTED_EXITS, PASTED_HOLDS, MOTIONS, PROCESS_DRAWS, PROCESS_PACE, PROCESS_SPEEDS, SHELLS, cancelDraws, cancelShows, processDraws, SHELL_LAYOUT, STYLE_OPTIONS, fitStroke, WINDOW_SIZE, fitsShell, regionOf, shellRadius,
+  LABEL_MAX_CHARS, normalizeLabel, CANCEL_DRAWS, CANCEL_SHOWS, CANCEL_SPOTS, COMPACT_SHELLS, DRAWINGS, PASTED_EXITS, PASTED_HOLDS, MOTIONS, PROCESS_DRAWS, PROCESS_PACE, PROCESS_SPEEDS, SHELLS, cancelDraws, cancelShows, processDraws, SHELL_LAYOUT, STYLE_OPTIONS, WINDOW_SIZE, fitsShell, regionOf, shellRadius,
   recipeHasMatrix, type ElementType, type ProcessDraw, type PastedExit, type PastedHold, type ProcessSpeed, type Recipe, type RecipePasted, type RecipeProcessing, type RecipeMatrix, type RecipeStyle, type RegionKind, type Shell, type UserTemplate,
 } from "../../overlay/overlayRecipe";
 import { DraftPart, FigurePart, LevelPart, ModePart, ProcessLead, RecPart, TimerPart } from "../../overlay/sceneParts";
@@ -21,6 +21,9 @@ import { PreviewActivity, simulatedVoice, stillVoice, type PhaseMode } from "./s
 import { PaletteTone } from "./PaletteTone";
 import { MyTemplates, SystemTemplates } from "./TemplateTiles";
 import { SYSTEM_TEMPLATES, type SystemTemplate } from "./templates";
+
+const PillHighlightLazy = lazy(() => import("../../overlay/PillHighlight").then((m) => ({ default: m.PillHighlight }))
+  .catch(() => ({ default: () => <></> })));
 
 export type LibraryTab = "templates" | "build" | "style";
 const ALL_SYSTEM = Object.keys(SYSTEM_TEMPLATES) as SystemTemplate[];
@@ -40,9 +43,11 @@ function previewKind(type: ElementType, draw: string): RegionKind {
 function ProcessPreview({ draw, recipe }: { draw: ProcessDraw; recipe: Recipe }) {
   const active = useContext(PreviewActivity);
   const speed = recipe.processing.speed;
+  const radius = recipe.style.radius === "sharp" ? 2 : recipe.style.radius === "soft" ? 9 : 15;
   return <span className={`ovs ove-pv-root${active ? "" : " ovs--still"}`} data-radius={recipe.style.radius} data-fill={recipe.style.fill} data-motion={recipe.motion}
     data-phase="processing" data-proc-speed={speed} style={{ "--fs": 0.92 } as CSSProperties} aria-hidden="true">
     <span className="ove-pv ove-pv--small">{draw === "none" ? null
+      : draw === "dither" ? <Suspense fallback={null}><PillHighlightLazy width={76} height={30} radius={radius} phase="processing" source={stillVoice} pace={PROCESS_PACE[speed]} still={!active}/></Suspense>
       : <ProcessLead draw={draw} matrix={recipe.matrix} size={26} sharp={recipe.style.radius === "sharp"} pace={PROCESS_PACE[speed]}
         wide text={t("Обрабатываю")} chars={12} still={!active}/>}</span>
   </span>;
@@ -53,14 +58,18 @@ function ProcessingOptions({ recipe, onRecipe }: { recipe: Recipe; onRecipe: Pro
   const names = processNames(), speeds = processSpeedNames(), { processing } = recipe;
   const set = (patch: Partial<RecipeProcessing>, message: string) =>
     onRecipe({ ...recipe, processing: { ...processing, ...patch } }, message);
-  const noStroke = recipe.style.stroke === "none", compact = COMPACT_SHELLS.includes(recipe.shell), decoding = processing.draw === "decode";
+  const noStroke = recipe.style.stroke === "none", ditherProc = processing.draw === "dither", noEdge = noStroke || ditherProc;
+  const compact = COMPACT_SHELLS.includes(recipe.shell), decoding = processing.draw === "decode";
   return <div className="ove-cancel">
     <div className="ove-parts">
       {PROCESS_DRAWS.map((draw) => {
         const fits = processDraws(recipe.shell).includes(draw);
-        return <Hint key={draw} asChild text={fits ? undefined : t("Этому корпусу не хватает места: расшифровке и полосе нужна строка текста.")}>
+        const reason = draw === "dither"
+          ? t("Пиксельный блик работает на цельных корпусах с одним контуром.")
+          : t("Этому корпусу не хватает места: расшифровке и полосе нужна строка текста.");
+        return <Hint key={draw} asChild text={fits ? undefined : reason}>
           <button type="button" className="ove-part ove-part--pick" aria-pressed={processing.draw === draw} aria-disabled={!fits}
-            onClick={fits ? () => set({ draw }, t("Обработка: «{p0}»", { p0: names[draw] })) : undefined}>
+            onClick={fits ? () => set({ draw, ...(draw === "dither" ? { edge: false } : {}) }, t("Обработка: «{p0}»", { p0: names[draw] })) : undefined}>
             <span className="ove-part__pv"><ProcessPreview draw={draw} recipe={recipe}/></span>
             <span className="ove-part__meta"><b>{names[draw]}</b></span>
           </button>
@@ -71,11 +80,12 @@ function ProcessingOptions({ recipe, onRecipe }: { recipe: Recipe; onRecipe: Pro
     <div className="ove-procrow">
       <span className="ove-procrow__item">
         <label className="checkbox-row ove-check">
-          <input className="checkbox" type="checkbox" checked={processing.edge && !noStroke} disabled={noStroke}
+          <input className="checkbox" type="checkbox" checked={processing.edge && !noEdge} disabled={noEdge}
             onChange={(event) => set({ edge: event.target.checked }, event.target.checked ? t("Обработка: огонёк по обводке") : t("Обработка: без огонька"))}/>
           {t("Огонёк по обводке")}
         </label>
-        <Hint text={t("Пока текст обрабатывается, по обводке корпуса бежит светлый блик.") + (noStroke ? " " + t("У этого корпуса нет обводки: включите её во вкладке «Стиль».") : "")}/>
+        <Hint text={ditherProc ? t("Пиксельный блик сам бежит по контуру корпуса.")
+          : t("Пока текст обрабатывается, по обводке корпуса бежит светлый блик.") + (noStroke ? " " + t("У этого корпуса нет обводки: включите её во вкладке «Стиль».") : "")}/>
       </span>
       <span className="ove-procrow__item">
         <label className="checkbox-row ove-check">
@@ -100,7 +110,7 @@ function ProcessingOptions({ recipe, onRecipe }: { recipe: Recipe; onRecipe: Pro
 function groupSummaries(recipe: Recipe): Record<GroupId, string> {
   const elements = elementNames(), { processing, pasted, cancel } = recipe;
   const placed = PART_ORDER.filter((type) => regionOf(recipe, type)).map((type) => elements[type]);
-  const edge = processing.edge && recipe.style.stroke !== "none", compact = COMPACT_SHELLS.includes(recipe.shell);
+  const edge = processing.edge && recipe.style.stroke !== "none" && processing.draw !== "dither", compact = COMPACT_SHELLS.includes(recipe.shell);
   const flash = pasted.flash && recipe.motion !== "quiet";
   return {
     record: placed.length ? placed.join(", ") : t("пусто"),
@@ -167,7 +177,9 @@ export function PartPreview({ type, draw, recipe }: { type: ElementType; draw: s
   const sample = t("Коллеги, по итогам созвона: релиз переносим на четверг");
   let part;
   switch (type) {
-    case "level": part = <LevelPart draw={draw} kind={kind} box={44} source={active ? simulatedVoice : stillVoice} matrix={recipe.matrix} sharp={recipe.style.radius === "sharp"} size="m" phase="recording" still={!active}/>; break;
+    case "level": part = draw === "dither"
+      ? <Suspense fallback={null}><PillHighlightLazy width={76} height={30} radius={recipe.style.radius === "sharp" ? 2 : recipe.style.radius === "soft" ? 9 : 15} phase="recording" source={active ? simulatedVoice : stillVoice} pace={1} still={!active}/></Suspense>
+      : <LevelPart draw={draw} kind={kind} box={44} source={active ? simulatedVoice : stillVoice} matrix={recipe.matrix} sharp={recipe.style.radius === "sharp"} size="m" phase="recording" still={!active}/>; break;
     case "timer": part = <TimerPart draw={draw} kind={kind} text="00:07"/>; break;
     case "rec": part = <RecPart draw={draw}/>; break;
     case "mode": part = <ModePart draw={draw} full="RU · large-v3" short="RU"/>; break;
@@ -468,7 +480,7 @@ function StyleTab({ recipe, preferences, onRecipe, onLook, onLookPreview, onLook
     </section>
     {(Object.keys(STYLE_OPTIONS) as (keyof RecipeStyle)[]).map((key) => {
       const [title, options] = names[key];
-      const choices = key === "stroke" ? STYLE_OPTIONS.stroke.filter((stroke) => fitStroke(recipe.shell, stroke) === stroke) : STYLE_OPTIONS[key];
+      const choices = STYLE_OPTIONS[key];
       return <section className="ove-sec" key={key}>
         <header className="ove-sec__head"><b>{title}</b></header>
         <div className="ove-opts">

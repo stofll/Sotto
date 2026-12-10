@@ -4,11 +4,11 @@ import type { LevelSource } from "./levelSource";
 import { FALL_SECONDS, SPILL, advanceSweep, paintPillPixels, pillCells, type HighlightFrame } from "./pillPixels";
 
 type Props = {
-  width: number; height: number; radius: number; phase: "recording" | "processing" | "pasted";
-  source: LevelSource; pace: number; still?: boolean;
+  width: number; height: number; radius: number; phase: "recording" | "processing" | "pasted" | "error";
+  source: LevelSource; pace: number; quiet?: boolean; still?: boolean;
 };
 
-export function PillHighlight({ width, height, radius, phase, source, pace, still }: Props) {
+export function PillHighlight({ width, height, radius, phase, source, pace, quiet, still }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const cells = useMemo(() => pillCells(width, height, radius), [width, height, radius]);
   // The fall releases the exact lit cells from the last frame, even on a short dictation.
@@ -32,15 +32,20 @@ export function PillHighlight({ width, height, radius, phase, source, pace, stil
         clear();
         paintPillPixels(ctx, cells, frame.current, fall);
       };
-      if (phase === "pasted" && motion.matches) { clear(); return; }
-      if (phase === "recording") frame.current = { level: still || motion.matches ? .35 : 0 };
-      if (phase === "processing") {
+      const reduced = motion.matches || !!quiet;
+      if (phase === "pasted" && reduced) { clear(); return; }
+      if (phase === "error") {
+        frame.current = { error: true };
+      } else if (phase === "recording") {
+        frame.current = { level: still || motion.matches ? .35 : 0 };
+      } else if (phase === "processing") {
         const previous = frame.current;
         if ("level" in previous) frame.current = { head: 0, fromLevel: previous.level, progress: 0 };
+        else if ("error" in previous) frame.current = { head: .68 };
         if ((still || motion.matches) && "head" in frame.current) frame.current.progress = 1;
       }
-      paint(still && phase === "pasted" ? .32 : 0);
-      if (still || motion.matches) return;
+      paint(still && phase === "pasted" ? .32 : still && phase === "error" ? .28 : 0);
+      if (still || motion.matches || (quiet && phase === "error")) return;
       const began = performance.now();
       let last = began;
       const state = frame.current;
@@ -50,7 +55,8 @@ export function PillHighlight({ width, height, radius, phase, source, pace, stil
           const elapsed = now - last;
           if (elapsed < 28) return;
           const level = now - received < 150 ? target : 0;
-          state.level += (level - state.level) * easeStep(Math.min(80, elapsed) / 1000, level > state.level ? .22 : .36);
+          state.level += (level - state.level) * easeStep(Math.min(80, elapsed) / 1000, level > state.level ? .075 : .26);
+          state.time = (now - began) / 1000;
           last = now;
           paint();
         }, 1700);
@@ -81,7 +87,7 @@ export function PillHighlight({ width, height, radius, phase, source, pace, stil
     start();
     motion.addEventListener("change", start);
     return () => { motion.removeEventListener("change", start); stop?.(); };
-  }, [w, h, phase, cells, source, pace, still]);
+  }, [w, h, phase, cells, source, pace, quiet, still]);
 
-  return <canvas className="ovs-pill-highlight" ref={ref} style={{ width: w, height: h }} aria-hidden="true"/>;
+  return <canvas className="ovs-pill-highlight" data-error={phase === "error" ? "1" : undefined} ref={ref} style={{ width: w, height: h }} aria-hidden="true"/>;
 }

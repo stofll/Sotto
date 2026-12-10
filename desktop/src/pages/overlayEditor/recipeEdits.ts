@@ -1,5 +1,5 @@
 import {
-  DRAWINGS, SHELL_REGIONS, compatible, defaultProcessing, emptySlots, fitCancel, fitProcessDraw, fitStroke, fitsShell, regionOf,
+  DRAWINGS, SHELL_REGIONS, compatible, defaultProcessing, emptySlots, fitCancel, fitProcessDraw, fitsShell, processDraws, regionOf,
   type ElementType, type Recipe, type RegionKind, type Shell,
 } from "../../overlay/overlayRecipe";
 
@@ -12,13 +12,13 @@ const figures = (places: string[]): Partial<Record<ElementType, string[]>> =>
 
 /** Where an element goes first when it is added without choosing a place. */
 const PREFERRED: Record<Shell, Partial<Record<ElementType, string[]>>> = {
-  pill: { level: ["center", "start", "end"], timer: ["start", "end", "center"], rec: ["start", "end", "center"], mode: ["end", "center", "start"], draft: ["below"], ...figures(["end", "start", "center"]) },
-  island: { level: ["center", "start", "end"], timer: ["start", "end", "center"], rec: ["start", "end", "center"], mode: ["end", "center", "start"], draft: ["below"], ...figures(["end", "start", "center"]) },
+  pill: { level: ["center", "start", "end", "edge"], timer: ["start", "end", "center"], rec: ["start", "end", "center"], mode: ["end", "center", "start"], draft: ["below"], ...figures(["end", "start", "center"]) },
+  island: { level: ["center", "start", "end", "edge"], timer: ["start", "end", "center"], rec: ["start", "end", "center"], mode: ["end", "center", "start"], draft: ["below"], ...figures(["end", "start", "center"]) },
   card: { level: ["edge", "body", "footR", "footL"], timer: ["footL", "footR", "body"], rec: ["footL", "footR", "body"], mode: ["footR", "footL", "body"], draft: ["body"], ...figures(["footR", "footL", "body"]) },
-  bead: { level: ["core"], rec: ["core"], limit: ["core"] },
-  stack: { level: ["top", "bottom"], timer: ["bottom", "top"], rec: ["top", "bottom"], mode: ["bottom", "top"] },
+  bead: { level: ["core", "edge"], rec: ["core"], limit: ["core"] },
+  stack: { level: ["top", "bottom", "edge"], timer: ["bottom", "top"], rec: ["top", "bottom"], mode: ["bottom", "top"] },
   caps: { draft: ["lines"], timer: ["c1", "c2"], level: ["c2", "c1"], rec: ["c1", "c2"], mode: ["c2", "c1"], ...figures(["c1", "c2"]) },
-  mini: { level: ["start", "end"], timer: ["end", "start"], rec: ["start", "end"], mode: ["end", "start"], ...figures(["end", "start"]) },
+  mini: { level: ["start", "end", "edge"], timer: ["end", "start"], rec: ["start", "end"], mode: ["end", "start"], ...figures(["end", "start"]) },
   split: { level: ["center", "dot", "start"], timer: ["start"], rec: ["dot", "start"], mode: ["center", "start"], ...figures(["start", "center"]), limit: ["dot", "start"] },
   ring: { timer: ["hole"], rec: ["hole"], level: ["hole"], mode: ["hole"], ...figures(["hole"]) },
   notch: { level: ["earL", "earR"], timer: ["earR", "earL"], rec: ["earR", "earL"], mode: ["earR", "earL"], ...figures(["earR", "earL"]) },
@@ -49,6 +49,11 @@ export function placeInto(recipe: Recipe, type: ElementType, draw: string | null
   if (from) next.slots[from] = null;
   next.slots[region] = type;
   next.draw[type] = chosen;
+  // Choosing the pixel highlight for recording pairs it with its processing sweep by default;
+  // the user can still change either phase independently afterwards.
+  if (type === "level" && chosen === "dither" && (recipe.draw.level !== "dither" || !from) && processDraws(next.shell).includes("dither")) {
+    next.processing = { ...next.processing, draw: "dither", edge: false };
+  }
   if (displaced && displaced !== type && from) {
     const back = pickDraw(displaced, next.draw[displaced], SHELL_REGIONS[next.shell][from]);
     if (back) { next.slots[from] = displaced; next.draw[displaced] = back; }
@@ -63,6 +68,9 @@ export function addPart(recipe: Recipe, type: ElementType, draw: string): EditRe
   if (current && compatible(type, draw, SHELL_REGIONS[recipe.shell][current])) {
     const next = clone(recipe);
     next.draw[type] = draw;
+    if (type === "level" && draw === "dither" && recipe.draw.level !== "dither" && processDraws(next.shell).includes("dither")) {
+      next.processing = { ...next.processing, draw: "dither", edge: false };
+    }
     return { ok: true, recipe: next };
   }
   if (!fitsShell(type, draw, recipe.shell)) return { ok: false, reason: "no-fit", type, draw };
@@ -87,7 +95,6 @@ export function removePart(recipe: Recipe, type: ElementType): Recipe {
 export function changeShell(recipe: Recipe, shell: Shell): EditResult & { ok: true } {
   const next = clone(recipe);
   next.shell = shell;
-  next.style = { ...recipe.style, stroke: fitStroke(shell, recipe.style.stroke) };
   next.slots = emptySlots(shell);
   next.cancel = fitCancel(shell, recipe.cancel);
   const regions = SHELL_REGIONS[shell];
