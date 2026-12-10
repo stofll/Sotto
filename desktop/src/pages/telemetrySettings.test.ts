@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { hasTelemetryDecision, isTelemetryEnabled, shouldOfferTelemetryConsent } from "./telemetrySettings";
 
 describe("telemetry settings", () => {
-  it("sends only after an explicit yes", () => {
-    expect(isTelemetryEnabled(undefined)).toBe(false);
+  it("is enabled by default unless explicitly turned off", () => {
+    expect(isTelemetryEnabled(undefined)).toBe(true);
     expect(isTelemetryEnabled(false)).toBe(false);
     expect(isTelemetryEnabled(true)).toBe(true);
   });

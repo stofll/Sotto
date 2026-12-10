@@ -1037,12 +1037,15 @@ pub(crate) fn refuse_dictation_start(
     } else {
         return None;
     };
-    app.state::<telemetry::Telemetry>().record_failed(
-        telemetry::Source::Microphone,
-        &telemetry_pipeline_mode_of(app),
-        telemetry::FailureStage::Start,
-        refusal.reason,
-    );
+    let config = crate::config::Config::load(app).ok();
+    app.state::<telemetry::Telemetry>()
+        .record_failed_with_context(
+            telemetry::Source::Microphone,
+            &telemetry_pipeline_mode(config.as_ref()),
+            telemetry::FailureStage::Start,
+            refusal.reason,
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
+        );
     Some(refusal)
 }
 
@@ -1052,22 +1055,27 @@ pub(crate) fn refuse_dictation_start(
 /// reset and no stop cue to play. Shared only so the two callers cannot label
 /// the same failure differently.
 pub(crate) fn record_recorder_start_failure(app: &AppHandle) {
-    app.state::<telemetry::Telemetry>().record_failed(
-        telemetry::Source::Microphone,
-        &telemetry_pipeline_mode_of(app),
-        telemetry::FailureStage::Capture,
-        telemetry::FailureReason::RecorderStart,
-    );
+    let config = crate::config::Config::load(app).ok();
+    app.state::<telemetry::Telemetry>()
+        .record_failed_with_context(
+            telemetry::Source::Microphone,
+            &telemetry_pipeline_mode(config.as_ref()),
+            telemetry::FailureStage::Capture,
+            telemetry::FailureReason::RecorderStart,
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
+        );
 }
 
 /// The engine queue would not take the command — full, or closed.
 pub(crate) fn record_engine_queue_failure(app: &AppHandle, config: Option<&crate::config::Config>) {
-    app.state::<telemetry::Telemetry>().record_failed(
-        telemetry::Source::Microphone,
-        &telemetry_pipeline_mode(config),
-        telemetry::FailureStage::Queue,
-        telemetry::FailureReason::EngineQueue,
-    );
+    app.state::<telemetry::Telemetry>()
+        .record_failed_with_context(
+            telemetry::Source::Microphone,
+            &telemetry_pipeline_mode(config),
+            telemetry::FailureStage::Queue,
+            telemetry::FailureReason::EngineQueue,
+            telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
+        );
 }
 
 /// A stop that produced nothing usable — silence, or a recorder error.
@@ -1083,12 +1091,15 @@ pub(crate) fn abandon_dictation(
 ) {
     crate::state::set_app_fsm(&state.app_fsm, AppFsm::Idle);
     on_recording_stopped(app, session_id, None);
-    app.state::<telemetry::Telemetry>().record_failed(
-        telemetry::Source::Microphone,
-        &telemetry_pipeline_mode_of(app),
-        telemetry::FailureStage::Capture,
-        reason,
-    );
+    let config = crate::config::Config::load(app).ok();
+    app.state::<telemetry::Telemetry>()
+        .record_failed_with_context(
+            telemetry::Source::Microphone,
+            &telemetry_pipeline_mode(config.as_ref()),
+            telemetry::FailureStage::Capture,
+            reason,
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
+        );
 }
 
 /// Trim the captured audio and wrap it in the command the engine expects.
@@ -1150,12 +1161,14 @@ pub(crate) fn build_dictation_command(
     }
     let request = request.map_err(|error| {
         log::error!("session {session_id}: cloud STT setup failed: {error}");
-        app.state::<telemetry::Telemetry>().record_failed(
-            telemetry::Source::Microphone,
-            &pipeline_mode,
-            telemetry::FailureStage::Queue,
-            telemetry::FailureReason::CloudConfiguration,
-        );
+        app.state::<telemetry::Telemetry>()
+            .record_failed_with_context(
+                telemetry::Source::Microphone,
+                &pipeline_mode,
+                telemetry::FailureStage::Queue,
+                telemetry::FailureReason::CloudConfiguration,
+                telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
+            );
         error
     })?;
     Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
@@ -1700,11 +1713,7 @@ pub fn run() {
             let telemetry =
                 crate::telemetry::Telemetry::new(db_arc.clone(), startup_config.as_ref());
             app.manage(telemetry.clone());
-            let ui_language = startup_config
-                .as_ref()
-                .and_then(|config| config.get_string("ui_language"))
-                .unwrap_or_default();
-            telemetry.record_app_started(autostart, &ui_language);
+            telemetry.record_app_started(autostart, startup_config.as_ref());
 
             let engine_state = crate::state::AppState::new(
                 engine_cmd_tx,
@@ -1851,20 +1860,38 @@ pub fn run() {
             dictionaries::term_matching,
             dictionaries::check_dictionary_text,
             dictionaries::analyze_dictionary,
+            telemetry::track_ui_event,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         // The app's one lifecycle seam. Closing the usage session here is
         // best-effort: it only queues the event, so a shutdown that outruns
         // the outbox worker loses it rather than delaying the exit.
-        .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+        .run(|app_handle, event| match event {
+            tauri::RunEvent::Exit => {
                 // Quitting from the tray mid-recording skips every stop path.
                 crate::output_volume::restore_before_exit();
                 app_handle
                     .state::<crate::telemetry::Telemetry>()
                     .finish_usage_session();
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                // Closing the main window hides it instead of quitting, so
+                // clicking the Dock icon must bring it back even when the
+                // overlay window is visible.
+                let main_visible = app_handle
+                    .get_webview_window("main")
+                    .and_then(|window| window.is_visible().ok())
+                    .unwrap_or(false);
+                if !has_visible_windows || !main_visible {
+                    let _ = crate::show_main_window(app_handle);
+                }
+            }
+            _ => {}
         });
 }
 
@@ -1878,6 +1905,7 @@ pub(crate) struct ProcessedTranscription {
     pub(crate) raw_text: String,
     pub(crate) formatted_text: String,
     pub(crate) final_text: String,
+    pub(crate) format_counts: crate::formatter::FormatCountsSnapshot,
     ai_json: Option<String>,
     /// Same thing as `ai_json`, unserialized. History stores the JSON; the
     /// stats aggregate needs the fields, and re-parsing our own JSON to get
@@ -2032,12 +2060,6 @@ pub(crate) fn telemetry_pipeline_mode(config: Option<&crate::config::Config>) ->
         .unwrap_or_else(|| "local".to_string())
 }
 
-/// The failure paths have no config in hand and only need this one field, so
-/// they pay a single read — the success path loads once and passes it down.
-fn telemetry_pipeline_mode_of(app: &AppHandle) -> String {
-    telemetry_pipeline_mode(crate::config::Config::load(app).ok().as_ref())
-}
-
 fn telemetry_recording_mode(config: &crate::config::Config) -> crate::telemetry::RecordingMode {
     match config.get_string("recording_mode").as_deref() {
         Some("toggle") => crate::telemetry::RecordingMode::Toggle,
@@ -2063,16 +2085,91 @@ pub(crate) fn telemetry_compute(
     }
 }
 
-/// Derive low-cardinality formatter metadata without ever serializing any
-/// user vocabulary or replacement text. Counting through
-/// `normalize_replacement_rules` also covers the legacy `replacements` dict,
-/// which a hand-rolled array read reports as zero.
-pub(crate) fn telemetry_formatting(config: &crate::config::Config) -> (bool, usize) {
-    let enabled_rules = crate::formatter::normalize_replacement_rules(Some(config.as_value()))
-        .iter()
-        .filter(|rule| rule.enabled)
-        .count();
-    (text_formatting_config(config).enabled, enabled_rules)
+/// Context for a terminal event that happened before the engine could run.
+///
+/// The recording mode and configured model are known from the settings, but the
+/// device is not: the route never reached an engine command, so reporting a
+/// configured GPU as `compute` would turn a decode or capture failure into a
+/// claim about work that never happened. `compute` therefore stays `None` and
+/// the event reports `other`.
+pub(crate) fn telemetry_pre_engine_failure_context<'a>(
+    config: Option<&'a crate::config::Config>,
+    source: crate::telemetry::Source,
+) -> crate::telemetry::FailureContext<'a> {
+    let Some(cfg) = config else {
+        return crate::telemetry::FailureContext::default();
+    };
+    let recording_mode = match source {
+        crate::telemetry::Source::Microphone => Some(telemetry_recording_mode(cfg)),
+        crate::telemetry::Source::File => Some(crate::telemetry::RecordingMode::NotApplicable),
+    };
+    let mode = telemetry_pipeline_mode(Some(cfg));
+    let stt_model = if mode == "cloud" {
+        None
+    } else {
+        cfg.as_value().get("model").and_then(Value::as_str)
+    };
+    crate::telemetry::FailureContext {
+        recording_mode,
+        stt_model,
+        compute: None,
+    }
+}
+
+/// Context for a terminal event emitted after an engine command ran.
+///
+/// Only here does the configured device describe real work. Cloud mode still
+/// overrides the wire value, so the device is harmless to include.
+pub(crate) fn telemetry_post_engine_failure_context<'a>(
+    config: Option<&'a crate::config::Config>,
+    source: crate::telemetry::Source,
+) -> crate::telemetry::FailureContext<'a> {
+    let mut context = telemetry_pre_engine_failure_context(config, source);
+    let compute = config.map(|cfg| telemetry_compute(cfg, context.stt_model));
+    context.compute = compute;
+    context
+}
+
+pub(crate) fn telemetry_formatting_enabled(config: &crate::config::Config) -> bool {
+    text_formatting_config(config).enabled
+}
+
+#[cfg(test)]
+mod telemetry_context_tests {
+    use super::{telemetry_post_engine_failure_context, telemetry_pre_engine_failure_context};
+    use crate::config::Config;
+    use serde_json::json;
+
+    #[test]
+    fn pre_engine_failures_keep_model_context_but_not_a_device() {
+        let config = Config::from_json(json!({
+            "model": "tiny",
+            "recording_mode": "push_to_talk",
+        }));
+        let context = telemetry_pre_engine_failure_context(
+            Some(&config),
+            crate::telemetry::Source::Microphone,
+        );
+        assert!(context.compute.is_none());
+        assert_eq!(context.stt_model, Some("tiny"));
+        assert!(matches!(
+            context.recording_mode,
+            Some(crate::telemetry::RecordingMode::PushToTalk)
+        ));
+    }
+
+    #[test]
+    fn post_engine_failures_keep_reporting_the_configured_device() {
+        let config = Config::from_json(json!({ "model": "tiny", "device": "cpu" }));
+        let context = telemetry_post_engine_failure_context(
+            Some(&config),
+            crate::telemetry::Source::Microphone,
+        );
+        assert!(matches!(
+            context.compute,
+            Some(crate::telemetry::Compute::Cpu)
+        ));
+    }
 }
 
 /// Serialize an LLM pass into the `ai_processing_json` column.
@@ -2112,21 +2209,25 @@ pub(crate) async fn post_process_transcription(
     //    The shared formatter classifies intentional empty results after
     //    protecting code and replacement matches. Incidental empty cleanup
     //    falls back to raw text; hallucinations and explicit deletions do not.
-    let (formatted_text, format_elapsed) = match &config {
+    let (formatted_text, format_counts, format_elapsed) = match &config {
         Some(cfg) => {
             let config = cfg.clone();
             let text = raw_text.clone();
             // This stage includes executor wait and the formatter/fallback,
             // but starts after configuration loading and input preparation.
             let started = std::time::Instant::now();
-            let formatted = tauri::async_runtime::spawn_blocking(move || {
-                crate::formatter::format_transcription_with_config_value(config.as_value(), &text)
+            let (formatted, counts) = tauri::async_runtime::spawn_blocking(move || {
+                crate::formatter::format_transcription_with_counts(config.as_value(), &text)
             })
             .await
-            .unwrap_or_else(|_| raw_text.clone());
-            (formatted, started.elapsed())
+            .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
+            (formatted, counts, started.elapsed())
         }
-        None => (raw_text.clone(), std::time::Duration::ZERO),
+        None => (
+            raw_text.clone(),
+            Default::default(),
+            std::time::Duration::ZERO,
+        ),
     };
 
     // 2. LLM cleanup step — hybrid mode only, see `llm_should_run`.
@@ -2185,6 +2286,7 @@ pub(crate) async fn post_process_transcription(
         raw_text,
         formatted_text,
         final_text,
+        format_counts,
         ai_json,
         ai_status,
         timings,
@@ -2212,7 +2314,7 @@ pub(crate) fn custom_words_prompt(config: &crate::config::Config) -> Option<Stri
     text_formatting_config(config).recognition_prompt()
 }
 
-fn text_formatting_config(
+pub(crate) fn text_formatting_config(
     config: &crate::config::Config,
 ) -> crate::formatter::TextFormattingConfig {
     config

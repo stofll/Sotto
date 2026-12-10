@@ -7,11 +7,11 @@
 //! paste critical paths.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -30,7 +30,7 @@ const MAX_OUTBOX_ROWS: i64 = 1_000;
 const OUTBOX_TTL_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const MAX_ATTEMPTS: i64 = 8;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const SCHEMA_VERSION: u64 = 1;
+const SCHEMA_VERSION: u64 = 2;
 
 /// The only authority on the usage-session inactivity range. Every writer
 /// clamps to it: a hand-edited config must not make the app refuse unrelated
@@ -45,7 +45,12 @@ fn clamp_session_timeout(minutes: u64) -> u64 {
     )
 }
 
-/// Product policy: send nothing until the user explicitly opts in.
+/// Product policy: enabled by default until the user explicitly opts out.
+///
+/// A missing config file loads as `Ok({})`, so first-run telemetry still starts
+/// enabled through [`enabled_from_value`]. `None` means the configuration could
+/// not be read or parsed at all, and an opt-out stored in it is unknowable:
+/// fail closed rather than deliver events for a user who disabled telemetry.
 pub fn enabled_from_config(config: Option<&Config>) -> bool {
     config
         .map(|cfg| enabled_from_value(cfg.as_value()))
@@ -56,7 +61,7 @@ pub fn enabled_from_value(value: &Value) -> bool {
     value
         .get(TELEMETRY_ENABLED_KEY)
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// Return the configured session timeout, clamped to the supported range.
@@ -288,6 +293,65 @@ impl RecordingMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadSource {
+    Onboarding,
+    Catalog,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadFailureReason {
+    Network,
+    DiskSpace,
+    Checksum,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryCopyVariant {
+    Final,
+    Raw,
+    Formatted,
+    Rejected,
+    Bulk,
+}
+
+/// Strictly typed UI telemetry events accepted over IPC. Every string field is
+/// normalized through a fixed allowlist inside `telemetry.rs` before queuing.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiTelemetryEvent {
+    OnboardingStepViewed {
+        step: u8,
+        is_replay: bool,
+    },
+    OnboardingCompleted {
+        selected_model: Option<String>,
+        #[serde(default)]
+        enabled_presets: Vec<String>,
+        download_started: bool,
+        is_replay: bool,
+    },
+    OnboardingSkipped {
+        step: u8,
+        is_replay: bool,
+    },
+    HistoryCopied {
+        variant: HistoryCopyVariant,
+    },
+}
+
+/// Context known at the moment a transcription fails or is cancelled.
+#[derive(Debug, Clone, Default)]
+pub struct FailureContext<'a> {
+    pub recording_mode: Option<RecordingMode>,
+    pub stt_model: Option<&'a str>,
+    pub compute: Option<Compute>,
+}
+
 /// Everything a terminal transcription reports. Grouped because the five
 /// former entry points had grown to fourteen positional arguments each, and
 /// the duplicated argument lists had already drifted apart.
@@ -306,26 +370,28 @@ pub struct Outcome<'a> {
     /// the engine ran reports `other`, not a guess.
     pub compute: Option<Compute>,
     pub formatting_enabled: bool,
-    pub replacement_rules: usize,
+    pub replacements_applied: usize,
+    pub dictionary_corrections: usize,
     pub paste_result: PasteResult,
 }
 
 impl<'a> Outcome<'a> {
     /// The shape a failure or a cancellation can honestly fill in.
-    fn bare(source: Source, pipeline_mode: &'a str) -> Self {
+    fn bare(source: Source, pipeline_mode: &'a str, ctx: FailureContext<'a>) -> Self {
         Self {
             source,
             pipeline_mode,
-            recording_mode: RecordingMode::NotApplicable,
-            stt_model: None,
+            recording_mode: ctx.recording_mode.unwrap_or(RecordingMode::NotApplicable),
+            stt_model: ctx.stt_model,
             cloud_stt: None,
             audio_seconds: 0.0,
             stt_millis: 0,
             chars: 0,
             ai_status: None,
-            compute: None,
+            compute: ctx.compute,
             formatting_enabled: false,
-            replacement_rules: 0,
+            replacements_applied: 0,
+            dictionary_corrections: 0,
             paste_result: PasteResult::NotApplicable,
         }
     }
@@ -335,6 +401,25 @@ impl<'a> Outcome<'a> {
 struct AppStartedPayload {
     start_mode: &'static str,
     ui_language: &'static str,
+    onboarding_completed: bool,
+    configured_model: String,
+    model_downloaded: bool,
+    speech_language: &'static str,
+    pipeline_mode: &'static str,
+    recording_mode: &'static str,
+    enabled_presets: Vec<&'static str>,
+    has_custom_dictionary: bool,
+    configured_replacements_bucket: &'static str,
+    llm_profiles_bucket: &'static str,
+    auto_paste: bool,
+    preserve_clipboard: bool,
+    save_recordings: bool,
+    sound_feedback: bool,
+    auto_start: bool,
+    theme: &'static str,
+    overlay_shell: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accessibility_granted: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -367,6 +452,7 @@ struct OutcomePayload {
     compute: &'static str,
     audio_seconds: u64,
     processing_seconds: u64,
+    processing_ms: u64,
     time_saved_seconds: u64,
     output_length_bucket: &'static str,
     llm_attempted: bool,
@@ -383,6 +469,7 @@ struct OutcomePayload {
     paste_result: &'static str,
     formatting_enabled: bool,
     replacements_applied_bucket: &'static str,
+    dictionary_corrections_bucket: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -391,6 +478,66 @@ struct OutcomePayload {
     reason_detail: Option<FailureReason>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct OnboardingStepPayload {
+    step: u8,
+    is_replay: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct OnboardingCompletedPayload {
+    selected_model: String,
+    enabled_presets: Vec<&'static str>,
+    download_started: bool,
+    is_replay: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ModelDownloadStartedPayload {
+    model_id: String,
+    engine: &'static str,
+    source: DownloadSource,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ModelDownloadCompletedPayload {
+    model_id: String,
+    engine: &'static str,
+    duration_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ModelDownloadFailedPayload {
+    model_id: String,
+    engine: &'static str,
+    reason: DownloadFailureReason,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ModelLifecyclePayload {
+    model_id: String,
+    engine: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HistoryReprocessedPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    llm_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    llm_service: Option<ProviderService>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    llm_model: Option<String>,
+    success: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HistoryCopiedPayload {
+    variant: HistoryCopyVariant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct EmptyPayload {}
+
 #[derive(Debug, Clone)]
 enum TelemetryEvent {
     AppStarted(AppStartedPayload),
@@ -398,6 +545,17 @@ enum TelemetryEvent {
     TranscriptionCompleted(OutcomePayload),
     TranscriptionFailed(OutcomePayload),
     TranscriptionCancelled(OutcomePayload),
+    OnboardingStepViewed(OnboardingStepPayload),
+    OnboardingCompleted(OnboardingCompletedPayload),
+    OnboardingSkipped(OnboardingStepPayload),
+    ModelDownloadStarted(ModelDownloadStartedPayload),
+    ModelDownloadCompleted(ModelDownloadCompletedPayload),
+    ModelDownloadFailed(ModelDownloadFailedPayload),
+    ModelDownloadCancelled(ModelLifecyclePayload),
+    ModelDeleted(ModelLifecyclePayload),
+    HistoryReprocessed(HistoryReprocessedPayload),
+    HistoryCopied(HistoryCopiedPayload),
+    MicTestStarted(EmptyPayload),
 }
 
 impl TelemetryEvent {
@@ -408,6 +566,17 @@ impl TelemetryEvent {
             Self::TranscriptionCompleted(_) => "transcription.completed",
             Self::TranscriptionFailed(_) => "transcription.failed",
             Self::TranscriptionCancelled(_) => "transcription.cancelled",
+            Self::OnboardingStepViewed(_) => "onboarding.step_viewed",
+            Self::OnboardingCompleted(_) => "onboarding.completed",
+            Self::OnboardingSkipped(_) => "onboarding.skipped",
+            Self::ModelDownloadStarted(_) => "model.download_started",
+            Self::ModelDownloadCompleted(_) => "model.download_completed",
+            Self::ModelDownloadFailed(_) => "model.download_failed",
+            Self::ModelDownloadCancelled(_) => "model.download_cancelled",
+            Self::ModelDeleted(_) => "model.deleted",
+            Self::HistoryReprocessed(_) => "history.reprocessed",
+            Self::HistoryCopied(_) => "history.copied",
+            Self::MicTestStarted(_) => "mic_test.started",
         }
     }
 
@@ -418,6 +587,17 @@ impl TelemetryEvent {
             Self::TranscriptionCompleted(payload) => serde_json::to_value(payload)?,
             Self::TranscriptionFailed(payload) => serde_json::to_value(payload)?,
             Self::TranscriptionCancelled(payload) => serde_json::to_value(payload)?,
+            Self::OnboardingStepViewed(payload) => serde_json::to_value(payload)?,
+            Self::OnboardingCompleted(payload) => serde_json::to_value(payload)?,
+            Self::OnboardingSkipped(payload) => serde_json::to_value(payload)?,
+            Self::ModelDownloadStarted(payload) => serde_json::to_value(payload)?,
+            Self::ModelDownloadCompleted(payload) => serde_json::to_value(payload)?,
+            Self::ModelDownloadFailed(payload) => serde_json::to_value(payload)?,
+            Self::ModelDownloadCancelled(payload) => serde_json::to_value(payload)?,
+            Self::ModelDeleted(payload) => serde_json::to_value(payload)?,
+            Self::HistoryReprocessed(payload) => serde_json::to_value(payload)?,
+            Self::HistoryCopied(payload) => serde_json::to_value(payload)?,
+            Self::MicTestStarted(payload) => serde_json::to_value(payload)?,
         };
         Ok(value.as_object().cloned().unwrap_or_default())
     }
@@ -657,15 +837,10 @@ impl Telemetry {
         );
     }
 
-    pub fn record_app_started(&self, autostart: bool, ui_language: &str) {
-        self.enqueue(TelemetryEvent::AppStarted(AppStartedPayload {
-            start_mode: if autostart {
-                "autostart"
-            } else {
-                "interactive"
-            },
-            ui_language: language_wire(ui_language),
-        }));
+    pub fn record_app_started(&self, autostart: bool, config: Option<&Config>) {
+        self.enqueue(TelemetryEvent::AppStarted(app_started_payload(
+            autostart, config,
+        )));
     }
 
     /// One terminal event for a transcription that produced text, whether it
@@ -679,13 +854,14 @@ impl Telemetry {
     }
 
     /// A user-visible failure. Reliability metrics are the point, so a
-    /// deliberate cancellation goes to [`Telemetry::record_cancelled`].
-    pub fn record_failed(
+    /// deliberate cancellation goes to [`Telemetry::record_cancelled_with_context`].
+    pub fn record_failed_with_context(
         &self,
         source: Source,
         pipeline_mode: &str,
         stage: FailureStage,
         reason: FailureReason,
+        ctx: FailureContext<'_>,
     ) {
         self.record_terminal(
             source,
@@ -693,21 +869,26 @@ impl Telemetry {
             TerminalKind::Failed,
             Some(stage),
             Some(reason),
+            ctx,
         );
     }
 
-    pub fn record_cancelled(&self, source: Source, pipeline_mode: &str) {
+    pub fn record_cancelled_with_context(
+        &self,
+        source: Source,
+        pipeline_mode: &str,
+        ctx: FailureContext<'_>,
+    ) {
         self.record_terminal(
             source,
             pipeline_mode,
             TerminalKind::Cancelled,
             Some(FailureStage::Stt),
             Some(FailureReason::UserCancelled),
+            ctx,
         );
     }
 
-    /// Failures and cancellations know nothing but where they came from, so
-    /// they share one shape: no model, no durations, no delivery result.
     fn record_terminal(
         &self,
         source: Source,
@@ -715,15 +896,123 @@ impl Telemetry {
         kind: TerminalKind,
         stage: Option<FailureStage>,
         reason: Option<FailureReason>,
+        ctx: FailureContext<'_>,
     ) {
         let mode = mode_wire(pipeline_mode);
-        let outcome = Outcome::bare(source, pipeline_mode);
+        let outcome = Outcome::bare(source, pipeline_mode, ctx);
         self.touch_terminal(mode, kind, &outcome);
         let payload = outcome_payload(mode, &outcome, stage, reason);
         self.enqueue(match kind {
             TerminalKind::Cancelled => TelemetryEvent::TranscriptionCancelled(payload),
             _ => TelemetryEvent::TranscriptionFailed(payload),
         });
+    }
+
+    pub fn record_ui_event(&self, event: UiTelemetryEvent) {
+        // UI events never start a dictation usage session.
+        let mapped = match event {
+            UiTelemetryEvent::OnboardingStepViewed { step, is_replay } => {
+                TelemetryEvent::OnboardingStepViewed(OnboardingStepPayload {
+                    step: step.min(3),
+                    is_replay,
+                })
+            }
+            UiTelemetryEvent::OnboardingCompleted {
+                selected_model,
+                enabled_presets,
+                download_started,
+                is_replay,
+            } => TelemetryEvent::OnboardingCompleted(OnboardingCompletedPayload {
+                selected_model: local_stt_model_wire(selected_model.as_deref())
+                    .unwrap_or_else(|| "none".to_string()),
+                enabled_presets: allowlisted_presets(&enabled_presets),
+                download_started,
+                is_replay,
+            }),
+            UiTelemetryEvent::OnboardingSkipped { step, is_replay } => {
+                TelemetryEvent::OnboardingSkipped(OnboardingStepPayload {
+                    step: step.min(3),
+                    is_replay,
+                })
+            }
+            UiTelemetryEvent::HistoryCopied { variant } => {
+                TelemetryEvent::HistoryCopied(HistoryCopiedPayload { variant })
+            }
+        };
+        self.enqueue(mapped);
+    }
+
+    pub fn record_model_download_started(&self, model_id: &str, source: DownloadSource) {
+        let (id, engine) = model_lifecycle_wire(model_id);
+        self.enqueue(TelemetryEvent::ModelDownloadStarted(
+            ModelDownloadStartedPayload {
+                model_id: id,
+                engine,
+                source,
+            },
+        ));
+    }
+
+    pub fn record_model_download_completed(&self, model_id: &str, duration: Duration) {
+        let (id, engine) = model_lifecycle_wire(model_id);
+        self.enqueue(TelemetryEvent::ModelDownloadCompleted(
+            ModelDownloadCompletedPayload {
+                model_id: id,
+                engine,
+                duration_seconds: duration.as_secs().min(86_400),
+            },
+        ));
+    }
+
+    pub fn record_model_download_failed(&self, model_id: &str, reason: DownloadFailureReason) {
+        let (id, engine) = model_lifecycle_wire(model_id);
+        self.enqueue(TelemetryEvent::ModelDownloadFailed(
+            ModelDownloadFailedPayload {
+                model_id: id,
+                engine,
+                reason,
+            },
+        ));
+    }
+
+    pub fn record_model_download_cancelled(&self, model_id: &str) {
+        let (id, engine) = model_lifecycle_wire(model_id);
+        self.enqueue(TelemetryEvent::ModelDownloadCancelled(
+            ModelLifecyclePayload {
+                model_id: id,
+                engine,
+            },
+        ));
+    }
+
+    pub fn record_model_deleted(&self, model_id: &str) {
+        let (id, engine) = model_lifecycle_wire(model_id);
+        self.enqueue(TelemetryEvent::ModelDeleted(ModelLifecyclePayload {
+            model_id: id,
+            engine,
+        }));
+    }
+
+    pub fn record_history_reprocessed(&self, status: &crate::ai::step::AiStatus) {
+        let actual_operation = status.attempted || status.used || status.fallback;
+        self.enqueue(TelemetryEvent::HistoryReprocessed(
+            HistoryReprocessedPayload {
+                llm_provider: actual_operation
+                    .then(|| provider_wire(&status.provider).map(str::to_string))
+                    .flatten(),
+                llm_service: actual_operation
+                    .then_some(status.telemetry_service)
+                    .flatten(),
+                llm_model: llm_model_was_accepted(status)
+                    .then(|| external_model_wire(Some(&status.model), "custom_llm"))
+                    .flatten(),
+                success: status.used && !status.fallback,
+            },
+        ));
+    }
+
+    pub fn record_mic_test_started(&self) {
+        self.enqueue(TelemetryEvent::MicTestStarted(EmptyPayload {}));
     }
 
     fn accepting(&self) -> bool {
@@ -803,6 +1092,39 @@ impl Telemetry {
     }
 }
 
+static OS_MAJOR: OnceLock<String> = OnceLock::new();
+
+fn os_major() -> &'static str {
+    OS_MAJOR
+        .get_or_init(|| {
+            let raw = sysinfo::System::os_version();
+            parse_os_major(std::env::consts::OS, raw.as_deref())
+        })
+        .as_str()
+}
+
+fn parse_os_major(os: &str, raw: Option<&str>) -> String {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "unknown".to_string();
+    };
+    let major: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if major.is_empty() {
+        return "unknown".to_string();
+    }
+    if os == "windows" && major == "10" {
+        if let Some(open) = trimmed.find('(') {
+            let build: String = trimmed[open + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if build.parse::<u32>().is_ok_and(|n| n >= 22_000) {
+                return "11".to_string();
+            }
+        }
+    }
+    major
+}
+
 fn add_common_properties(properties: &mut Map<String, Value>) {
     properties.insert("schema_version".to_string(), Value::from(SCHEMA_VERSION));
     properties.insert(
@@ -813,7 +1135,10 @@ fn add_common_properties(properties: &mut Map<String, Value>) {
         "os".to_string(),
         Value::String(std::env::consts::OS.to_string()),
     );
-    properties.insert("os_major".to_string(), Value::String("unknown".to_string()));
+    properties.insert(
+        "os_major".to_string(),
+        Value::String(os_major().to_string()),
+    );
     properties.insert(
         "arch".to_string(),
         Value::String(std::env::consts::ARCH.to_string()),
@@ -1038,7 +1363,12 @@ fn outcome_payload(
             .then_some(outcome.cloud_stt)
             .flatten()
             .map(|route| route.service),
-        stt_model: stt_model_wire(mode, outcome.stt_model),
+        stt_model: if mode == "cloud" && stage.is_some() {
+            // Never transmit an unvalidated user-entered cloud model string on failures.
+            None
+        } else {
+            stt_model_wire(mode, outcome.stt_model)
+        },
         stt_model_name: (mode != "cloud")
             .then(|| outcome.stt_model.and_then(crate::model::catalog_model))
             .flatten()
@@ -1046,6 +1376,7 @@ fn outcome_payload(
         compute: compute_wire(mode, outcome.compute),
         audio_seconds: round_audio_seconds(outcome.audio_seconds),
         processing_seconds: round_processing_seconds(outcome.stt_millis, outcome.ai_status),
+        processing_ms: round_processing_ms(outcome.stt_millis, outcome.ai_status),
         time_saved_seconds: round_time_saved(outcome.chars),
         output_length_bucket: output_length_bucket(outcome.chars),
         llm_attempted,
@@ -1060,7 +1391,8 @@ fn outcome_payload(
         llm_fallback_reason: if llm_fallback { llm_reason } else { None },
         paste_result: outcome.paste_result.wire(),
         formatting_enabled: outcome.formatting_enabled,
-        replacements_applied_bucket: replacements_bucket(outcome.replacement_rules),
+        replacements_applied_bucket: applied_bucket(outcome.replacements_applied),
+        dictionary_corrections_bucket: applied_bucket(outcome.dictionary_corrections),
         stage: stage.map(stage_wire),
         reason: reason.map(FailureReason::wire),
         reason_detail: reason,
@@ -1076,13 +1408,192 @@ fn stage_wire(stage: FailureStage) -> &'static str {
     }
 }
 
-fn replacements_bucket(count: usize) -> &'static str {
+fn applied_bucket(count: usize) -> &'static str {
+    match count {
+        0 => "0",
+        1 => "1",
+        2..=5 => "2_5",
+        _ => "gte_6",
+    }
+}
+
+fn configured_replacements_bucket(count: usize) -> &'static str {
     match count {
         0 => "0",
         1..=5 => "1_5",
         6..=20 => "6_20",
         _ => "gte_21",
     }
+}
+
+fn llm_profiles_bucket(count: usize) -> &'static str {
+    match count {
+        0 => "0",
+        1 => "1",
+        2..=5 => "2_5",
+        _ => "gte_6",
+    }
+}
+
+fn allowlisted_presets(presets: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for preset in presets {
+        let matched = match preset.as_str() {
+            "development" => Some("development"),
+            "ai_voice" => Some("ai_voice"),
+            "work_apps" => Some("work_apps"),
+            _ => None,
+        };
+        if let Some(id) = matched {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn model_lifecycle_wire(model_id: &str) -> (String, &'static str) {
+    let id = local_stt_model_wire(Some(model_id)).unwrap_or_else(|| "custom_local".to_string());
+    let engine = stt_engine_wire("local", Some(model_id));
+    (id, engine)
+}
+
+fn speech_language_wire(language: Option<&str>) -> &'static str {
+    match language.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("auto") => "auto",
+        Some("ru") => "ru",
+        Some("en") => "en",
+        Some(_) => "other",
+    }
+}
+
+fn app_started_payload(autostart: bool, config: Option<&Config>) -> AppStartedPayload {
+    app_started_payload_from_value(autostart, config.map(Config::as_value))
+}
+
+fn app_started_payload_from_value(autostart: bool, value: Option<&Value>) -> AppStartedPayload {
+    let get_str = |key: &str| {
+        value
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let ui_language = get_str("ui_language").unwrap_or_default();
+    let onboarding_completed = value
+        .and_then(|v| v.get("onboarding_completed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let pipeline_mode = mode_wire(
+        value
+            .and_then(|v| v.get("ai_processing"))
+            .and_then(|ai| ai.get("pipeline_mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("local"),
+    );
+    let raw_model = get_str("model");
+    let configured_model = if pipeline_mode == "cloud" {
+        "none".to_string()
+    } else {
+        local_stt_model_wire(raw_model.as_deref()).unwrap_or_else(|| "none".to_string())
+    };
+    let model_downloaded = if pipeline_mode == "cloud" {
+        false
+    } else {
+        raw_model
+            .as_deref()
+            .is_some_and(crate::model::is_downloaded)
+    };
+    let speech_language = speech_language_wire(get_str("language").as_deref());
+    let recording_mode = match get_str("recording_mode").as_deref() {
+        Some("push_to_talk") => "push_to_talk",
+        _ => "toggle",
+    };
+    let text_fmt: crate::formatter::TextFormattingConfig = value
+        .and_then(|v| v.get("text_formatting"))
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let enabled_presets = allowlisted_presets(&text_fmt.enabled_presets);
+    let has_custom_dictionary = !text_fmt.custom_words.is_empty()
+        || text_fmt
+            .dictionary_sets
+            .iter()
+            .any(|set| set.enabled && !set.words.is_empty());
+    let configured_rules = crate::formatter::normalize_replacement_rules(value)
+        .iter()
+        .filter(|rule| rule.enabled)
+        .count();
+    let llm_profiles = value
+        .and_then(|v| v.get("ai_processing"))
+        .and_then(|ai| ai.get("profiles"))
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let auto_paste = value
+        .and_then(|v| v.get("auto_paste"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let preserve_clipboard = value
+        .and_then(|v| v.get("preserve_clipboard"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let save_recordings = value
+        .and_then(|v| v.get("debug_save_recordings"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sound_feedback = value
+        .and_then(|v| v.get("sound_feedback"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let auto_start = value
+        .and_then(|v| v.get("auto_start"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let theme = match get_str("theme").as_deref() {
+        Some("light") => "light",
+        _ => "dark",
+    };
+    let overlay = value
+        .map(crate::overlay_preferences::OverlayPreferences::from_config)
+        .unwrap_or_else(|| {
+            crate::overlay_preferences::OverlayPreferences::from_config(&Value::Null)
+        });
+    #[cfg(target_os = "macos")]
+    let accessibility_granted = Some(crate::accessibility::is_accessibility_granted());
+    #[cfg(not(target_os = "macos"))]
+    let accessibility_granted = None;
+
+    AppStartedPayload {
+        start_mode: if autostart {
+            "autostart"
+        } else {
+            "interactive"
+        },
+        ui_language: language_wire(&ui_language),
+        onboarding_completed,
+        configured_model,
+        model_downloaded,
+        speech_language,
+        pipeline_mode,
+        recording_mode,
+        enabled_presets,
+        has_custom_dictionary,
+        configured_replacements_bucket: configured_replacements_bucket(configured_rules),
+        llm_profiles_bucket: llm_profiles_bucket(llm_profiles),
+        auto_paste,
+        preserve_clipboard,
+        save_recordings,
+        sound_feedback,
+        auto_start,
+        theme,
+        overlay_shell: overlay.shell.unwrap_or(overlay.form),
+        accessibility_granted,
+    }
+}
+
+#[tauri::command]
+pub fn track_ui_event(telemetry: tauri::State<'_, Telemetry>, event: UiTelemetryEvent) {
+    telemetry.record_ui_event(event);
 }
 
 fn output_length_bucket(value: usize) -> &'static str {
@@ -1105,7 +1616,12 @@ fn finite_nonnegative(value: f64) -> f64 {
 }
 
 fn round_audio_seconds(value: f64) -> u64 {
-    (finite_nonnegative(value).min(86_400.0) / 10.0).round() as u64 * 10
+    let clamped = finite_nonnegative(value).min(86_400.0);
+    if clamped == 0.0 {
+        0
+    } else {
+        (clamped.round() as u64).max(1)
+    }
 }
 
 fn round_processing_seconds(stt_millis: u64, ai_status: Option<&crate::ai::step::AiStatus>) -> u64 {
@@ -1113,6 +1629,14 @@ fn round_processing_seconds(stt_millis: u64, ai_status: Option<&crate::ai::step:
         .map(|status| finite_nonnegative(status.elapsed_seconds))
         .unwrap_or(0.0);
     ((stt_millis as f64 / 1000.0 + llm).min(86_400.0)).round() as u64
+}
+
+fn round_processing_ms(stt_millis: u64, ai_status: Option<&crate::ai::step::AiStatus>) -> u64 {
+    let llm_ms = ai_status
+        .map(|status| finite_nonnegative(status.elapsed_seconds) * 1000.0)
+        .unwrap_or(0.0);
+    let total_ms = (stt_millis as f64 + llm_ms).min(86_400_000.0);
+    ((total_ms / 50.0).round() as u64) * 50
 }
 
 /// Deliberately the flat fallback rate rather than the user's configured
@@ -1443,15 +1967,14 @@ mod tests {
             ai_status,
             compute: Some(Compute::Cpu),
             paste_result: PasteResult::Success,
-            ..Outcome::bare(Source::Microphone, mode)
+            ..Outcome::bare(Source::Microphone, mode, FailureContext::default())
         }
     }
 
     #[test]
-    fn config_defaults_to_disabled_and_thirty_minutes() {
+    fn config_defaults_to_enabled_and_thirty_minutes() {
         let config = json!({});
-        assert!(!enabled_from_value(&config));
-        assert!(!enabled_from_config(None));
+        assert!(enabled_from_value(&config));
         assert_eq!(
             session_timeout_minutes_from_value(&config),
             DEFAULT_SESSION_TIMEOUT_MINUTES
@@ -1460,6 +1983,14 @@ mod tests {
         assert!(!enabled_from_value(
             &json!({ TELEMETRY_ENABLED_KEY: false })
         ));
+    }
+
+    /// An unreadable config cannot prove the user left telemetry on: the
+    /// stored opt-out may simply not have parsed. A missing file is different
+    /// and still loads as an empty, opt-out-defaulted config.
+    #[test]
+    fn unavailable_config_keeps_telemetry_disabled() {
+        assert!(!enabled_from_config(None));
     }
 
     #[test]
@@ -1698,7 +2229,7 @@ mod tests {
 
     #[test]
     fn typed_event_contains_only_non_sensitive_fields() {
-        let outcome = Outcome::bare(Source::Microphone, "hybrid");
+        let outcome = Outcome::bare(Source::Microphone, "hybrid", FailureContext::default());
         let event = TelemetryEvent::TranscriptionFailed(outcome_payload(
             "hybrid",
             &outcome,
@@ -1721,7 +2252,7 @@ mod tests {
         for source in [Source::Microphone, Source::File] {
             let properties = serde_json::to_value(outcome_payload(
                 "local",
-                &Outcome::bare(source, "local"),
+                &Outcome::bare(source, "local", FailureContext::default()),
                 Some(FailureStage::Start),
                 Some(FailureReason::EngineBusy),
             ))
@@ -1740,10 +2271,102 @@ mod tests {
 
     #[test]
     fn replacement_counts_collapse_into_stable_buckets() {
-        assert_eq!(replacements_bucket(0), "0");
-        assert_eq!(replacements_bucket(5), "1_5");
-        assert_eq!(replacements_bucket(6), "6_20");
-        assert_eq!(replacements_bucket(21), "gte_21");
+        assert_eq!(configured_replacements_bucket(0), "0");
+        assert_eq!(configured_replacements_bucket(5), "1_5");
+        assert_eq!(configured_replacements_bucket(6), "6_20");
+        assert_eq!(configured_replacements_bucket(21), "gte_21");
+        assert_eq!(applied_bucket(0), "0");
+        assert_eq!(applied_bucket(1), "1");
+        assert_eq!(applied_bucket(5), "2_5");
+        assert_eq!(applied_bucket(6), "gte_6");
+    }
+
+    #[test]
+    fn os_major_parses_macos_windows_and_linux_versions() {
+        assert_eq!(parse_os_major("macos", Some("14.6.1")), "14");
+        assert_eq!(parse_os_major("macos", Some("26.0")), "26");
+        assert_eq!(parse_os_major("windows", Some("10 (19045)")), "10");
+        assert_eq!(parse_os_major("windows", Some("10 (22631)")), "11");
+        assert_eq!(parse_os_major("windows", Some("11 (26100)")), "11");
+        assert_eq!(parse_os_major("linux", Some("6.8.0-45-generic")), "6");
+        assert_eq!(parse_os_major("macos", None), "unknown");
+        assert_eq!(parse_os_major("macos", Some("   ")), "unknown");
+    }
+
+    #[test]
+    fn audio_and_processing_durations_preserve_short_dictation_precision() {
+        assert_eq!(round_audio_seconds(0.0), 0);
+        assert_eq!(round_audio_seconds(0.3), 1);
+        assert_eq!(round_audio_seconds(4.4), 4);
+        assert_eq!(round_audio_seconds(12.6), 13);
+        assert_eq!(round_processing_ms(320, None), 300);
+        assert_eq!(round_processing_ms(330, None), 350);
+    }
+
+    #[test]
+    fn cloud_failures_never_emit_unvalidated_cloud_model_strings() {
+        let outcome = Outcome::bare(
+            Source::Microphone,
+            "cloud",
+            FailureContext {
+                recording_mode: Some(RecordingMode::PushToTalk),
+                stt_model: Some("secret-user-model"),
+                compute: Some(Compute::Cpu),
+            },
+        );
+        let payload = outcome_payload(
+            "cloud",
+            &outcome,
+            Some(FailureStage::Queue),
+            Some(FailureReason::CloudConfiguration),
+        );
+        assert!(payload.stt_model.is_none());
+        assert!(payload.stt_provider.is_none());
+        assert!(payload.stt_service.is_none());
+        assert_eq!(payload.recording_mode, "push_to_talk");
+    }
+
+    #[test]
+    fn app_started_snapshot_allowlists_presets_and_maps_config_keys() {
+        // A Whisper ID is in every target's catalog, so this config-key check
+        // does not depend on a bundle that only ships with the Sherpa runtime.
+        let cfg = json!({
+            "ui_language": "ru",
+            "onboarding_completed": false,
+            "model": "turbo",
+            "language": "ru",
+            "recording_mode": "push_to_talk",
+            "auto_paste": false,
+            "preserve_clipboard": true,
+            "debug_save_recordings": true,
+            "sound_feedback": false,
+            "auto_start": true,
+            "theme": "light",
+            "text_formatting": {
+                "enabled_presets": ["development", "unknown-user-preset", "ai_voice", "development"],
+                "dictionary_sets": [{"id": "u1", "name": "My", "enabled": true, "words": ["Sotto"]}]
+            },
+            "ai_processing": {
+                "pipeline_mode": "hybrid",
+                "profiles": [{"id": "p1"}, {"id": "p2"}]
+            }
+        });
+        let payload = app_started_payload_from_value(true, Some(&cfg));
+        assert_eq!(payload.start_mode, "autostart");
+        assert!(!payload.onboarding_completed);
+        assert_eq!(payload.configured_model, "turbo");
+        assert_eq!(payload.speech_language, "ru");
+        assert_eq!(payload.pipeline_mode, "hybrid");
+        assert_eq!(payload.recording_mode, "push_to_talk");
+        assert_eq!(payload.enabled_presets, vec!["development", "ai_voice"]);
+        assert!(payload.has_custom_dictionary);
+        assert_eq!(payload.llm_profiles_bucket, "2_5");
+        assert!(!payload.auto_paste);
+        assert!(payload.preserve_clipboard);
+        assert!(payload.save_recordings);
+        assert!(!payload.sound_feedback);
+        assert!(payload.auto_start);
+        assert_eq!(payload.theme, "light");
     }
 
     /// The estimate must track the statistics writer's rate, not a literal
@@ -1769,7 +2392,7 @@ mod tests {
         };
         let payload = usage_payload(&session, 30);
         assert_eq!(payload.duration_seconds, 60);
-        assert_eq!(payload.audio_seconds, 10);
+        assert_eq!(payload.audio_seconds, 12);
         assert_eq!(payload.dominant_pipeline_mode, "local");
         assert_eq!(payload.timeout_minutes, 30);
     }
@@ -1874,7 +2497,7 @@ mod tests {
         ] {
             let payload = outcome_payload(
                 "local",
-                &Outcome::bare(Source::File, "local"),
+                &Outcome::bare(Source::File, "local", FailureContext::default()),
                 Some(FailureStage::Stt),
                 Some(reason),
             );

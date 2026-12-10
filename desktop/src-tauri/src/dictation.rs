@@ -42,10 +42,16 @@ fn cancelled(app: &AppHandle, state: &AppState, session_id: u64) {
     state.recorder.detach_live_tap();
     crate::output_volume::restore();
     let _ = app.emit("whisper-cancelled", session_id);
-    app.state::<telemetry::Telemetry>().record_cancelled(
-        telemetry::Source::Microphone,
-        &crate::telemetry_pipeline_mode_of(app),
-    );
+    let config = crate::config::Config::load(app).ok();
+    app.state::<telemetry::Telemetry>()
+        .record_cancelled_with_context(
+            telemetry::Source::Microphone,
+            &crate::telemetry_pipeline_mode(config.as_ref()),
+            crate::telemetry_pre_engine_failure_context(
+                config.as_ref(),
+                telemetry::Source::Microphone,
+            ),
+        );
     finish(state, session_id);
 }
 
@@ -170,12 +176,18 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
             return;
         }
         Err(error) => {
-            app.state::<telemetry::Telemetry>().record_failed(
-                telemetry::Source::Microphone,
-                &crate::telemetry_pipeline_mode_of(app),
-                telemetry::FailureStage::Capture,
-                telemetry::FailureReason::RecorderStop,
-            );
+            let config = crate::config::Config::load(app).ok();
+            app.state::<telemetry::Telemetry>()
+                .record_failed_with_context(
+                    telemetry::Source::Microphone,
+                    &crate::telemetry_pipeline_mode(config.as_ref()),
+                    telemetry::FailureStage::Capture,
+                    telemetry::FailureReason::RecorderStop,
+                    crate::telemetry_pre_engine_failure_context(
+                        config.as_ref(),
+                        telemetry::Source::Microphone,
+                    ),
+                );
             failed(app, state, session_id, &error);
             return;
         }

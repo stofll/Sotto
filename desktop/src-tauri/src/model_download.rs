@@ -34,8 +34,18 @@ pub enum ModelDownloadError {
         required_bytes: u64,
         available_bytes: u64,
     },
-    /// I/O / HTTP transport failure (network, body read, fs::write, etc.).
-    Transport(String),
+    /// Network transport failure: request send, response body or timeout.
+    Network(String),
+    /// Local filesystem failure (stat, open, create, write, rename, remove).
+    /// Kept apart from [`ModelDownloadError::Network`] so a permission or full
+    /// disk problem is not reported as a network outage; the kind preserves
+    /// the disk-full case for telemetry.
+    Filesystem {
+        message: String,
+        kind: std::io::ErrorKind,
+    },
+    /// A download that cannot proceed for a reason other than I/O.
+    Other(String),
     /// `reqwest` returned a non-success status code.
     HttpStatus(u16),
 }
@@ -59,8 +69,23 @@ impl std::fmt::Display for ModelDownloadError {
                 formatter,
                 "insufficient free space: need {required_bytes} bytes, have {available_bytes}"
             ),
-            ModelDownloadError::Transport(message) => write!(formatter, "transport: {message}"),
+            ModelDownloadError::Network(message) => write!(formatter, "network: {message}"),
+            ModelDownloadError::Filesystem { message, .. } => {
+                write!(formatter, "filesystem: {message}")
+            }
+            ModelDownloadError::Other(message) => write!(formatter, "{message}"),
             ModelDownloadError::HttpStatus(status) => write!(formatter, "http status {status}"),
+        }
+    }
+}
+
+impl ModelDownloadError {
+    /// Wrap a local filesystem error, keeping its kind for telemetry.
+    fn filesystem(context: &str, error: std::io::Error) -> Self {
+        let kind = error.kind();
+        Self::Filesystem {
+            message: format!("{context}: {error}"),
+            kind,
         }
     }
 }
@@ -247,7 +272,7 @@ pub fn discard_bundle_partial(dir: &Path, spec: &BundleDownloadSpec) {
 pub async fn verify_file(path: &Path, spec: &DownloadSpec) -> Result<(), ModelDownloadError> {
     let metadata = tokio::fs::metadata(path)
         .await
-        .map_err(|error| ModelDownloadError::Transport(format!("stat: {error}")))?;
+        .map_err(|error| ModelDownloadError::filesystem("stat", error))?;
     let actual = metadata.len();
     if actual != spec.expected_bytes {
         return Err(ModelDownloadError::SizeMismatch {
@@ -257,7 +282,7 @@ pub async fn verify_file(path: &Path, spec: &DownloadSpec) -> Result<(), ModelDo
     }
     let mut file = tokio::fs::File::open(path)
         .await
-        .map_err(|error| ModelDownloadError::Transport(format!("open: {error}")))?;
+        .map_err(|error| ModelDownloadError::filesystem("open", error))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
@@ -265,7 +290,7 @@ pub async fn verify_file(path: &Path, spec: &DownloadSpec) -> Result<(), ModelDo
         let read = file
             .read(&mut buffer)
             .await
-            .map_err(|error| ModelDownloadError::Transport(format!("read: {error}")))?;
+            .map_err(|error| ModelDownloadError::filesystem("read", error))?;
         if read == 0 {
             break;
         }
@@ -373,7 +398,7 @@ async fn hash_existing_prefix(
     use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(path)
         .await
-        .map_err(|error| ModelDownloadError::Transport(format!("open part: {error}")))?;
+        .map_err(|error| ModelDownloadError::filesystem("open part", error))?;
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut left = len;
     while left > 0 {
@@ -384,11 +409,12 @@ async fn hash_existing_prefix(
         let read = file
             .read(&mut buffer[..want])
             .await
-            .map_err(|error| ModelDownloadError::Transport(format!("read part: {error}")))?;
+            .map_err(|error| ModelDownloadError::filesystem("read part", error))?;
         if read == 0 {
-            return Err(ModelDownloadError::Transport(
-                "part file shrank while resuming".to_string(),
-            ));
+            return Err(ModelDownloadError::Filesystem {
+                message: "part file shrank while resuming".to_string(),
+                kind: std::io::ErrorKind::UnexpectedEof,
+            });
         }
         hasher.update(&buffer[..read]);
         left -= read as u64;
@@ -420,7 +446,7 @@ async fn wait_download_io<T>(
             biased;
             _ = cancellation.tick() => {}
             _ = &mut deadline => {
-                return Err(ModelDownloadError::Transport("download made no network progress before timeout".into()));
+                return Err(ModelDownloadError::Network("download made no network progress before timeout".into()));
             }
             result = &mut operation => return Ok(result),
         }
@@ -464,7 +490,7 @@ pub async fn download_spec_to_dir(
     let part_path = part_path_for(&final_path);
     if let Some(parent) = part_path.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|error| ModelDownloadError::Transport(format!("mkdir: {error}")))?;
+            .map_err(|error| ModelDownloadError::filesystem("mkdir", error))?;
     }
     // What is finished and verified is not downloaded again. Inside a bundle
     // these are artifacts the previous attempt managed to pull down in full.
@@ -497,7 +523,7 @@ pub async fn download_spec_to_dir(
         }
         let response = wait_download_io(request.send(), cancel_flag, RESPONSE_TIMEOUT)
             .await?
-            .map_err(|error| ModelDownloadError::Transport(format!("send: {error}")))?;
+            .map_err(|error| ModelDownloadError::Network(format!("send: {error}")))?;
         let status = response.status();
         if offset == 0 {
             if !status.is_success() {
@@ -543,11 +569,11 @@ pub async fn download_spec_to_dir(
             .append(true)
             .open(&part_path)
             .await
-            .map_err(|error| ModelDownloadError::Transport(format!("append part: {error}")))?
+            .map_err(|error| ModelDownloadError::filesystem("append part", error))?
     } else {
         tokio::fs::File::create(&part_path)
             .await
-            .map_err(|error| ModelDownloadError::Transport(format!("create part: {error}")))?
+            .map_err(|error| ModelDownloadError::filesystem("create part", error))?
     };
     let mut downloaded: u64 = offset;
     if offset > 0 {
@@ -571,8 +597,8 @@ pub async fn download_spec_to_dir(
             file.flush().await.ok();
             return Err(ModelDownloadError::Cancelled);
         }
-        let chunk = chunk_result
-            .map_err(|error| ModelDownloadError::Transport(format!("body: {error}")))?;
+        let chunk =
+            chunk_result.map_err(|error| ModelDownloadError::Network(format!("body: {error}")))?;
         let next_size = downloaded.saturating_add(chunk.len() as u64);
         if next_size > spec.expected_bytes {
             drop(file);
@@ -584,7 +610,7 @@ pub async fn download_spec_to_dir(
         }
         file.write_all(&chunk)
             .await
-            .map_err(|error| ModelDownloadError::Transport(format!("write: {error}")))?;
+            .map_err(|error| ModelDownloadError::filesystem("write", error))?;
         hasher.update(&chunk);
         downloaded = next_size;
         if let Some(progress_cb) = progress {
@@ -593,7 +619,7 @@ pub async fn download_spec_to_dir(
     }
     file.flush()
         .await
-        .map_err(|error| ModelDownloadError::Transport(format!("flush: {error}")))?;
+        .map_err(|error| ModelDownloadError::filesystem("flush", error))?;
     drop(file);
 
     // Notify the UI before comparing the accumulated digest and size.
@@ -620,11 +646,10 @@ pub async fn download_spec_to_dir(
     }
 
     std::fs::rename(&part_path, &final_path).map_err(|error| {
-        ModelDownloadError::Transport(format!(
-            "rename {} -> {}: {error}",
-            part_path.display(),
-            final_path.display()
-        ))
+        ModelDownloadError::filesystem(
+            &format!("rename {} -> {}", part_path.display(), final_path.display()),
+            error,
+        )
     })?;
 
     Ok(DownloadOutcome {
@@ -637,9 +662,10 @@ async fn remove_oversized_part(part_path: &Path) -> Result<(), ModelDownloadErro
     match tokio::fs::remove_file(part_path).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(ModelDownloadError::Transport(format!(
-            "remove oversized part: {error}"
-        ))),
+        Err(error) => Err(ModelDownloadError::filesystem(
+            "remove oversized part",
+            error,
+        )),
     }
 }
 
@@ -698,18 +724,17 @@ pub async fn download_bundle_to_dir(
     on_verifying: Option<&(dyn Fn() + Send + Sync)>,
 ) -> Result<BundleDownloadOutcome, ModelDownloadError> {
     if spec.artifacts.is_empty() {
-        return Err(ModelDownloadError::Transport(
+        return Err(ModelDownloadError::Other(
             "bundle has no artifacts".to_string(),
         ));
     }
     if cancel_flag.load(Ordering::Relaxed) {
         return Err(ModelDownloadError::Cancelled);
     }
-    std::fs::create_dir_all(dir)
-        .map_err(|error| ModelDownloadError::Transport(format!("mkdir: {error}")))?;
+    std::fs::create_dir_all(dir).map_err(|error| ModelDownloadError::filesystem("mkdir", error))?;
     let final_dir = dir.join(&spec.directory_name);
     if final_dir.exists() {
-        return Err(ModelDownloadError::Transport(format!(
+        return Err(ModelDownloadError::Other(format!(
             "destination already exists: {}",
             final_dir.display()
         )));
@@ -719,7 +744,7 @@ pub async fn download_bundle_to_dir(
     // superfluous is removed by `prune_stage_dir` right before publishing.
     let stage_dir = stage_dir_for(dir, &spec.directory_name);
     std::fs::create_dir_all(&stage_dir)
-        .map_err(|error| ModelDownloadError::Transport(format!("mkdir staging dir: {error}")))?;
+        .map_err(|error| ModelDownloadError::filesystem("mkdir staging dir", error))?;
 
     let total_bytes: u64 = spec
         .artifacts
@@ -771,11 +796,14 @@ pub async fn download_bundle_to_dir(
     }
     prune_stage_dir(&stage_dir, spec);
     std::fs::rename(&stage_dir, &final_dir).map_err(|error| {
-        ModelDownloadError::Transport(format!(
-            "rename bundle {} -> {}: {error}",
-            stage_dir.display(),
-            final_dir.display()
-        ))
+        ModelDownloadError::filesystem(
+            &format!(
+                "rename bundle {} -> {}",
+                stage_dir.display(),
+                final_dir.display()
+            ),
+            error,
+        )
     })?;
     Ok(BundleDownloadOutcome {
         path: final_dir,
@@ -809,12 +837,36 @@ fn remaining_download_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
 /// and got exactly what they asked for. What was not downloaded is erased along
 /// the way — we have no resume, and a leftover chunk would be nothing but
 /// occupied space.
+fn download_failure_reason(error: &ModelDownloadError) -> crate::telemetry::DownloadFailureReason {
+    use crate::telemetry::DownloadFailureReason;
+    match error {
+        ModelDownloadError::InsufficientFreeSpace { .. } => DownloadFailureReason::DiskSpace,
+        ModelDownloadError::SizeMismatch { .. } | ModelDownloadError::Sha256Mismatch { .. } => {
+            DownloadFailureReason::Checksum
+        }
+        ModelDownloadError::HttpStatus(_) | ModelDownloadError::Network(_) => {
+            DownloadFailureReason::Network
+        }
+        ModelDownloadError::Filesystem {
+            kind: std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded,
+            ..
+        } => DownloadFailureReason::DiskSpace,
+        ModelDownloadError::Filesystem { .. }
+        | ModelDownloadError::Other(_)
+        | ModelDownloadError::Cancelled => DownloadFailureReason::Other,
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn download_model(
     app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
     model: String,
+    source: Option<crate::telemetry::DownloadSource>,
 ) -> Result<Option<DownloadOutcomeInfo>, String> {
+    use tauri::Manager;
+    let download_source = source.unwrap_or(crate::telemetry::DownloadSource::Catalog);
+    let telemetry = app.try_state::<crate::telemetry::Telemetry>();
     // Cancellation is registered before the first byte: otherwise «отменить»
     // pressed within the first second would find nothing to cancel. The same
     // registration rejects a second download of the same model: both would write
@@ -866,16 +918,36 @@ pub(crate) async fn download_model(
         };
         let client = crate::http_client::client();
         let progress_cb = progress_emitter(&app, entry.public_id.to_string());
+        if let Some(t) = telemetry.as_ref() {
+            t.record_model_download_started(entry.public_id, download_source);
+        }
+        let started = std::time::Instant::now();
         let outcome =
             match download_bundle_to_dir(&client, &spec, &dir, &cancel, Some(&progress_cb), None)
                 .await
             {
-                Ok(outcome) => outcome,
+                Ok(outcome) => {
+                    if let Some(t) = telemetry.as_ref() {
+                        t.record_model_download_completed(entry.public_id, started.elapsed());
+                    }
+                    outcome
+                }
                 Err(ModelDownloadError::Cancelled) => {
                     discard_bundle_partial(&dir, &spec);
+                    if let Some(t) = telemetry.as_ref() {
+                        t.record_model_download_cancelled(entry.public_id);
+                    }
                     return Ok(None);
                 }
-                Err(error) => return Err(format!("download: {error}")),
+                Err(error) => {
+                    if let Some(t) = telemetry.as_ref() {
+                        t.record_model_download_failed(
+                            entry.public_id,
+                            download_failure_reason(&error),
+                        );
+                    }
+                    return Err(format!("download: {error}"));
+                }
             };
         return Ok(Some(DownloadOutcomeInfo {
             model_id: entry.public_id.to_string(),
@@ -896,15 +968,32 @@ pub(crate) async fn download_model(
 
     // Wire progress events so the frontend can show a download bar.
     let progress_cb = progress_emitter(&app, model.clone());
+    if let Some(t) = telemetry.as_ref() {
+        t.record_model_download_started(&model, download_source);
+    }
+    let started = std::time::Instant::now();
 
     let outcome =
         match download_spec_to_dir(&client, &spec, &dir, &cancel, Some(&progress_cb), None).await {
-            Ok(outcome) => outcome,
+            Ok(outcome) => {
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_completed(&model, started.elapsed());
+                }
+                outcome
+            }
             Err(ModelDownloadError::Cancelled) => {
                 discard_partial(&dir, &spec);
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_cancelled(&model);
+                }
                 return Ok(None);
             }
-            Err(error) => return Err(format!("download: {error}")),
+            Err(error) => {
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_failed(&model, download_failure_reason(&error));
+                }
+                return Err(format!("download: {error}"));
+            }
         };
 
     Ok(Some(DownloadOutcomeInfo::for_model(&model, &outcome)))
@@ -947,6 +1036,60 @@ mod tests {
             expected_bytes: body.len() as u64,
             sha256: sha256_hex(body),
         }
+    }
+
+    /// A local permission or disk problem is not a network outage. Only a
+    /// genuine request/body failure may report `network`, and a full disk keeps
+    /// its own reason.
+    #[test]
+    fn telemetry_reason_separates_network_from_filesystem_failures() {
+        use crate::telemetry::DownloadFailureReason;
+        assert_eq!(
+            download_failure_reason(&ModelDownloadError::Network("timeout".into())),
+            DownloadFailureReason::Network
+        );
+        assert_eq!(
+            download_failure_reason(&ModelDownloadError::HttpStatus(503)),
+            DownloadFailureReason::Network
+        );
+        assert_eq!(
+            download_failure_reason(&ModelDownloadError::Filesystem {
+                message: "create part: access denied".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+            }),
+            DownloadFailureReason::Other
+        );
+        assert_eq!(
+            download_failure_reason(&ModelDownloadError::Filesystem {
+                message: "write: no space left".into(),
+                kind: std::io::ErrorKind::StorageFull,
+            }),
+            DownloadFailureReason::DiskSpace
+        );
+        assert_eq!(
+            download_failure_reason(&ModelDownloadError::Other("no artifacts".into())),
+            DownloadFailureReason::Other
+        );
+    }
+
+    /// The downloader itself must type a filesystem failure before the wrapper
+    /// maps it, instead of letting it masquerade as a transport error.
+    #[test]
+    fn a_directory_that_cannot_be_created_is_a_filesystem_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("not-a-directory");
+        std::fs::write(&blocked, b"x").unwrap();
+        let spec = tiny_spec("http://127.0.0.1/unused".to_string(), b"payload");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = block_on(download_spec_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            &blocked,
+            &cancel,
+            None,
+            None,
+        ));
+        assert!(matches!(result, Err(ModelDownloadError::Filesystem { .. })));
     }
 
     /// Spin up a one-shot HTTP server that returns `body`. When
@@ -1172,7 +1315,7 @@ mod tests {
             };
             assert!(matches!(
                 wait_download_io(operation, &cancel, Duration::from_millis(250)).await,
-                Err(ModelDownloadError::Transport(_))
+                Err(ModelDownloadError::Network(_))
             ));
             assert_eq!(calls.load(Ordering::Relaxed), 1);
         });

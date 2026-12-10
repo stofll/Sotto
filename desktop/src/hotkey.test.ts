@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dependsOnNumLock, normalizeHotkeyKey } from "./hotkey";
+import { canonicalHotkeyCombo, defaultHotkey, dependsOnNumLock, formatHotkeyCombo, hotkeyParts, normalizeHotkeyKey } from "./hotkey";
 
 describe("physical hotkey capture", () => {
   it.each([
@@ -53,5 +53,30 @@ describe("Num Lock dependency", () => {
     ["ctrl+0", false], ["f5", false], ["numpad0+ctrl", false], ["", false],
   ])("%s depends on Num Lock: %s", (hotkey, expected) => {
     expect(dependsOnNumLock(hotkey)).toBe(expected);
+  });
+});
+
+describe("hotkey formatting and platform defaults", () => {
+  it("uses Command on macOS and Control elsewhere by default", () => {
+    expect(defaultHotkey(true)).toBe("cmd+shift+space");
+    expect(defaultHotkey(false)).toBe("ctrl+shift+space");
+    expect(hotkeyParts(undefined, true)).toEqual(["Cmd", "Shift", "Space"]);
+    expect(hotkeyParts(undefined, false)).toEqual(["Ctrl", "Shift", "Space"]);
+    expect(hotkeyParts("cmd+shift+k", true)).toEqual(["Cmd", "Shift", "K"]);
+    expect(hotkeyParts("cmd+shift+k", false)).toEqual(["Win", "Shift", "K"]);
+  });
+
+  it("preserves exact modifier press order while keeping the main key last", () => {
+    expect(formatHotkeyCombo(["cmd", "shift", "space"])).toBe("cmd+shift+space");
+    expect(formatHotkeyCombo(["shift", "cmd", "space"])).toBe("shift+cmd+space");
+    expect(formatHotkeyCombo(["alt", "ctrl", "shift", "k"])).toBe("alt+ctrl+shift+k");
+    expect(formatHotkeyCombo(["space", "cmd", "shift"])).toBe("cmd+shift+space");
+  });
+
+  it("canonicalizes order and aliases for reserved-shortcut checks", () => {
+    expect(canonicalHotkeyCombo("cmd+ctrl+q")).toBe("ctrl+cmd+q");
+    expect(canonicalHotkeyCombo("Control + Super + Q")).toBe("ctrl+cmd+q");
+    expect(canonicalHotkeyCombo("shift+cmd+space")).toBe("shift+cmd+space");
+    expect(canonicalHotkeyCombo("cmd+shift+space")).toBe("shift+cmd+space");
   });
 });

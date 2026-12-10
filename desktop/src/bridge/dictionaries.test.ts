@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { analyzeDictionary, exportDictionarySet, getDictionaryPresets, getParasiteSets } from "./dictionaries";
+import { analyzeDictionary, checkDictionaryText, exportDictionarySet, getDictionaryPresets, getParasiteSets } from "./dictionaries";
 import type { TextFormattingConfig } from "./types";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -24,6 +24,12 @@ describe("dictionary bridge", () => {
     invoke.mockResolvedValue(result);
     expect(await analyzeDictionary(formatting)).toEqual(result);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("analyze_dictionary", { formatting });
+  });
+  it("returns the correction route chosen by the local formatter", async () => {
+    const matches = [{ from: "ишью", to: "issue", count: 1, exact: true }];
+    invoke.mockResolvedValue(matches);
+    expect(await checkDictionaryText("создадим ишью", ["issue"], true)).toEqual(matches);
+    expect(invoke).toHaveBeenCalledWith("check_dictionary_text", { text: "создадим ишью", words: ["issue"], builtin: true });
   });
   it("propagates load and analysis failures so the UI can retry", async () => {
     invoke.mockRejectedValue(new Error("offline"));

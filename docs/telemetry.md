@@ -4,11 +4,11 @@
 
 Sotto sends privacy-minimized product events from the Rust process directly to PostHog Cloud EU. There is no browser analytics SDK, UI autocapture, session replay, exception capture, or click tracking.
 
-Telemetry is opt-in: a missing `telemetry_enabled` key means off. Enabling or disabling takes effect immediately for new capture and delivery.
+Telemetry is enabled by default (opt-out): a missing `telemetry_enabled` key means on, while an explicit `false` keeps capture and delivery off. Enabling or disabling takes effect immediately for new capture and delivery. A `config.json` that cannot be read or parsed at startup leaves capture and delivery off for that run, because an unreadable file cannot prove the user left telemetry on; a missing file is not this case and still loads as an empty, opt-out-defaulted configuration.
 
-Disabling does not remove already delivered events or delete the durable local outbox. Enabling resumes delivery of pending rows, including rows captured before an update made telemetry opt-in.
+Disabling does not remove already delivered events or delete the durable local outbox. Enabling resumes delivery of pending rows.
 
-The first-launch introduction and Advanced settings share an explanation dialog shown before telemetry is switched on; only **Turn on** saves the opt-in. Leaving the introduction's last step writes `false` when no answer is stored. Without a stored answer and outside the introduction, the main window asks once after the first successful transcription, using the same dialog for details. See [Privacy](privacy.md) for the user-facing flow.
+Outside the introduction, an installation without a stored `telemetry_enabled` boolean shows a one-time notice in the main window after the first successful transcription, sharing the explanation dialog with Advanced settings so the user can review the event contract and either keep telemetry on or turn it off. See [Privacy](privacy.md) for the user-facing flow.
 
 Both settings live in `config.json` (`telemetry_enabled`, `telemetry_session_timeout_minutes`) and are written through the ordinary `save_config` merge patch, which re-syncs the live capture gate before it returns — there is no separate telemetry command and no restart is needed.
 
@@ -55,16 +55,19 @@ Telemetry failure never blocks or fails recording, transcription, paste, or star
 
 Every event also carries `usage_session_id`, the random id of the usage session it belongs to, so per-session insights can be built without correlating on timestamps.
 
-## Event contract (schema version 1)
+## Event contract (schema version 2)
 
-All events contain `schema_version`, `app_version`, `release_channel`, `os`, `os_major`, and `arch`. `release_channel` is `dev` for debug builds, `beta` for release builds with a SemVer prerelease suffix, and `stable` otherwise; build metadata alone does not make a prerelease. Older events omit it, so do not classify missing values as stable. `os_major` is currently `unknown`; it is reserved so OS-version collection can be added without changing the event schema.
+All events contain `schema_version` (`2`), `app_version`, `release_channel`, `os`, `os_major`, and `arch`. `release_channel` is `dev` for debug builds, `beta` for release builds with a SemVer prerelease suffix, and `stable` otherwise; build metadata alone does not make a prerelease. Older events omit it, so do not classify missing values as stable. `os_major` reports only the major OS version (for example `14` or `15` on macOS, `10` or `11` on Windows, falling back to `unknown`), never full patch or build strings.
 
 ### `app.started`
 
-Measures launches and version adoption.
+Measures launches, version adoption, and a low-cardinality snapshot of enabled product features:
 
 - `start_mode`: `interactive` or `autostart`
 - `ui_language`: `ru`, `en`, or `other`
+- `onboarding_completed`, `model_downloaded`, `configured_model` (catalogue ID, `custom_local`, or `none`), `speech_language` (`auto`, `ru`, `en`, or `other`), `pipeline_mode`, `recording_mode`
+- `enabled_presets` (allow-listed built-in dictionary IDs), `has_custom_dictionary`, `configured_replacements_bucket`, `llm_profiles_bucket`
+- `auto_paste`, `preserve_clipboard`, `save_recordings`, `sound_feedback`, `auto_start`, `theme`, `overlay_shell`, and on macOS `accessibility_granted`
 
 An app launch does not start a usage session because a tray process may stay open without being used.
 
@@ -79,23 +82,29 @@ Emitted once for a successful microphone or file transcription. A paste failure 
 - `stt_provider`: `local`, or for a completed cloud operation the fixed adapter label: `compatible` (OpenAI-compatible), `elevenlabs`, `azure_speech` or `gemini`
 - `stt_model`: canonical local ID from the application's model catalogue (including all Whisper and Sherpa models available on the platform), `custom_local` for models outside the catalogue, or a sanitized/capped cloud model label. Known aliases are normalized to the catalogue ID.
 - `stt_model_name`: display name from the same catalogue, such as `SenseVoice small` or `Parakeet unified`. Omitted for unknown local models and cloud STT; never derived from a user filename or path.
-- `compute`: `cpu`, `gpu`, `cloud`, or `other` — `other` means the route never reached the engine, which is what every failure reports
-- numeric `audio_seconds`, `processing_seconds`, and `time_saved_seconds`
+- `compute`: `cpu`, `gpu`, `cloud`, or `other`
+- numeric `audio_seconds` (rounded to one second, minimum `1` for non-empty audio), `processing_seconds`, `processing_ms` (rounded to `50` ms), and `time_saved_seconds`
 - bucketed `output_length_bucket`
 - `llm_attempted`, `llm_used`, `llm_fallback`, allow-listed provider, and a sanitized/capped model label only after the provider returned a response (plus the allow-listed fallback reason)
-- `paste_result`, `formatting_enabled`, and a replacement-count bucket
-
-Audio is rounded to 10 seconds; processing time, estimated time saved, and active session duration are rounded to one second. The estimate currently uses the same 240 characters per minute fallback as the local statistics writer.
+- `paste_result`, `formatting_enabled`, `replacements_applied_bucket` (actually applied replacements: `0`, `1`, `2_5`, `gte_6`), and `dictionary_corrections_bucket` (`0`, `1`, `2_5`, `gte_6`)
 
 ### `transcription.failed`
 
 Emitted once for a failed microphone or file operation. `stage` and `reason` are fixed low-cardinality values. Raw errors, HTTP bodies, URLs, or exception messages never enter the event.
 
-Failures use the same typed outcome envelope, with unavailable model fields omitted and duration counters left at zero. `reason_detail` preserves the specific allow-listed cause (for example, `engine_busy`, `decode` or `empty_transcript`) while the existing coarse `reason` remains compatible with older dashboards. These defaults are not measurements: use completed events for latency and volume, and do not attribute a failed request to the currently selected model.
+Failures include the known `recording_mode` and local catalogue `stt_model`/`stt_engine`/`compute` when available; for `cloud` failures, unvalidated cloud model strings and provider/service labels stay omitted. `reason_detail` preserves the specific allow-listed cause (for example, `engine_busy`, `decode` or `empty_transcript`) while the existing coarse `reason` remains compatible with older dashboards.
 
 ### `transcription.cancelled`
 
-Emitted separately so deliberate cancellation is not counted as a reliability failure. Covers both microphone and file transcription.
+Emitted separately so deliberate cancellation is not counted as a reliability failure. Covers both microphone and file transcription and carries the same safe context as failures.
+
+### Onboarding, model lifecycle, and utility events
+
+All UI-originated events pass through a single typed Rust command (`track_ui_event`) with fixed enum variants and never start a usage session:
+
+- `onboarding.step_viewed` (`step`, `is_replay`), `onboarding.completed` (`selected_model`, allow-listed `enabled_presets`, `download_started`, `is_replay`), `onboarding.skipped` (`step`, `is_replay`)
+- `model.download_started` (`model_id`, `engine`, `source`: `onboarding` or `catalog`), `model.download_completed` (`model_id`, `engine`, `duration_seconds`), `model.download_failed` (`model_id`, `engine`, `reason`: `network`, `disk_space`, `checksum`, or `other`), `model.download_cancelled`, `model.deleted`
+- `history.reprocessed` (`llm_provider`, `llm_service`, `llm_model` only when accepted, `success`), `history.copied` (`variant`: `final`, `raw`, `formatted`, `rejected`, or `bulk`), `mic_test.started`
 
 ### `usage_session.finished`
 
@@ -166,7 +175,7 @@ The producer omits unavailable optional properties; it does not send a literal `
 | Question | Event and breakdown | Filter or interpretation |
 | --- | --- | --- |
 | Which transcription routes are used? | `transcription.completed` → `pipeline_mode` | Always populated in the current producer: `local`, `hybrid`, `cloud`, or `other`. |
-| Which route dominates a usage session? | `usage_session.finished` → `dominant_pipeline_mode` | This event has no `pipeline_mode`; `app.started` has neither field. |
+| Which route dominates a usage session? | `usage_session.finished` → `dominant_pipeline_mode` | This event has no `pipeline_mode`; `app.started` reports the configured `pipeline_mode` in schema version 2. |
 | Which STT adapters complete work? | `transcription.completed` → `stt_provider` | `local`, `compatible`, `elevenlabs`, `azure_speech` or `gemini`; cloud failures and cancellations can omit the provider. |
 | Which LLM providers are used successfully? | `transcription.completed` → `llm_provider` | Filter `llm_used = true` and provider is set. |
 | Which LLM providers fall back? | `transcription.completed` → `llm_provider` | Filter `llm_fallback = true`; inspect missing providers separately. For a fallback rate, divide by relevant LLM operations, not all transcriptions. |

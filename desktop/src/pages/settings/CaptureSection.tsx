@@ -4,7 +4,7 @@ import { Segmented } from "../../components/Shell";
 import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";
 import { t } from "../../i18n";
-import { DEFAULT_HOTKEY, dependsOnNumLock, normalizeHotkeyKey } from "../../hotkey";
+import { canonicalHotkeyCombo, DEFAULT_HOTKEY, dependsOnNumLock, formatHotkeyCombo, isHotkeyModifier, normalizeHotkeyKey } from "../../hotkey";
 import type { ConfigChanged } from "./controls";
 
 function hotkeyLabel(hotkey: string | undefined, fallback: string) {
@@ -41,21 +41,6 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
     "ctrl+cmd+q",
   ]);
 
-  const MODIFIERS = new Set(["ctrl", "alt", "shift", "cmd"]);
-
-
-  function formatCombo(set: Set<string>): string {
-    const MOD_ORDER = ["ctrl", "alt", "shift", "cmd"];
-    const mods: string[] = [];
-    const nonMods: string[] = [];
-    for (const k of set) {
-      if (MODIFIERS.has(k)) mods.push(k);
-      else nonMods.push(k);
-    }
-    mods.sort((a, b) => MOD_ORDER.indexOf(a) - MOD_ORDER.indexOf(b));
-    return [...mods, ...nonMods].join("+");
-  }
-
   function cancelRecording() {
     pressedRef.current = new Set();
     setPressedKeys(new Set());
@@ -66,7 +51,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
     if (savingRef.current) return;
     setError(null);
     if (!combo) return;
-    if (RESERVED.has(combo)) {
+    if (RESERVED.has(canonicalHotkeyCombo(combo))) {
       const pretty = combo.split("+").join(" + ");
       setError(t("Комбинация {p0} зарезервирована системой. Выберите другую.", { p0: pretty }));
       cancelRecording();
@@ -107,7 +92,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
   useEffect(() => {
     if (!recording) return;
     function hasNonModifier(s: Set<string>): boolean {
-      for (const k of s) if (!MODIFIERS.has(k)) return true;
+      for (const k of s) if (!isHotkeyModifier(k)) return true;
       return false;
     }
     function onKeyDown(e: KeyboardEvent) {
@@ -125,17 +110,20 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
       // Ignore OS key auto-repeat: the combo is captured once, on the initial
       // press of the non-modifier key, using whatever modifiers are held.
       if (e.repeat) return;
+      // Add the newly pressed key first so sequential modifier presses keep
+      // their exact order; event modifier flags only fill in keys that were
+      // already held before capture started.
+      pressedRef.current.add(token);
       if (e.ctrlKey) pressedRef.current.add("ctrl");
       if (e.altKey) pressedRef.current.add("alt");
       if (e.shiftKey) pressedRef.current.add("shift");
       if (e.metaKey) pressedRef.current.add("cmd");
-      pressedRef.current.add(token);
       setPressedKeys(new Set(pressedRef.current));
       // A non-modifier is the "main" key — snapshot the current chord and
       // commit immediately. This avoids races between an idle timer and
       // keyup-driven mutations that caused combos to capture unreliably.
       if (hasNonModifier(pressedRef.current)) {
-        const combo = formatCombo(pressedRef.current);
+        const combo = formatHotkeyCombo(pressedRef.current);
         pressedRef.current = new Set();
         setRecording(false);
         void commit(combo);
@@ -202,7 +190,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
                 <span className="kbd hotkey-record-chip__placeholder">…</span>
               ) : (
                 (() => {
-                  const combo = formatCombo(pressedKeys);
+                  const combo = formatHotkeyCombo(pressedKeys);
                   const parts = combo.split("+");
                   return parts.map((part, i, arr) => (
                     <span key={`${part}-${i}`} className="hotkey-record-chip__key" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>

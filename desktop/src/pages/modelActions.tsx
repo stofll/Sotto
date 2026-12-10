@@ -227,7 +227,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
     }
   }
 
-  async function startDownload(model: ModelInfo) {
+  async function startDownload(model: ModelInfo, source: "onboarding" | "catalog" = "catalog") {
     // A second download of the same model would write the same `*.part`; the
     // backend rejects it too, but explaining to the user an error we allowed
     // ourselves is a poor way of not allowing it.
@@ -240,7 +240,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
     try {
       // `null` means cancelled: the user got exactly what they asked for, and
       // that is not an error.
-      const outcome = await tauriInvoke<unknown>("download_model", { model: model.id });
+      const outcome = await tauriInvoke<unknown>("download_model", source === "onboarding" ? { model: model.id, source } : { model: model.id });
       if (outcome == null) {
         showStatus({ kind: "info", text: t("Загрузка отменена"), detail: model.label }, 5000);
         return;

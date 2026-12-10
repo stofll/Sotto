@@ -858,19 +858,36 @@ def test_preview_names_dictionary_corrections_apart_from_rules(app, page):
     expect(page.locator(".preview-matches", has_text="Замены")).to_have_count(0)
 
 
-def test_set_view_shows_what_each_term_reacts_to(app, page):
-    ui = app()
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("locale", ["ru", "en"])
+def test_set_view_shows_what_each_term_reacts_to(app, page, theme, locale):
+    ui = app(config={"theme": theme, "ui_language": locale})
+    ru = locale == "ru"
     ui.nav("text")
-    page.get_by_role("button", name=re.compile(r"^Словари")).click()
+    page.get_by_role(
+        "button", name=re.compile(r"^Словари" if ru else r"^Dictionaries")
+    ).click()
     page.get_by_role("button", name=re.compile(r"^Test terms ")).click()
     dialog = page.get_by_role("dialog", name="Test terms")
-    exact = dialog.locator(".dictionary-group", has_text="Точные написания")
+    exact = dialog.locator(
+        ".dictionary-group", has_text="Точные написания" if ru else "Exact spellings"
+    )
     expect(exact).to_contain_text("Sotto")
     expect(exact).to_contain_text("сотто")
-    hint = dialog.locator(".dictionary-group", has_text="Только подсказка модели")
+    hint = dialog.locator(
+        ".dictionary-group",
+        has_text="Только подсказка модели" if ru else "Model hint only",
+    )
     expect(hint).to_contain_text("Playwright")
     # The check runs the set itself and names the route it took.
-    dialog.get_by_label("Проверить слово", exact=True).fill("сотто")
+    probe = dialog.get_by_label("Проверить слово" if ru else "Check a word", exact=True)
+    probe.focus()
+    expect(probe).to_be_focused()
+    ui.queue(
+        "check_dictionary_text",
+        {"result": [{"from": "ишью", "to": "issue", "count": 1, "exact": True}]},
+    )
+    probe.fill("создадим ишью")
     result = dialog.locator(".dictionary-check__result")
-    expect(result).to_contain_text("сотто → Sotto")
-    expect(result).to_contain_text("точное написание")
+    expect(result).to_contain_text("ишью → issue")
+    expect(result).to_contain_text("точное написание" if ru else "exact spelling")

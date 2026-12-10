@@ -164,7 +164,7 @@ export function install(seed: any = {}) {
         { id: 'ru', language: 'ru', words: ['ну', 'типа', 'короче'], default_on: true },
         { id: 'en', language: 'en', words: ['basically', 'like'], default_on: false },
       ];
-      case 'check_dictionary_text': return args.words.includes('Sotto') && args.text.trim().toLowerCase() === 'сотто' ? [{ from: 'сотто', to: 'Sotto', count: 1 }] : [];
+      case 'check_dictionary_text': return args.words.includes('Sotto') && args.text.trim().toLowerCase() === 'сотто' ? [{ exact: true, from: 'сотто', to: 'Sotto', count: 1 }] : [];
       case 'term_matching': return args.words.map((term: string) => ({ term, variants: term === 'Sotto' ? ['сотто'] : [], fuzzy: !args.builtin }));
       case 'analyze_dictionary': return { effective_count: 0, conflicts: [], unsupported_words: [] };
       case 'validate_replacement_rules': return [];
@@ -172,7 +172,7 @@ export function install(seed: any = {}) {
       // Processing outputs are fixtures, not a second implementation of the Rust engines.
       // A dictionary correction is reported for one synthetic spelling only, so
       // a test can show the preview naming it.
-      case 'preview_format': return { original: args.text, formatted: args.text, dictionary_matches: args.text.includes('гидхап') ? [{ from: 'гидхап', to: 'GitHub', count: 1 }] : [] };
+      case 'preview_format': return { original: args.text, formatted: args.text, dictionary_matches: args.text.includes('гидхап') ? [{ exact: true, from: 'гидхап', to: 'GitHub', count: 1 }] : [] };
       case 'preview_replacements': return { original: args.text, result: args.text, applied_count: 0, matched_rules: [] };
       case 'fetch_provider_models': return ['synthetic-model'];
       case 'check_update': return { available: false, current_version: '0.0.5-test' };
@@ -197,7 +197,8 @@ export function install(seed: any = {}) {
       case 'start_microphone_test': case 'stop_microphone_test': case 'set_microphone_test_monitor':
       case 'preview_sound_cue': case 'preview_output_duck': case 'open_diagnostics_folder':
       case 'open_recordings_folder':
-      case 'suspend_hotkey': case 'resume_hotkey': case 'cancel_audio_file': return null;
+      case 'suspend_hotkey': case 'resume_hotkey': case 'cancel_audio_file':
+      case 'track_ui_event': return null;
       default:
         unknown.push(command);
         sessionStorage.setItem('sotto-test-unknown', JSON.stringify(unknown));

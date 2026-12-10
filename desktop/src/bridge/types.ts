@@ -106,6 +106,8 @@ export interface ConfigResult {
   /** Initialized by Rust before any startup settings writes. */
   onboarding_completed?: boolean;
   onboarding_step?: number;
+  /** Whether the unfinished introduction was opened through “Repeat introduction”. */
+  onboarding_replay?: boolean;
   /** The pending choice must not replace a working model before download/load succeeds. */
   onboarding_model?: string;
   overlay?: Partial<import("../overlay/overlayPreferences").OverlayPreferences>;
@@ -397,6 +399,7 @@ export type ApiKeyStatus = Record<string, ApiKeyInfo>;
 
 /** One dictionary correction in the preview: `from` became `to`, `count` times. */
 export interface DictionaryMatch {
+  exact: boolean;
   from: string;
   to: string;
   count: number;

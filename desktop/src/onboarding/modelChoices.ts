@@ -6,7 +6,7 @@ import { supportsLanguage } from "../pages/modelCatalog";
  *  A downloaded current model outside the shortlist stays offered, so replaying
  *  the introduction never steers a working setup towards a new download. */
 export function onboardingModels(models: ModelInfo[], language = "ru", os = "", current?: string) {
-  const choices = ["turbo", "gigaam-v3", "nemotron-streaming"]
+  const choices = ["turbo", "gigaam-v4", "nemotron-streaming"]
     .map((id) => models.find((model) => model.id === id))
     .filter((model): model is ModelInfo => !!model
       && (os !== "linux" || model.engine !== "sherpa-onnx")
