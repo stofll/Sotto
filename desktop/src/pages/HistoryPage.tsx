@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { subscribe } from "../bridge";
+import { trackUiEvent, type HistoryCopyVariant } from "../bridge/telemetry";
 import { isWindowShown, subscribeWindowActivity } from "../bridge/windowActivity";
 import {
     applyHistoryAiProcessing,
@@ -418,6 +419,7 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
   async function handleCopy(entry: HistoryEntry) {
     const ok = await copyToClipboard(entry.text);
     if (ok) {
+      trackUiEvent({ type: "history_copied", variant: "final" });
       setCopiedId(entry.id);
       window.setTimeout(() => setCopiedId((current) => current === entry.id ? null : current), 1400);
     } else {
@@ -428,6 +430,14 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
   async function handleCopyBlock(key: string, text: string) {
     const ok = await copyToClipboard(text);
     if (ok) {
+      const suffix = key.split(":").pop();
+      const variant: HistoryCopyVariant | null =
+        suffix === "raw" || suffix === "formatted" || suffix === "final" || suffix === "rejected"
+          ? suffix
+          : suffix === "llm"
+            ? "final"
+            : null;
+      if (variant) trackUiEvent({ type: "history_copied", variant });
       setCopiedBlockKey(key);
       window.setTimeout(() => setCopiedBlockKey((current) => current === key ? null : current), 1400);
     } else {
@@ -523,7 +533,10 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
       const ordered = [...copied.values()].sort((a, b) => b.timestamp - a.timestamp || b.id - a.id);
       const text = ordered.map((entry) => entry.text).join("\n\n---\n\n");
       const ok = ordered.length === 0 || await copyToClipboard(text);
-      if (ok) flashNotice(t("Скопировано записей: {p0}", { p0: ordered.length }));
+      if (ok) {
+        if (ordered.length > 0) trackUiEvent({ type: "history_copied", variant: "bulk" });
+        flashNotice(t("Скопировано записей: {p0}", { p0: ordered.length }));
+      }
       else setError(t("Не удалось скопировать."));
       await refreshRef.current();
     } catch (e) {

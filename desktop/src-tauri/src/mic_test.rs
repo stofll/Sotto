@@ -142,6 +142,12 @@ impl MicrophoneTest {
         drop(guard);
         *crate::mutex_recover::lock(&self.app) = Some(app.clone());
         let _ = app.emit("microphone-test-started", ());
+        {
+            use tauri::Manager;
+            if let Some(telemetry) = app.try_state::<crate::telemetry::Telemetry>() {
+                telemetry.record_mic_test_started();
+            }
+        }
         Self::spawn_workers(&self.inner, app, samples, monitor_flag);
         Ok(true)
     }

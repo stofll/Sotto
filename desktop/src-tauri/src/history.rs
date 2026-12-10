@@ -600,6 +600,8 @@ pub(crate) async fn preview_history_ai_processing(
         .begin_usage_session(crate::telemetry::SessionTrigger::Llm);
     let (ai_cfg, outcome, ai_json, stats_json) =
         run_history_entry_ai(&state, &app, id, profile_id, system_prompt).await?;
+    app.state::<crate::telemetry::Telemetry>()
+        .record_history_reprocessed(&outcome.status);
     Ok(HistoryAiPreview {
         ok: outcome.status.used,
         text: outcome.text,

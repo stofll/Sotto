@@ -1977,7 +1977,14 @@ pub(crate) async fn delete_model(
             .map_err(|e| format!("engine reply dropped: {e}"))?;
         let _ = app.emit("model-unloaded", normalized.clone());
     }
-    delete_cached_model(&model)
+    let removed = delete_cached_model(&model)?;
+    if removed {
+        use tauri::Manager;
+        if let Some(telemetry) = app.try_state::<crate::telemetry::Telemetry>() {
+            telemetry.record_model_deleted(&model);
+        }
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { Foldable } from "../components/Foldable";
 import { Modal } from "../components/Modal";
 import { t, tPlural } from "../i18n";
-import { dictionaryName, dictionaryPatch, parseDictionaryWords, replaceDictionarySet } from "./dictionarySets";
+import { dictionaryName, dictionaryPatch, parseDictionaryWords, presetLabel, replaceDictionarySet } from "./dictionarySets";
 import { dictionaryImportErrorMessage, mergeDictionaryImport, readDictionaryFile, serializeDictionarySet, type DictionaryImport } from "./dictionaryImport";
 
 type Entry = DictionarySet & { builtin?: boolean };
@@ -23,15 +23,6 @@ function ImportNotice({ summary, newSet }: { summary: ImportSummary; newSet: boo
     <p className="dictionary-note">{t("Прочитано терминов: {total}. Добавлено: {added}. Пропущено повторов: {duplicates}.", summary)}</p>
     <p className="dictionary-note">{newSet ? t("Проверьте содержимое и нажмите «Сохранить». Новый набор будет выключен.") : t("Термины добавлены в черновик. Проверьте содержимое и нажмите «Сохранить».")}</p>
   </div>;
-}
-
-function presetLabel(id: string): { name: string; description: string } {
-  switch (id) {
-    case "development": return { name: t("Разработка"), description: t("Термины разработки: инструменты, языки и рабочие процессы.") };
-    case "ai_voice": return { name: t("ИИ и голос"), description: t("Компании, модели, ассистенты и сервисы распознавания речи.") };
-    case "work_apps": return { name: t("Приложения и работа"), description: t("Приложения для общения, документов, дизайна и совместной работы.") };
-    default: return { name: id, description: "" };
-  }
 }
 
 /** The fold header's one line: how many terms the enabled sets actually apply. */

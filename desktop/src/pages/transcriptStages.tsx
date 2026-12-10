@@ -211,7 +211,7 @@ export function TranscriptStages({ entry, copyKey: keyPrefix, stage: requestedSt
   const llmText = rejected ?? (aiStatusKind(entry) === "processed" ? entry.text : null);
   const text = stage === "raw" ? recognized ?? formatted : stage === "formatted" ? formatted : llmText;
   const rejectedReason = entry.ai_processing?.rejected_reason || entry.ai_processing?.skipped_reason;
-  const copyKey = `${keyPrefix}:${stage}`;
+  const copyKey = stage === "llm" && rejected ? `${keyPrefix}:rejected` : `${keyPrefix}:${stage}`;
   const copied = copiedKey === copyKey;
   const textStyle = { font: "400 13px/1.5 var(--font-sans)", color: "var(--ink)", whiteSpace: "pre-wrap", overflowWrap: "break-word", minWidth: 0 } as const;
 

@@ -1,11 +1,62 @@
 // Keep every read-only hotkey surface aligned with the native fallback in
 // `src-tauri/src/config.rs`. Persisted config still takes precedence.
-export const DEFAULT_HOTKEY = "ctrl+shift+space";
+export function isMacOS(): boolean {
+  if (import.meta.env.TAURI_ENV_PLATFORM) {
+    return import.meta.env.TAURI_ENV_PLATFORM === "darwin";
+  }
+  return typeof navigator !== "undefined" && /Mac/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
+}
+
+export function defaultHotkey(macos = isMacOS()): string {
+  return macos ? "cmd+shift+space" : "ctrl+shift+space";
+}
+
+export const DEFAULT_HOTKEY = defaultHotkey();
+
+const MODIFIERS = new Set(["ctrl", "alt", "shift", "cmd"]);
+const CANONICAL_MOD_ORDER = ["ctrl", "alt", "shift", "cmd"];
+const MOD_ALIASES: Record<string, string> = { control: "ctrl", super: "cmd", win: "cmd", meta: "cmd" };
+
+export function isHotkeyModifier(token: string): boolean {
+  return MODIFIERS.has(token);
+}
+
+function splitCombo(keys: Iterable<string>, canonical: boolean): string {
+  const mods: string[] = [];
+  const nonMods: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of keys) {
+    const lower = raw.trim().toLowerCase();
+    if (!lower) continue;
+    const key = canonical ? (MOD_ALIASES[lower] ?? lower) : lower;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    (MODIFIERS.has(key) ? mods : nonMods).push(key);
+  }
+  if (canonical) mods.sort((a, b) => CANONICAL_MOD_ORDER.indexOf(a) - CANONICAL_MOD_ORDER.indexOf(b));
+  return [...mods, ...nonMods].join("+");
+}
+
+/** Format pressed keys preserving the user's modifier press order while keeping
+ *  the main (non-modifier) key last as required by `hotkey.rs::parse`. */
+export function formatHotkeyCombo(keys: Iterable<string>): string {
+  return splitCombo(keys, false);
+}
+
+/** Order- and alias-independent form used for reserved-shortcut checks. */
+export function canonicalHotkeyCombo(combo: string): string {
+  return splitCombo(combo.split("+"), true);
+}
 
 /** Key caps for showing a shortcut to the user. */
-export function hotkeyParts(hotkey?: string): string[] {
-  const labels: Record<string, string> = { ctrl: "Ctrl", control: "Ctrl", shift: "Shift", alt: "Alt", win: "Win", cmd: "Win", super: "Win", space: "Space", enter: "Enter", esc: "Esc", tab: "Tab" };
-  return (hotkey || DEFAULT_HOTKEY).split("+").map((part) => labels[part.trim().toLowerCase()] ?? part.trim().toUpperCase()).filter(Boolean);
+export function hotkeyParts(hotkey?: string, macos = isMacOS()): string[] {
+  const superLabel = macos ? "Cmd" : "Win";
+  const labels: Record<string, string> = {
+    ctrl: "Ctrl", control: "Ctrl", shift: "Shift", alt: "Alt",
+    win: "Win", cmd: superLabel, super: superLabel,
+    space: "Space", enter: "Enter", esc: "Esc", tab: "Tab",
+  };
+  return (hotkey || defaultHotkey(macos)).split("+").map((part) => labels[part.trim().toLowerCase()] ?? part.trim().toUpperCase()).filter(Boolean);
 }
 
 // Windows reports these as navigation keys (Insert, End, …) while Num Lock is

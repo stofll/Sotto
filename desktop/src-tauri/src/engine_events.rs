@@ -14,7 +14,7 @@ use crate::telemetry::{self, Telemetry};
 use crate::whisper::{EngineEvent, EngineEventRx, InferenceResult};
 use crate::{
     dictation, dictation_delivery, is_deliverable, post_process_transcription, telemetry_compute,
-    telemetry_formatting, telemetry_pipeline_mode, telemetry_pipeline_mode_of,
+    telemetry_formatting_enabled, telemetry_pipeline_mode, telemetry_post_engine_failure_context,
     telemetry_recording_mode, DictationDelivery, ProcessedTranscription,
 };
 
@@ -148,18 +148,22 @@ impl Dispatcher {
     fn report_cancelled(&self, session_id: u64) {
         let _ = self.app.emit("whisper-cancelled", session_id);
         dictation::finish(&self.state, session_id);
-        self.telemetry.record_cancelled(
+        let config = crate::config::Config::load(&self.app).ok();
+        self.telemetry.record_cancelled_with_context(
             telemetry::Source::Microphone,
-            &telemetry_pipeline_mode_of(&self.app),
+            &telemetry_pipeline_mode(config.as_ref()),
+            telemetry_post_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
     }
 
     fn record_failed(&self, stage: telemetry::FailureStage, reason: telemetry::FailureReason) {
-        self.telemetry.record_failed(
+        let config = crate::config::Config::load(&self.app).ok();
+        self.telemetry.record_failed_with_context(
             telemetry::Source::Microphone,
-            &telemetry_pipeline_mode_of(&self.app),
+            &telemetry_pipeline_mode(config.as_ref()),
             stage,
             reason,
+            telemetry_post_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
     }
 
@@ -213,9 +217,14 @@ impl Dispatcher {
         if !self.state.begin_commit(session_id) {
             if self.state.is_cancelled(session_id) {
                 let _ = self.app.emit("whisper-cancelled", session_id);
-                self.telemetry.record_cancelled(
+                let config = crate::config::Config::load(&self.app).ok();
+                self.telemetry.record_cancelled_with_context(
                     telemetry::Source::Microphone,
-                    &telemetry_pipeline_mode_of(&self.app),
+                    &telemetry_pipeline_mode(config.as_ref()),
+                    telemetry_post_engine_failure_context(
+                        config.as_ref(),
+                        telemetry::Source::Microphone,
+                    ),
                 );
             }
             dictation::finish(&self.state, session_id);
@@ -245,6 +254,7 @@ impl Dispatcher {
                 inference.inference_time_ms,
                 processed.ai_status.clone(),
                 inference.cloud_stt,
+                processed.format_counts,
             ),
         };
         // Claimed before the paste, whose `dictation::finish` would otherwise
@@ -484,10 +494,11 @@ struct DictationTelemetry {
     recording_mode: telemetry::RecordingMode,
     compute: Option<telemetry::Compute>,
     formatting_enabled: bool,
-    replacement_rules: usize,
+    format_counts: crate::formatter::FormatCountsSnapshot,
 }
 
 impl DictationTelemetry {
+    #[allow(clippy::too_many_arguments)]
     fn capture(
         config: Option<&crate::config::Config>,
         pipeline_mode: &str,
@@ -496,9 +507,9 @@ impl DictationTelemetry {
         stt_millis: u64,
         ai_status: Option<crate::ai::step::AiStatus>,
         cloud_stt: Option<crate::cloud_stt::CloudSttRoute>,
+        format_counts: crate::formatter::FormatCountsSnapshot,
     ) -> Self {
-        let (formatting_enabled, replacement_rules) =
-            config.map(telemetry_formatting).unwrap_or((false, 0));
+        let formatting_enabled = config.is_some_and(telemetry_formatting_enabled);
         Self {
             cloud_stt,
             pipeline_mode: pipeline_mode.to_string(),
@@ -511,7 +522,7 @@ impl DictationTelemetry {
             stt_millis,
             ai_status,
             formatting_enabled,
-            replacement_rules,
+            format_counts,
         }
     }
 
@@ -528,7 +539,8 @@ impl DictationTelemetry {
             ai_status: self.ai_status.as_ref(),
             compute: self.compute,
             formatting_enabled: self.formatting_enabled,
-            replacement_rules: self.replacement_rules,
+            replacements_applied: self.format_counts.replacements_applied,
+            dictionary_corrections: self.format_counts.dictionary_corrections,
             paste_result,
         });
     }
@@ -574,6 +586,7 @@ fn persist_dictation(
         timings,
         system_prompt,
         late_answer: _,
+        format_counts: _,
     } = processed;
     let stats_json = timings.history_json(audio_seconds, speech_seconds);
     // LLM outcome first: it is the one aggregate that survives history
@@ -630,6 +643,7 @@ mod persist_tests {
                 raw_text: text.into(),
                 formatted_text: text.into(),
                 final_text: text.into(),
+                format_counts: Default::default(),
                 ai_json: None,
                 ai_status: None,
                 timings: crate::stats::ProcessingTimings::new(100, std::time::Duration::ZERO, 0.0),

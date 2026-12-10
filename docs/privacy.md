@@ -4,9 +4,9 @@ Sotto performs local transcription by default. Cloud speech-to-text and LLM form
 
 ## Product telemetry
 
-Telemetry is off until you allow it. Turning it on in **Settings → Advanced → Telemetry** or in the [first-launch introduction](onboarding.md) first shows an explanation of the events; only **Turn on** in that explanation enables it. Turning it off takes effect at once.
+Telemetry is enabled by default and can be turned off at any time in **Settings → Advanced → Telemetry**. Turning it off takes effect at once; re-enabling it shows an explanation of the collected events first.
 
-Leaving the introduction's last step records your answer, even if the box stays unticked. An installation without an answer, such as one that skipped the introduction or was installed before telemetry became opt-in, sends nothing and is asked once in the main window after a successful dictation. **Allow** and **Don't send** store the answer; closing the card hides it until the next launch.
+After the first successful dictation on an installation without a stored telemetry choice, the main window shows a one-time notice explaining what is sent, with buttons to keep it on or disable it. Choosing either option stores the decision; closing the notice hides it until the next launch.
 
 The Rust process sends a small allow-listed set of de-identified usage events directly to PostHog Cloud EU. Events use a random installation ID; they are not derived from an account, username, hostname, MAC address, path, or hardware fingerprint.
 
@@ -25,7 +25,7 @@ The application may contact:
 - the configured cloud STT or LLM provider, sending the audio/text required by that provider (Gemini cloud STT requests ask Google not to store the interaction);
 - the model hosting endpoint used by the model downloader;
 - GitHub Releases for automatic and manual update checks in installed release builds, for an update download after the user requests installation, and for release notes before installation or after an upgrade when they are not cached;
-- PostHog Cloud EU for telemetry, when the build includes an ingest token and you have allowed telemetry.
+- PostHog Cloud EU for telemetry, when the build includes an ingest token and telemetry is enabled.
 
 For OpenCode Go, each connection check or text formatting operation sends a fresh random session ID. Retries and chunks of the same operation share that ID so the provider can route related requests together.
 

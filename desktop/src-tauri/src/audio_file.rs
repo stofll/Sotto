@@ -485,17 +485,39 @@ pub(crate) async fn transcribe_audio_file(
         Err(failure) => {
             // A deliberate cancellation is not a reliability failure, and
             // counting it as one would make the failure rate meaningless.
+            // The stage says whether a model actually ran: decode and setup
+            // failures must not claim a device that was never used.
+            let engine_ran = matches!(
+                failure.stage,
+                crate::telemetry::FailureStage::Stt | crate::telemetry::FailureStage::PostProcess
+            );
+            let ctx = if engine_ran {
+                crate::telemetry_post_engine_failure_context(
+                    config.as_ref(),
+                    crate::telemetry::Source::File,
+                )
+            } else {
+                crate::telemetry_pre_engine_failure_context(
+                    config.as_ref(),
+                    crate::telemetry::Source::File,
+                )
+            };
             if matches!(
                 failure.reason,
                 crate::telemetry::FailureReason::UserCancelled
             ) {
-                telemetry.record_cancelled(crate::telemetry::Source::File, &pipeline_mode);
+                telemetry.record_cancelled_with_context(
+                    crate::telemetry::Source::File,
+                    &pipeline_mode,
+                    ctx,
+                );
             } else {
-                telemetry.record_failed(
+                telemetry.record_failed_with_context(
                     crate::telemetry::Source::File,
                     &pipeline_mode,
                     failure.stage,
                     failure.reason,
+                    ctx,
                 );
             }
             Err(failure.message)
@@ -514,10 +536,9 @@ fn file_transcription_outcome<'a>(
     inference: &'a crate::whisper::InferenceResult,
     final_text: &'a str,
     ai_status: Option<&'a crate::ai::step::AiStatus>,
+    format_counts: crate::formatter::FormatCountsSnapshot,
 ) -> crate::telemetry::Outcome<'a> {
-    let (formatting_enabled, replacement_rules) = config
-        .map(crate::telemetry_formatting)
-        .unwrap_or((false, 0));
+    let formatting_enabled = config.is_some_and(crate::telemetry_formatting_enabled);
     crate::telemetry::Outcome {
         source: crate::telemetry::Source::File,
         pipeline_mode,
@@ -531,7 +552,8 @@ fn file_transcription_outcome<'a>(
         compute: config
             .map(|config| crate::telemetry_compute(config, inference.model_id.as_deref())),
         formatting_enabled,
-        replacement_rules,
+        replacements_applied: format_counts.replacements_applied,
+        dictionary_corrections: format_counts.dictionary_corrections,
         paste_result: crate::telemetry::PasteResult::NotApplicable,
     }
 }
@@ -548,11 +570,12 @@ fn record_file_run(
     run: &FileRun,
 ) {
     if run.processed.final_text.trim().is_empty() {
-        telemetry.record_failed(
+        telemetry.record_failed_with_context(
             crate::telemetry::Source::File,
             pipeline_mode,
             crate::telemetry::FailureStage::PostProcess,
             crate::telemetry::FailureReason::EmptyAfterProcessing,
+            crate::telemetry_post_engine_failure_context(config, crate::telemetry::Source::File),
         );
         return;
     }
@@ -562,6 +585,7 @@ fn record_file_run(
         &run.inference,
         &run.processed.final_text,
         run.processed.ai_status.as_ref(),
+        run.processed.format_counts,
     ));
 }
 
@@ -804,7 +828,14 @@ mod tests {
             audio_seconds: 4.0,
             speech_seconds: None,
         };
-        let outcome = file_transcription_outcome("local", None, &inference, "готовый текст", None);
+        let outcome = file_transcription_outcome(
+            "local",
+            None,
+            &inference,
+            "готовый текст",
+            None,
+            Default::default(),
+        );
         assert_eq!(outcome.source, crate::telemetry::Source::File);
         assert!(matches!(
             outcome.recording_mode,
