@@ -9,7 +9,7 @@ type Cell = {
   x: number; y: number; arc: number; bottomArc: number; depth: number; seed: number; scatter: number; cluster: number; threshold: number;
   weight: number;
 };
-type Sweep = { head: number; fromLevel?: number; progress?: number };
+type Sweep = { head: number; fromLevel?: number; fromTime?: number; progress?: number };
 export type HighlightFrame = { level: number; time?: number } | Sweep | { error: true };
 
 const ENTRY_SECONDS = .9;
@@ -73,7 +73,7 @@ export function paintPillPixels(ctx: CanvasRenderingContext2D, cells: Cell[], fr
   // including when insertion interrupts the entrance.
   const blend = "head" in frame ? smooth(frame.progress ?? 1) : 0;
   if (blend < 1) {
-    paintBand(ctx, cells, "level" in frame ? frame : { level: frame.fromLevel ?? 0 }, fall, 1 - blend);
+    paintBand(ctx, cells, "level" in frame ? frame : { level: frame.fromLevel ?? 0, time: frame.fromTime }, fall, 1 - blend);
   }
   if ("head" in frame && blend > 0) paintBand(ctx, cells, frame, fall, blend);
   ctx.globalAlpha = 1;

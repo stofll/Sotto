@@ -58,10 +58,12 @@ export function PillHighlight({ width, height, radius, phase, source, pace, shel
       if (phase === "error") {
         frame.current = { error: true };
       } else if (phase === "recording") {
-        frame.current = { level: still || motion.matches ? .35 : 0 };
+        // Preserve live voice level and wave phase when the shell resizes mid-recording (e.g. streaming draft opens).
+        if (still || motion.matches) frame.current = { level: .35 };
+        else if (!("level" in frame.current)) frame.current = { level: 0, time: 0 };
       } else if (phase === "processing") {
         const previous = frame.current;
-        if ("level" in previous) frame.current = { head: 0, fromLevel: previous.level, progress: 0 };
+        if ("level" in previous) frame.current = { head: 0, fromLevel: previous.level, fromTime: previous.time, progress: 0 };
         else if ("error" in previous) frame.current = { head: .68 };
         if ((still || motion.matches) && "head" in frame.current) frame.current.progress = 1;
       }
@@ -71,13 +73,14 @@ export function PillHighlight({ width, height, radius, phase, source, pace, shel
       let last = began;
       const state = frame.current;
       if ("level" in state && phase === "recording") {
-        let target = 0, received = began;
+        const timeBase = began - (state.time ?? 0) * 1000;
+        let target = state.level, received = began;
         const runner = frameRunner((now) => {
           const elapsed = now - last;
           if (elapsed < 28) return;
           const level = now - received < 150 ? target : 0;
           state.level += (level - state.level) * easeStep(Math.min(80, elapsed) / 1000, level > state.level ? .075 : .26);
-          state.time = (now - began) / 1000;
+          state.time = (now - timeBase) / 1000;
           last = now;
           paint();
         }, 1700);

@@ -686,7 +686,10 @@ def test_pixel_mini_stays_compact_on_error_and_crumbles_red_pixels(app, page):
     ui.emit("recording-started", 22)
     shell = page.locator(".ovs-shell")
     before_width = shell.evaluate("el => el.offsetWidth")
-    ui.emit("whisper-failed", {"session_id": 22, "message": "Very long technical failure message"})
+    ui.emit(
+        "whisper-failed",
+        {"session_id": 22, "message": "Very long technical failure message"},
+    )
     expect(page.locator(".ovs")).to_have_attribute("data-phase", "error")
     assert shell.evaluate("el => el.offsetWidth") == before_width
     expect(page.locator(".ovs-lbl--err")).to_have_text("Ошибка")

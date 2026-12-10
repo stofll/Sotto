@@ -16,9 +16,9 @@ function dots(frame: HighlightFrame, at = 0, field = cells) {
 }
 
 describe("pill highlight transitions", () => {
-  it("starts the sweep with the exact last voice pixels, including their colour and opacity", () => {
+  it("starts the sweep with the exact last voice pixels, including their colour, opacity and wave phase", () => {
     for (const level of [0, .4, 1]) {
-      expect(dots({ head: 0, fromLevel: level, progress: 0 })).toEqual(dots({ level }));
+      expect(dots({ head: 0, fromLevel: level, fromTime: .65, progress: 0 })).toEqual(dots({ level, time: .65 }));
     }
   });
 
