@@ -46,10 +46,15 @@ fn clamp_session_timeout(minutes: u64) -> u64 {
 }
 
 /// Product policy: enabled by default until the user explicitly opts out.
+///
+/// A missing config file loads as `Ok({})`, so first-run telemetry still starts
+/// enabled through [`enabled_from_value`]. `None` means the configuration could
+/// not be read or parsed at all, and an opt-out stored in it is unknowable:
+/// fail closed rather than deliver events for a user who disabled telemetry.
 pub fn enabled_from_config(config: Option<&Config>) -> bool {
     config
         .map(|cfg| enabled_from_value(cfg.as_value()))
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub fn enabled_from_value(value: &Value) -> bool {
@@ -995,7 +1000,9 @@ impl Telemetry {
                 llm_provider: actual_operation
                     .then(|| provider_wire(&status.provider).map(str::to_string))
                     .flatten(),
-                llm_service: actual_operation.then_some(status.telemetry_service).flatten(),
+                llm_service: actual_operation
+                    .then_some(status.telemetry_service)
+                    .flatten(),
                 llm_model: llm_model_was_accepted(status)
                     .then(|| external_model_wire(Some(&status.model), "custom_llm"))
                     .flatten(),
@@ -1100,10 +1107,7 @@ fn parse_os_major(os: &str, raw: Option<&str>) -> String {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return "unknown".to_string();
     };
-    let major: String = trimmed
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
+    let major: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
     if major.is_empty() {
         return "unknown".to_string();
     }
@@ -1131,7 +1135,10 @@ fn add_common_properties(properties: &mut Map<String, Value>) {
         "os".to_string(),
         Value::String(std::env::consts::OS.to_string()),
     );
-    properties.insert("os_major".to_string(), Value::String(os_major().to_string()));
+    properties.insert(
+        "os_major".to_string(),
+        Value::String(os_major().to_string()),
+    );
     properties.insert(
         "arch".to_string(),
         Value::String(std::env::consts::ARCH.to_string()),
@@ -1968,7 +1975,6 @@ mod tests {
     fn config_defaults_to_enabled_and_thirty_minutes() {
         let config = json!({});
         assert!(enabled_from_value(&config));
-        assert!(enabled_from_config(None));
         assert_eq!(
             session_timeout_minutes_from_value(&config),
             DEFAULT_SESSION_TIMEOUT_MINUTES
@@ -1977,6 +1983,14 @@ mod tests {
         assert!(!enabled_from_value(
             &json!({ TELEMETRY_ENABLED_KEY: false })
         ));
+    }
+
+    /// An unreadable config cannot prove the user left telemetry on: the
+    /// stored opt-out may simply not have parsed. A missing file is different
+    /// and still loads as an empty, opt-out-defaulted config.
+    #[test]
+    fn unavailable_config_keeps_telemetry_disabled() {
+        assert!(!enabled_from_config(None));
     }
 
     #[test]
@@ -2314,10 +2328,12 @@ mod tests {
 
     #[test]
     fn app_started_snapshot_allowlists_presets_and_maps_config_keys() {
+        // A Whisper ID is in every target's catalog, so this config-key check
+        // does not depend on a bundle that only ships with the Sherpa runtime.
         let cfg = json!({
             "ui_language": "ru",
             "onboarding_completed": false,
-            "model": "gigaam-v4",
+            "model": "turbo",
             "language": "ru",
             "recording_mode": "push_to_talk",
             "auto_paste": false,
@@ -2338,7 +2354,7 @@ mod tests {
         let payload = app_started_payload_from_value(true, Some(&cfg));
         assert_eq!(payload.start_mode, "autostart");
         assert!(!payload.onboarding_completed);
-        assert_eq!(payload.configured_model, "gigaam-v4");
+        assert_eq!(payload.configured_model, "turbo");
         assert_eq!(payload.speech_language, "ru");
         assert_eq!(payload.pipeline_mode, "hybrid");
         assert_eq!(payload.recording_mode, "push_to_talk");

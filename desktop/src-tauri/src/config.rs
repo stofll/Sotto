@@ -158,6 +158,12 @@ fn validate_onboarding_patch(patch: &Value) -> Result<(), String> {
     {
         return Err("Invalid onboarding_step".into());
     }
+    if patch
+        .get("onboarding_replay")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("Invalid onboarding_replay".into());
+    }
     Ok(())
 }
 
@@ -219,12 +225,18 @@ impl Config {
                 }
             }
         }
-        if !path.exists() {
-            return Ok(Self {
-                data: Arc::new(Value::Object(Map::new())),
-            });
-        }
-        let raw = fs::read_to_string(path).map_err(|e| format!("read config.json: {e}"))?;
+        // Only an absent file is a first run. A path whose metadata or read is
+        // denied still exists, and reading it as empty would ignore settings
+        // the user stored there.
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    data: Arc::new(Value::Object(Map::new())),
+                });
+            }
+            Err(error) => return Err(format!("read config.json: {error}")),
+        };
         let mut data: Value =
             serde_json::from_str(&raw).map_err(|e| format!("parse config.json: {e}"))?;
         crate::dictionaries::migrate(&mut data);
@@ -262,6 +274,15 @@ impl Config {
     /// `ai_processing`).
     pub fn as_value(&self) -> &Value {
         &self.data
+    }
+
+    /// Test-only snapshot from an in-memory value, so pure helpers can be
+    /// exercised without a filesystem or a running app.
+    #[cfg(test)]
+    pub(crate) fn from_json(value: Value) -> Self {
+        Self {
+            data: Arc::new(value),
+        }
     }
 
     /// Replace the file via a sibling temporary file. Production writers hold
@@ -841,6 +862,7 @@ mod tests {
             json!({"onboarding_step": "2"}),
             json!({"onboarding_completed": "true"}),
             json!({"onboarding_model": 3}),
+            json!({"onboarding_replay": "true"}),
         ] {
             assert!(save_with_merge_patch_at(&path, patch).is_err());
         }
@@ -848,6 +870,7 @@ mod tests {
             save_with_merge_patch_at(&path, json!({"onboarding_step": step})).unwrap();
         }
         save_with_merge_patch_at(&path, json!({"onboarding_model": "gigaam-v3"})).unwrap();
+        save_with_merge_patch_at(&path, json!({"onboarding_replay": true})).unwrap();
 
         // Hand-edited values already on disk block no other write.
         fs::write(
@@ -880,6 +903,27 @@ mod tests {
             )
             .map(|_| ())
         })
+    }
+
+    #[test]
+    fn unreadable_config_path_is_an_error_rather_than_an_empty_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        assert_eq!(
+            Config::load_at(&missing).unwrap().as_value(),
+            &json!({}),
+            "a missing file is still the first-run empty config"
+        );
+
+        // An interior NUL fails both the metadata stamp and the read with
+        // `InvalidInput`, never `NotFound`. Treating such a path as a first
+        // run would hide an existing config the process cannot read, such as
+        // telemetry's stored opt-out.
+        let unreadable = dir.path().join("config\0.json");
+        assert!(
+            Config::load_at(&unreadable).is_err(),
+            "an unreadable config path must not load as an empty config"
+        );
     }
 
     #[test]

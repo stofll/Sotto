@@ -2323,7 +2323,9 @@ impl FormatStep for CustomWordsCorrector {
                     };
                     if matched.trim_matches(|c: char| !c.is_alphanumeric()) != corrected {
                         if let Some(counts) = counts {
-                            counts.dictionary_corrections.fetch_add(1, Ordering::Relaxed);
+                            counts
+                                .dictionary_corrections
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     self.record(matches, &matched, &corrected, exact);
@@ -3755,8 +3757,12 @@ pub fn format_transcription_with_counts(
     text: &str,
 ) -> (String, FormatCountsSnapshot) {
     let counts = FormatCounts::default();
-    let formatted = formatter_from_value(config, &FORMATTER_CACHE)
-        .process_inner(text, true, None, Some(&counts));
+    let formatted = formatter_from_value(config, &FORMATTER_CACHE).process_inner(
+        text,
+        true,
+        None,
+        Some(&counts),
+    );
     (formatted, counts.snapshot())
 }
 

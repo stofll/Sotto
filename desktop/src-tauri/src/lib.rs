@@ -1044,7 +1044,7 @@ pub(crate) fn refuse_dictation_start(
             &telemetry_pipeline_mode(config.as_ref()),
             telemetry::FailureStage::Start,
             refusal.reason,
-            telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
     Some(refusal)
 }
@@ -1062,7 +1062,7 @@ pub(crate) fn record_recorder_start_failure(app: &AppHandle) {
             &telemetry_pipeline_mode(config.as_ref()),
             telemetry::FailureStage::Capture,
             telemetry::FailureReason::RecorderStart,
-            telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
 }
 
@@ -1074,7 +1074,7 @@ pub(crate) fn record_engine_queue_failure(app: &AppHandle, config: Option<&crate
             &telemetry_pipeline_mode(config),
             telemetry::FailureStage::Queue,
             telemetry::FailureReason::EngineQueue,
-            telemetry_failure_context(config, telemetry::Source::Microphone),
+            telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
         );
 }
 
@@ -1098,7 +1098,7 @@ pub(crate) fn abandon_dictation(
             &telemetry_pipeline_mode(config.as_ref()),
             telemetry::FailureStage::Capture,
             reason,
-            telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
 }
 
@@ -1167,7 +1167,7 @@ pub(crate) fn build_dictation_command(
                 &pipeline_mode,
                 telemetry::FailureStage::Queue,
                 telemetry::FailureReason::CloudConfiguration,
-                telemetry_failure_context(config, telemetry::Source::Microphone),
+                telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
             );
         error
     })?;
@@ -2085,7 +2085,14 @@ pub(crate) fn telemetry_compute(
     }
 }
 
-pub(crate) fn telemetry_failure_context<'a>(
+/// Context for a terminal event that happened before the engine could run.
+///
+/// The recording mode and configured model are known from the settings, but the
+/// device is not: the route never reached an engine command, so reporting a
+/// configured GPU as `compute` would turn a decode or capture failure into a
+/// claim about work that never happened. `compute` therefore stays `None` and
+/// the event reports `other`.
+pub(crate) fn telemetry_pre_engine_failure_context<'a>(
     config: Option<&'a crate::config::Config>,
     source: crate::telemetry::Source,
 ) -> crate::telemetry::FailureContext<'a> {
@@ -2102,16 +2109,67 @@ pub(crate) fn telemetry_failure_context<'a>(
     } else {
         cfg.as_value().get("model").and_then(Value::as_str)
     };
-    let compute = Some(telemetry_compute(cfg, stt_model));
     crate::telemetry::FailureContext {
         recording_mode,
         stt_model,
-        compute,
+        compute: None,
     }
+}
+
+/// Context for a terminal event emitted after an engine command ran.
+///
+/// Only here does the configured device describe real work. Cloud mode still
+/// overrides the wire value, so the device is harmless to include.
+pub(crate) fn telemetry_post_engine_failure_context<'a>(
+    config: Option<&'a crate::config::Config>,
+    source: crate::telemetry::Source,
+) -> crate::telemetry::FailureContext<'a> {
+    let mut context = telemetry_pre_engine_failure_context(config, source);
+    let compute = config.map(|cfg| telemetry_compute(cfg, context.stt_model));
+    context.compute = compute;
+    context
 }
 
 pub(crate) fn telemetry_formatting_enabled(config: &crate::config::Config) -> bool {
     text_formatting_config(config).enabled
+}
+
+#[cfg(test)]
+mod telemetry_context_tests {
+    use super::{telemetry_post_engine_failure_context, telemetry_pre_engine_failure_context};
+    use crate::config::Config;
+    use serde_json::json;
+
+    #[test]
+    fn pre_engine_failures_keep_model_context_but_not_a_device() {
+        let config = Config::from_json(json!({
+            "model": "tiny",
+            "recording_mode": "push_to_talk",
+        }));
+        let context = telemetry_pre_engine_failure_context(
+            Some(&config),
+            crate::telemetry::Source::Microphone,
+        );
+        assert!(context.compute.is_none());
+        assert_eq!(context.stt_model, Some("tiny"));
+        assert!(matches!(
+            context.recording_mode,
+            Some(crate::telemetry::RecordingMode::PushToTalk)
+        ));
+    }
+
+    #[test]
+    fn post_engine_failures_keep_reporting_the_configured_device() {
+        let config = Config::from_json(json!({ "model": "tiny", "device": "cpu" }));
+        let context = telemetry_post_engine_failure_context(
+            Some(&config),
+            crate::telemetry::Source::Microphone,
+        );
+        assert!(matches!(
+            context.compute,
+            Some(crate::telemetry::Compute::Cpu)
+        ));
+    }
 }
 
 /// Serialize an LLM pass into the `ai_processing_json` column.
@@ -2165,7 +2223,11 @@ pub(crate) async fn post_process_transcription(
             .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
             (formatted, counts, started.elapsed())
         }
-        None => (raw_text.clone(), Default::default(), std::time::Duration::ZERO),
+        None => (
+            raw_text.clone(),
+            Default::default(),
+            std::time::Duration::ZERO,
+        ),
     };
 
     // 2. LLM cleanup step — hybrid mode only, see `llm_should_run`.

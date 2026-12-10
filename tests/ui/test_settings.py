@@ -294,8 +294,10 @@ def test_hotkey_failed_save_keeps_draft_and_retries_one_transaction(app, page, c
         ("NumpadAdd", "numpadadd"),
         ("F9", "f9"),
         ("Alt+Numpad7", "alt+numpad7"),
-        ("Shift+Control+F5", "ctrl+shift+f5"),
-        ("Meta+Alt+Control+Shift+KeyK", "ctrl+alt+shift+cmd+k"),
+        # Capture preserves the user's modifier press order, so press the
+        # modifiers in the order the asserted chord spells them.
+        ("Control+Shift+F5", "ctrl+shift+f5"),
+        ("Control+Alt+Shift+Meta+KeyK", "ctrl+alt+shift+cmd+k"),
     ],
 )
 def test_hotkey_capture_records_physical_chord(app, page, keys, hotkey):

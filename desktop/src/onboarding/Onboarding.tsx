@@ -208,17 +208,21 @@ export default function Onboarding(props: OnboardingProps) {
 
   async function finish(skipped: boolean) {
     // Shown before the write lands, so the finished flow never renders a frame
-    // with neither the introduction nor its banner.
+    // with neither the introduction nor its banner. The download and inactive
+    // effects can run before this write settles, so read the state they clear
+    // and the configuration the write returns after it resolves.
     setBanner(true);
-    if (!await save({ onboarding_completed: true })) { setBanner(false); return; }
+    const downloadStarted = startedDownload.current || downloading;
+    const saved = await save({ onboarding_completed: true, onboarding_replay: false });
+    if (!saved) { setBanner(false); return; }
     if (skipped) {
       trackUiEvent({ type: "onboarding_skipped", step, is_replay: isReplay });
     } else {
       trackUiEvent({
         type: "onboarding_completed",
         selected_model: chosen?.id ?? config.model ?? null,
-        enabled_presets: enabledPresets,
-        download_started: startedDownload.current || downloading,
+        enabled_presets: saved.text_formatting?.enabled_presets ?? enabledPresets,
+        download_started: downloadStarted,
         is_replay: isReplay,
       });
     }
@@ -373,12 +377,13 @@ export default function Onboarding(props: OnboardingProps) {
                     <SelectionMark checked={enabled}/>
                   </div>
                   <p>{meta.description}</p>
-                  {(PRESET_SAMPLES[preset.id]?.length ?? 0) > 0 && <div className="onboarding__samples">
-                    {PRESET_SAMPLES[preset.id].map((sample) => <span key={sample} className="onboarding__sample mono">{sample}</span>)}
-                  </div>}
-                  <div className="onboarding__choice-foot">
-                    <span className="mono">{preset.count !== null ? `${preset.count} ${tPlural(preset.count, ["термин", "термина", "терминов"])}` : ""}</span>
-                    <span className="onboarding__preset-state">{enabled ? t("Включён") : t("Выключен")}</span>
+                  <div className="onboarding__preset-bottom">
+                    {(PRESET_SAMPLES[preset.id]?.length ?? 0) > 0 && <div className="onboarding__samples">
+                      {PRESET_SAMPLES[preset.id].map((sample) => <span key={sample} className="onboarding__sample mono">{sample}</span>)}
+                    </div>}
+                    <div className="onboarding__choice-foot">
+                      <span className="mono">{preset.count !== null ? `${preset.count} ${tPlural(preset.count, ["термин", "термина", "терминов"])}` : ""}</span>
+                    </div>
                   </div>
                 </button>
               </Card>;

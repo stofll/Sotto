@@ -1,5 +1,6 @@
 """First-run UI with synthetic configuration; no native data or model downloads."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -49,6 +50,10 @@ def first_run(app, step=0, **kwargs):
     return app(
         config=config, runtime=runtime, models=kwargs.pop("models", MODELS), **kwargs
     )
+
+
+def telemetry_events(ui):
+    return [call["args"]["event"] for call in ui.calls("track_ui_event")]
 
 
 def test_steps_resume_and_skips_never_download_or_change_telemetry(app, page):
@@ -206,6 +211,24 @@ def test_download_continues_after_skip_and_activates_model(app, page):
     assert len(ui.calls("download_model")) == 1
     page.get_by_role("button", name="Закрыть подсказку", exact=True).click()
     expect(page.get_by_text("Можно диктовать", exact=True)).to_have_count(0)
+
+
+def test_completion_reports_a_download_finished_before_finish(app, page):
+    ui = first_run(app, 1, responses={"download_model": [{"hold": True}]})
+    page.get_by_role("button", name="Скачать и продолжить", exact=True).click()
+    ui.saved("onboarding_step", 2)
+    ui.settle("download_model", result={"downloaded": True})
+    page.get_by_role("button", name="Дальше", exact=True).click()
+    ui.saved("onboarding_step", 3)
+    page.get_by_role("button", name="Начать диктовать", exact=True).click()
+    ui.saved("onboarding_completed", True)
+    page.wait_for_function(
+        "() => window.__sottoTest.calls.some(c =>"
+        " c.command === 'track_ui_event'"
+        " && c.args.event.type === 'onboarding_completed')"
+    )
+    completed = telemetry_events(ui)[-1]
+    assert completed["download_started"] is True
 
 
 def test_skipped_download_keeps_models_page_busy_and_warns_after_banner(app, page):
@@ -418,6 +441,148 @@ def test_replay_from_help_and_release_notes_are_deferred(app, page):
     ui.saved("onboarding_step", 0)
 
 
+def test_replay_resumes_with_replay_classification(app, page):
+    downloaded = [{**model, "downloaded": True} for model in MODELS]
+    ui = app(
+        config={"model": "turbo"},
+        runtime={"model_loaded": True, "loaded_model": "turbo"},
+        models=downloaded,
+    )
+    ui.nav("info")
+    page.get_by_role("button", name="Пройти введение ещё раз", exact=True).click()
+    ui.saved("onboarding_replay", True)
+    ui.saved("onboarding_completed", False)
+    page.reload()
+    expect(page.get_by_test_id("onboarding")).to_be_visible()
+    page.wait_for_function(
+        "() => window.__sottoTest.calls.some(c =>"
+        " c.command === 'track_ui_event'"
+        " && c.args.event.type === 'onboarding_step_viewed'"
+        " && c.args.event.is_replay)"
+    )
+    page.get_by_role("button", name="Дальше", exact=True).click()
+    ui.saved("onboarding_step", 1)
+    page.get_by_role("button", name="Дальше", exact=True).click()
+    ui.saved("onboarding_step", 2)
+    page.get_by_role("button", name="Дальше", exact=True).click()
+    ui.saved("onboarding_step", 3)
+    page.get_by_role("button", name="Начать диктовать", exact=True).click()
+    ui.saved("onboarding_completed", True)
+    ui.saved("onboarding_replay", False)
+    page.wait_for_function(
+        "() => window.__sottoTest.calls.some(c =>"
+        " c.command === 'track_ui_event'"
+        " && c.args.event.type === 'onboarding_completed')"
+    )
+    completed = telemetry_events(ui)[-1]
+    assert completed["is_replay"] is True
+
+
+PRESETS = [
+    ["development", ["Git", "Docker", "TypeScript"]],
+    ["ai_voice", ["Whisper", "Claude"]],
+    ["work_apps", ["Figma"]],
+]
+
+
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_dictionary_cards_align_the_bottom_group_and_keep_toggle_semantics(
+    app, page, locale, theme
+):
+    page.set_viewport_size({"width": 1000, "height": 710})
+    ui = first_run(
+        app,
+        3,
+        config={
+            "ui_language": locale,
+            "theme": theme,
+            "text_formatting": {"enabled_presets": ["development"]},
+        },
+        responses={"dictionary_presets": [{"result": PRESETS}] * 4},
+    )
+    cards = page.locator(".onboarding__preset")
+    expect(cards).to_have_count(3)
+    state_words = ["Включён", "Выключен"] if locale == "ru" else ["Enabled", "Disabled"]
+    # aria-pressed alone carries the state; repeating it as text would rename
+    # the button on every toggle.
+    state_labels = cards.evaluate_all(
+        """(cards, words) => cards.flatMap(card => [...card.querySelectorAll('*')]
+          .filter(el => !el.children.length && words.includes(el.textContent.trim()))
+          .map(el => el.textContent.trim()))""",
+        state_words,
+    )
+    assert not state_labels
+    dev = cards.nth(0).get_by_role("button")
+    ai = cards.nth(1).get_by_role("button")
+    expect(dev).to_have_attribute("aria-pressed", "true")
+    expect(ai).to_have_attribute("aria-pressed", "false")
+
+    def accessible_name(control):
+        return re.search(r'button "(.*)"', control.aria_snapshot()).group(1)
+
+    expect(cards.nth(0).locator(".onboarding__choice-foot .mono")).to_have_text(
+        re.compile(r"^3 \S+")
+    )
+
+    page.evaluate("() => document.fonts.ready.then(() => true)")
+
+    def bottom_geometry():
+        return cards.evaluate_all(
+            """cards => cards.map(card => {
+              const rect = selector =>
+                card.querySelector(selector).getBoundingClientRect().toJSON();
+              return {
+                card: card.getBoundingClientRect().toJSON(),
+                samples: rect('.onboarding__samples'),
+                foot: rect('.onboarding__choice-foot'),
+              };
+            })"""
+        )
+
+    def assert_bottom_group_aligned(geometry):
+        for field in ("card", "samples", "foot"):
+            values = [
+                item[field]["height" if field == "card" else "bottom"]
+                for item in geometry
+            ]
+            assert max(values) - min(values) <= 1, f"{field} rows differ: {values}"
+
+    assert_bottom_group_aligned(bottom_geometry())
+    # A longer description must not lift the chips or the count off the bottom.
+    cards.nth(1).locator("p").evaluate(
+        "p => { p.textContent = `${p.textContent} ${p.textContent}`; }"
+    )
+    assert_bottom_group_aligned(bottom_geometry())
+
+    ui.queue("save_config", {"hold": True})
+    # Toggling changes only aria-pressed, never the button's accessible name.
+    toggled_name = accessible_name(ai)
+    assert not [word for word in state_words if word in toggled_name]
+    ai.click()
+    ui.settle(
+        "save_config",
+        result={
+            **ui.state()["config"],
+            "text_formatting": {
+                **ui.state()["config"]["text_formatting"],
+                "enabled_presets": ["development", "ai_voice"],
+            },
+        },
+    )
+    expect(ai).to_have_attribute("aria-pressed", "true")
+    ai.focus()
+    page.keyboard.press("Space")
+    page.wait_for_function(
+        "() => window.__sottoTest.state.config.text_formatting.enabled_presets"
+        ".join(',') === 'development'"
+    )
+    expect(ai).to_have_attribute("aria-pressed", "false")
+    expect(ai).to_be_focused()
+    # The same name still finds the card, now with the state supplied by aria-pressed.
+    assert accessible_name(ai) == toggled_name
+
+
 TELEMETRY = "Разрешить обезличенную телеметрию"
 TELEMETRY_NOTICE = "Обезличенная аналитика помогает развивать Sotto"
 EXPLANATION = "Что отправляет телеметрия"
@@ -468,6 +633,31 @@ def test_last_step_leaves_telemetry_unanswered_and_toggles_builtin_dictionaries(
     ui.saved("onboarding_completed", True)
     assert not telemetry_writes(ui)
     assert ui.state()["config"]["telemetry_enabled"] is None
+
+
+def test_completion_reports_presets_from_a_pending_toggle(app, page):
+    presets = [["development", ["Git", "Docker"]]]
+    ui = first_run(app, 3, responses={"dictionary_presets": [{"result": presets}] * 4})
+    dev = page.get_by_role("button", name="Разработка", exact=False)
+    ui.queue("save_config", {"hold": True})
+    dev.click()
+    page.wait_for_function("() => window.__sottoTest.pending('save_config')")
+    page.get_by_role("button", name="Начать диктовать", exact=True).click()
+    # The backend persists the preset before answering the held write; the
+    # completion write therefore returns it even though no render has seen it.
+    page.evaluate(
+        "() => { window.__sottoTest.state.config.text_formatting"
+        ".enabled_presets = ['development']; }"
+    )
+    ui.settle("save_config", result=ui.state()["config"])
+    ui.saved("onboarding_completed", True)
+    page.wait_for_function(
+        "() => window.__sottoTest.calls.some(c =>"
+        " c.command === 'track_ui_event'"
+        " && c.args.event.type === 'onboarding_completed')"
+    )
+    completed = telemetry_events(ui)[-1]
+    assert completed["enabled_presets"] == ["development"]
 
 
 def test_skipped_introduction_leaves_telemetry_unanswered(app, page):

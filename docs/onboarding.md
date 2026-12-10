@@ -14,4 +14,4 @@ With a cloud route, the model step's button reads **Switch to local model** or *
 
 The last step lets you enable built-in term dictionaries and configure startup and recording sound cues. Autostart is omitted in portable mode; macOS shows the existing Accessibility check alongside microphone setup.
 
-Telemetry is not configured during the introduction and stays enabled by default until you turn it off; after the first successful dictation, the main window notifies you once with an option to review what is sent or disable it. See [Privacy](privacy.md) for storage and network details.
+Telemetry is not configured during the introduction and stays enabled by default until you turn it off; after the first successful dictation, the main window shows a notice with an option to review what is sent or disable it. Choosing either option stores the decision; closing the notice hides it until the next launch. See [Privacy](privacy.md) for storage and network details.

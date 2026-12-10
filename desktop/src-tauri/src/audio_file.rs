@@ -485,10 +485,23 @@ pub(crate) async fn transcribe_audio_file(
         Err(failure) => {
             // A deliberate cancellation is not a reliability failure, and
             // counting it as one would make the failure rate meaningless.
-            let ctx = crate::telemetry_failure_context(
-                config.as_ref(),
-                crate::telemetry::Source::File,
+            // The stage says whether a model actually ran: decode and setup
+            // failures must not claim a device that was never used.
+            let engine_ran = matches!(
+                failure.stage,
+                crate::telemetry::FailureStage::Stt | crate::telemetry::FailureStage::PostProcess
             );
+            let ctx = if engine_ran {
+                crate::telemetry_post_engine_failure_context(
+                    config.as_ref(),
+                    crate::telemetry::Source::File,
+                )
+            } else {
+                crate::telemetry_pre_engine_failure_context(
+                    config.as_ref(),
+                    crate::telemetry::Source::File,
+                )
+            };
             if matches!(
                 failure.reason,
                 crate::telemetry::FailureReason::UserCancelled
@@ -562,7 +575,7 @@ fn record_file_run(
             pipeline_mode,
             crate::telemetry::FailureStage::PostProcess,
             crate::telemetry::FailureReason::EmptyAfterProcessing,
-            crate::telemetry_failure_context(config, crate::telemetry::Source::File),
+            crate::telemetry_post_engine_failure_context(config, crate::telemetry::Source::File),
         );
         return;
     }

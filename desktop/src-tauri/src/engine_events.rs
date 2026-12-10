@@ -14,7 +14,7 @@ use crate::telemetry::{self, Telemetry};
 use crate::whisper::{EngineEvent, EngineEventRx, InferenceResult};
 use crate::{
     dictation, dictation_delivery, is_deliverable, post_process_transcription, telemetry_compute,
-    telemetry_failure_context, telemetry_formatting_enabled, telemetry_pipeline_mode,
+    telemetry_formatting_enabled, telemetry_pipeline_mode, telemetry_post_engine_failure_context,
     telemetry_recording_mode, DictationDelivery, ProcessedTranscription,
 };
 
@@ -152,7 +152,7 @@ impl Dispatcher {
         self.telemetry.record_cancelled_with_context(
             telemetry::Source::Microphone,
             &telemetry_pipeline_mode(config.as_ref()),
-            telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            telemetry_post_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
     }
 
@@ -163,7 +163,7 @@ impl Dispatcher {
             &telemetry_pipeline_mode(config.as_ref()),
             stage,
             reason,
-            telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            telemetry_post_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
     }
 
@@ -221,7 +221,10 @@ impl Dispatcher {
                 self.telemetry.record_cancelled_with_context(
                     telemetry::Source::Microphone,
                     &telemetry_pipeline_mode(config.as_ref()),
-                    telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+                    telemetry_post_engine_failure_context(
+                        config.as_ref(),
+                        telemetry::Source::Microphone,
+                    ),
                 );
             }
             dictation::finish(&self.state, session_id);

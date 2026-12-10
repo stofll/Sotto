@@ -4,7 +4,7 @@
 
 Sotto sends privacy-minimized product events from the Rust process directly to PostHog Cloud EU. There is no browser analytics SDK, UI autocapture, session replay, exception capture, or click tracking.
 
-Telemetry is enabled by default (opt-out): a missing `telemetry_enabled` key means on, while an explicit `false` keeps capture and delivery off. Enabling or disabling takes effect immediately for new capture and delivery.
+Telemetry is enabled by default (opt-out): a missing `telemetry_enabled` key means on, while an explicit `false` keeps capture and delivery off. Enabling or disabling takes effect immediately for new capture and delivery. A `config.json` that cannot be read or parsed at startup leaves capture and delivery off for that run, because an unreadable file cannot prove the user left telemetry on; a missing file is not this case and still loads as an empty, opt-out-defaulted configuration.
 
 Disabling does not remove already delivered events or delete the durable local outbox. Enabling resumes delivery of pending rows.
 

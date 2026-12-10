@@ -42,10 +42,9 @@
 .onboarding__section-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--pad-2); }
 .onboarding__section-head .set-label { margin: 0; }
 .onboarding__section-note { color: var(--ink-mute); font: 400 12px/1.4 var(--font-sans); }
+.onboarding__preset-bottom { margin-top: auto; }
 .onboarding__samples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--pad-3); }
 .onboarding__sample { padding: 2px 6px; border-radius: var(--radius-xs); border: 1px solid var(--line); background: var(--bg-1); color: var(--ink-dim); font-size: 11px; line-height: 1.35; }
-.onboarding__preset-state { font: 500 11.5px/1 var(--font-sans); color: var(--ink-mute); }
-.onboarding__preset--selected .onboarding__preset-state { color: var(--accent-text); }
 
 .onboarding__options { display: flex; flex-direction: column; gap: 0; }
 .onboarding__option-row { display: flex; align-items: center; justify-content: space-between; gap: var(--pad-4); padding: var(--pad-3) 0; }

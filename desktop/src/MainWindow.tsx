@@ -40,7 +40,7 @@ function OnboardingLoadError({ active, config, models, onConfigChanged, onNaviga
     setBusy(true);
     setFailed(null);
     let reason = "";
-    const saved = await onConfigChanged({ onboarding_completed: true }, (message) => { reason = message; });
+    const saved = await onConfigChanged({ onboarding_completed: true, onboarding_replay: false }, (message) => { reason = message; });
     setBusy(false);
     if (saved) onNavigate(onboardingExitTab(config, models, false));
     else setFailed(reason);
@@ -323,6 +323,7 @@ export function MainWindow() {
     setOnboardingReplay(true);
     const saved = await onConfigChanged((current) => ({
       onboarding_completed: false, onboarding_step: 0, onboarding_model: current.model ?? "turbo",
+      onboarding_replay: true,
     }));
     if (saved) { setOnboardingSession(true); setIntroductionShown(true); setTab("settings"); }
     else setOnboardingReplay(false);
@@ -505,6 +506,7 @@ export function MainWindow() {
       configRef.current = cfg;
       setConfig(cfg);
       setOnboardingSession(cfg.onboarding_completed === false);
+      setOnboardingReplay(cfg.onboarding_completed === false && cfg.onboarding_replay === true);
       setIntroductionShown(cfg.onboarding_completed === false);
       setTheme(cfg.theme ?? "dark");
       applyLocaleFromConfig(cfg.ui_language);

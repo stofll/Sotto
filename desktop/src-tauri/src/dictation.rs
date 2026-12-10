@@ -47,7 +47,10 @@ fn cancelled(app: &AppHandle, state: &AppState, session_id: u64) {
         .record_cancelled_with_context(
             telemetry::Source::Microphone,
             &crate::telemetry_pipeline_mode(config.as_ref()),
-            crate::telemetry_failure_context(config.as_ref(), telemetry::Source::Microphone),
+            crate::telemetry_pre_engine_failure_context(
+                config.as_ref(),
+                telemetry::Source::Microphone,
+            ),
         );
     finish(state, session_id);
 }
@@ -180,7 +183,7 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
                     &crate::telemetry_pipeline_mode(config.as_ref()),
                     telemetry::FailureStage::Capture,
                     telemetry::FailureReason::RecorderStop,
-                    crate::telemetry_failure_context(
+                    crate::telemetry_pre_engine_failure_context(
                         config.as_ref(),
                         telemetry::Source::Microphone,
                     ),
