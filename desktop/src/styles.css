@@ -2135,12 +2135,13 @@ button.card { appearance: none; font: inherit; color: inherit; }
 .ove-pv-root[data-fill="black"] .ove-pv { background: #0a0a0c; }
 .ove-pv-root[data-fill="none"] .ove-pv { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
 .ove-pv-root[data-radius="sharp"] .ove-pv { border-radius: 2px; }
-.ove-pv-root[data-radius="round"] :is(.ove-pv--small, .ove-pv--wide) { border-radius: 999px; }
+.ove-pv-root[data-radius="round"] :is(.ove-pv--small, .ove-pv--wide, .ove-pv--frame) { border-radius: 999px; }
 .ove-pv--small { width: 84px; }
 .ove-pv--wide { width: 150px; }
 .ove-pv--text { width: 100%; height: 42px; min-width: 200px; padding: 6px 10px; align-items: flex-start; border-radius: 8px; }
 .ove-pv--square, .ove-pv--tall { width: 44px; height: 44px; padding: 0; border-radius: 50%; }
 .ove-pv--edge { width: 150px; height: 44px; padding: 0; }
+.ove-pv--frame { width: 84px; padding: 0; }
 .ove-pv--text .ovs-draft { font-size: 11.5px; line-height: 1.35; }
 
 .ove-matrix { display: grid; gap: 6px; margin-top: 4px; padding: 10px; border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent); border-radius: var(--radius); }

@@ -93,6 +93,17 @@ describe("placeInto", () => {
   it("refuses a drawing that does not fit the region", () => {
     expect(placeInto(pill, "timer", "big", "start")).toMatchObject({ ok: false, reason: "no-fit", region: "start" });
   });
+
+  it("pairs the pixel highlight level with its processing sweep by default and moves it out of the centre", () => {
+    const result = addPart(pill, "level", "dither");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.recipe.slots.center).toBeNull();
+    expect(result.recipe.slots.edge).toBe("level");
+    expect(result.recipe.draw.level).toBe("dither");
+    expect(result.recipe.processing.draw).toBe("dither");
+    expect(result.recipe.processing.edge).toBe(false);
+  });
 });
 
 describe("changeShell", () => {
@@ -175,12 +186,13 @@ describe("changeShell and the processing drawing", () => {
 
 describe("the split, ring and notch shells", () => {
   it("each system template is a recipe that survives normalisation unchanged", () => {
-    for (const shell of ["split", "ring", "notch"] as const) {
-      const template = SYSTEM_TEMPLATES[shell];
-      expect(template.shell).toBe(shell);
+    for (const key of ["split", "ring", "notch", "glint"] as const) {
+      const template = SYSTEM_TEMPLATES[key];
       expect(normalizeRecipe(template)).toEqual(template);
       expect(Object.values(template.slots).some(Boolean)).toBe(true);
     }
+    expect(SYSTEM_TEMPLATES.glint.draw.level).toBe("dither");
+    expect(SYSTEM_TEMPLATES.glint.processing.draw).toBe("dither");
   });
 
   it("puts a new part where the shell was designed to hold it", () => {

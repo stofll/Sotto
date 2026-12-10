@@ -8,48 +8,60 @@ import { MATRIX_DENSITIES, MATRIX_PROCESS, MATRIX_SPEECH, type MatrixDensity, ty
 
 export const SHELLS = ["pill", "card", "bead", "stack", "island", "caps", "mini", "split", "ring", "notch"] as const;
 export type Shell = typeof SHELLS[number];
-export type RegionKind = "small" | "wide" | "text" | "square" | "tall" | "edge";
+export type RegionKind = "small" | "wide" | "text" | "square" | "tall" | "edge" | "frame";
+
+/** Shells with a single rounded rectangle and 4 px window margin, where the perimeter pixel highlight fits. */
+export const PIXEL_HIGHLIGHT_SHELLS: readonly Shell[] = ["pill", "island", "card", "mini", "bead", "stack"];
+
+const S: readonly RegionKind[] = ["small"];
+const W: readonly RegionKind[] = ["wide"];
+const SW: readonly RegionKind[] = ["small", "wide"];
+const T: readonly RegionKind[] = ["text"];
+const SQ: readonly RegionKind[] = ["square"];
+const TL: readonly RegionKind[] = ["tall"];
+const F: readonly RegionKind[] = ["frame"];
 
 export const SHELL_REGIONS: Record<Shell, Record<string, readonly RegionKind[]>> = {
-  pill: { start: ["small"], center: ["wide"], end: ["small"], below: ["text"] },
-  card: { body: ["text", "wide"], footL: ["small"], footR: ["small"], edge: ["edge"] },
-  bead: { core: ["square"] },
-  stack: { top: ["tall"], bottom: ["tall"] },
-  island: { start: ["small"], center: ["wide"], end: ["small"], below: ["text"] },
-  caps: { c1: ["small"], c2: ["small"], lines: ["text"] },
-  mini: { start: ["small"], end: ["small"] },
-  split: { dot: ["square"], start: ["small"], center: ["wide"] },
+  pill: { start: S, center: W, end: S, below: T, edge: F },
+  card: { body: ["text", "wide"], footL: S, footR: S, edge: ["edge", "frame"] },
+  bead: { core: SQ, edge: F },
+  stack: { top: TL, bottom: TL, edge: F },
+  island: { start: S, center: W, end: S, below: T, edge: F },
+  caps: { c1: S, c2: S, lines: T },
+  mini: { start: S, end: S, edge: F },
+  split: { dot: SQ, start: S, center: W },
   // The rim always draws the voice as ticks (OverlayRing.tsx); the hole is the only place for parts.
-  ring: { hole: ["small"] },
+  ring: { hole: S },
   // The band continues the camera notch sideways: the level in the left ear, the recording sign and timer in the right.
-  notch: { earL: ["small"], earR: ["small"] },
+  notch: { earL: S, earR: S },
 };
 
 export const ELEMENTS = ["level", "timer", "rec", "mode", "draft", "limit", "words", "pace", "engine", "label", "target"] as const;
 export type ElementType = typeof ELEMENTS[number];
 
 const ALL_SMALL: readonly RegionKind[] = ["small", "wide", "square", "tall"];
+const SWT: readonly RegionKind[] = ["small", "wide", "tall"];
 export const DRAWINGS: { [T in ElementType]: Record<string, readonly RegionKind[]> } = {
   level: {
-    bars: ["small", "wide"], wave: ["small", "wide"], qbars: ["small", "wide"], scope: ["small", "wide"],
-    ascii: ["small", "wide"], caps: ALL_SMALL, matrix: ALL_SMALL, segments: ALL_SMALL,
-    ring: ["small", "wide", "square", "tall"], beam: ["edge"],
-    dorb: ["square", "tall"], tide: ["small", "wide"], static: ["small", "wide"], halftone: ["small", "wide"],
-    glitch: ["small", "wide"], lava: ["small", "wide"], cols: ["small", "wide"],
+    bars: SW, wave: SW, qbars: SW, scope: SW,
+    ascii: SW, caps: ALL_SMALL, matrix: ALL_SMALL, segments: ALL_SMALL,
+    ring: ALL_SMALL, beam: ["edge"], dither: F,
+    dorb: ["square", "tall"], tide: SW, static: SW, halftone: SW,
+    glitch: SW, lava: SW, cols: SW,
   },
   timer: {
-    capsule: ["small", "wide"], plain: ["small", "wide", "tall"], big: ["wide", "tall"],
-    seg: ["small", "wide"], flip: ["small", "wide"], led: ["small", "wide"], glyph: ["small", "wide"], binary: ["small", "wide"],
+    capsule: SW, plain: SWT, big: ["wide", "tall"],
+    seg: SW, flip: SW, led: SW, glyph: SW, binary: SW,
   },
-  rec: { dot: ["small", "wide", "tall", "square"], label: ["small", "wide"], REC: ["small", "wide", "tall"] },
-  mode: { chip: ["wide"], short: ["small", "wide", "tall"] },
-  draft: { tail: ["text"], plain: ["text"], decode: ["text"] },
+  rec: { dot: ALL_SMALL, label: SW, REC: SWT },
+  mode: { chip: W, short: SWT },
+  draft: { tail: T, plain: T, decode: T },
   limit: { ring: ["square", "small"] },
-  words: { count: ["small"] },
-  pace: { rate: ["small"] },
-  engine: { chip: ["small"] },
-  label: { text: ["small", "wide"] },
-  target: { app: ["small", "wide"] },
+  words: { count: S },
+  pace: { rate: S },
+  engine: { chip: S },
+  label: { text: SW },
+  target: { app: SW },
 };
 export const DEFAULT_DRAW: Record<ElementType, string> = {
   level: "bars", timer: "capsule", rec: "dot", mode: "chip", draft: "tail",
@@ -114,14 +126,14 @@ export const DEFAULT_MATRIX: RecipeMatrix = { speech: "rings", process: "perimet
 
 /** What the overlay shows while the text is decoded and polished: a sign
  *  (or none), a light running along the stroke, the word, and their pace. */
-export const PROCESS_DRAWS = ["dots", "arc", "matrix", "cursor", "none", "decode", "waves", "scan", "bar", "halftone"] as const;
+export const PROCESS_DRAWS = ["dots", "arc", "matrix", "cursor", "none", "decode", "waves", "scan", "bar", "halftone", "dither"] as const;
 export type ProcessDraw = typeof PROCESS_DRAWS[number];
-/** Drawings that need a row to run in: the compact shells and the caption chip give them too little room. */
-const PROCESS_ROW_SHELLS: Partial<Record<ProcessDraw, readonly Shell[]>> = {
-  decode: ["pill", "island", "card"], bar: ["pill", "card"],
+/** Drawings that only fit certain shells: row animations need a text row, and the pixel highlight needs a single rounded perimeter. */
+const PROCESS_SHELLS: Partial<Record<ProcessDraw, readonly Shell[]>> = {
+  decode: ["pill", "island", "card"], bar: ["pill", "card"], dither: PIXEL_HIGHLIGHT_SHELLS,
 };
 export const processDraws = (shell: Shell): readonly ProcessDraw[] =>
-  PROCESS_DRAWS.filter((draw) => PROCESS_ROW_SHELLS[draw]?.includes(shell) ?? true);
+  PROCESS_DRAWS.filter((draw) => PROCESS_SHELLS[draw]?.includes(shell) ?? true);
 /** The processing drawing a shell can have that is closest to `draw`. */
 export const fitProcessDraw = (shell: Shell, draw: ProcessDraw, fallback: ProcessDraw): ProcessDraw =>
   processDraws(shell).includes(draw) ? draw : fallback;
@@ -158,10 +170,12 @@ export type Recipe = {
 /** The processing a recipe showed before it was a choice of its own, so a
  *  recipe saved without it keeps its look. Pixel motion had no running light. */
 export function defaultProcessing(recipe: Pick<Recipe, "shell" | "slots" | "draw" | "motion">): RecipeProcessing {
+  const pixelLevel = recipe.draw.level === "dither" && regionOf(recipe, "level") !== null;
   const draw = recipe.draw.level === "matrix" && regionOf(recipe, "level") ? "matrix"
+    : pixelLevel && PIXEL_HIGHLIGHT_SHELLS.includes(recipe.shell) ? "dither"
     : recipe.motion === "pixel" ? "cursor"
     : COMPACT_SHELLS.includes(recipe.shell) ? "arc" : "dots";
-  return { draw, edge: recipe.motion !== "pixel", words: true, speed: "normal" };
+  return { draw, edge: !pixelLevel && recipe.motion !== "pixel", words: true, speed: "normal" };
 }
 export type OverlaySize = "s" | "m" | "l";
 

@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Icon } from "../components/Icon";
 import { dissolveAllowed, useShellDissolve } from "./shellDissolve";
 import { t } from "../i18n";
@@ -8,7 +8,7 @@ import { sampleFigures, type SceneFigures } from "./recordingFigures";
 import type { SmokeFrame } from "./fillPainters";
 import type { LevelSource } from "./levelSource";
 import {
-  COMPACT_SHELLS, FONT_SCALE, NOTCH_EAR, PROCESS_PACE, SHELL_LAYOUT, SHELL_REGIONS, WINDOW_SIZE, firstKind, recipeLayout, regionOf, shellRadius, shellSize,
+  COMPACT_SHELLS, FONT_SCALE, NOTCH_EAR, PROCESS_PACE, SHELL_LAYOUT, SHELL_REGIONS, WINDOW_SIZE, firstKind, processDraws, recipeLayout, regionOf, shellRadius, shellSize,
   type ElementType, type NotchFit, type OverlaySize, type Recipe, type ScenePhase, type Shell,
 } from "./overlayRecipe";
 import "./overlay.css";
@@ -48,6 +48,9 @@ export type SceneProps = {
   still?: boolean;
 };
 
+const PillHighlightLazy = lazy(() => import("./PillHighlight").then((m) => ({ default: m.PillHighlight }))
+  .catch(() => ({ default: () => <></> })));
+
 /** How much of the shell's side a status sign takes when the shell is compact. */
 const SIGN_SCALE: Partial<Record<Shell, number>> = { mini: 0.8, ring: 0.42, notch: 0.7 };
 /** How many characters of the decoding text fit a shell's status row. */
@@ -56,7 +59,7 @@ const DECODE_CHARS: Partial<Record<Shell, number>> = { island: 14, card: 30 };
 export function OverlayScene(props: SceneProps) {
   const { recipe, size, phase, streaming, source, interactive, still } = props;
   const shown = props.shown ?? true;
-  const needsText = props.needsText ?? phase === "error";
+  const needsText = props.needsText ?? false;
   const draftOpen = phase === "recording" && streaming && recipe.slots.below === "draft";
   const layout = recipeLayout(recipe, draftOpen, needsText);
   const [shellWidth, shellHeight] = shellSize(recipe, size, layout, phase, shown, props.notch);
@@ -113,23 +116,44 @@ export function OverlayScene(props: SceneProps) {
 
   const sharp = recipe.style.radius === "sharp";
   const { processing } = recipe;
+  const hasPixelLevel = recipe.slots.edge === "level" && recipe.draw.level === "dither";
+  const hasPixelProcess = processing.draw === "dither" && processDraws(recipe.shell).includes("dither");
+  const [longProcessing, setLongProcessing] = useState(false);
+  useEffect(() => {
+    setLongProcessing(false);
+    if (phase !== "processing" || !hasPixelProcess || still) return;
+    const timer = window.setTimeout(() => setLongProcessing(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [phase, hasPixelProcess, still]);
   let status: ReactNode = null;
   if (phase === "processing") {
     const sign = compact && !needsText;
     const decode = processing.draw === "decode";
     // The decoding scrambles the draft, or the status word while there is none.
     const decoded = props.draft.trim() || (typeof props.status === "string" ? props.status : "");
-    const lead = processing.draw === "none" ? null : <ProcessLead draw={processing.draw} matrix={recipe.matrix} sharp={sharp}
+    const lead = processing.draw === "none" || processing.draw === "dither" ? null : <ProcessLead draw={processing.draw} matrix={recipe.matrix} sharp={sharp}
       pace={PROCESS_PACE[processing.speed]} size={sign ? Math.round(box * (SIGN_SCALE[recipe.shell] ?? 0.62)) : Math.round(rowHeight * 0.5)}
       wide={!sign} text={decoded} chars={DECODE_CHARS[recipe.shell] ?? 26} still={still}/>;
-    // Without the word on screen, the status still reaches a screen reader.
-    status = <>{lead}<span className={!sign && processing.words && !decode ? "ovs-lbl" : "sr-only"}>{props.status}</span></>;
+    // With the pixel highlight, keep short processing clean and materialize a note only if it runs past 5 s.
+    if (hasPixelProcess) {
+      const waitingText = typeof props.status === "string" && /\d/.test(props.status) ? props.status : t("Обработка продолжается");
+      status = longProcessing && !sign && processing.words
+        ? <span className="ovs-lbl ovs-lbl--pxreveal">{waitingText}</span>
+        : <span className="sr-only">{props.status}</span>;
+    } else {
+      // Without the word on screen, the status still reaches a screen reader.
+      status = <>{lead}<span className={!sign && processing.words && !decode ? "ovs-lbl" : "sr-only"}>{props.status}</span></>;
+    }
   } else if (phase === "pasted") {
     const sign = compact && !needsText;
     // An LLM warning always keeps its words: it is the reason the note needs text.
     status = <><CheckMark big={sign}/><span className={!sign && (recipe.pasted.words || needsText) ? "ovs-lbl ovs-lbl--ok" : "sr-only"}>{props.status}</span></>;
   } else if (phase === "error") {
-    status = <span className="ovs-lbl ovs-lbl--err">{props.status}</span>;
+    const sign = compact && !needsText && recipe.shell !== "mini";
+    const shortError = t("Ошибка");
+    status = sign
+      ? <><Icon name="x" size={18} className="ovs-lbl--err"/><span className="sr-only">{props.status}</span></>
+      : <><span className="ovs-lbl ovs-lbl--err">{shortError}</span>{props.status !== shortError && <span className="sr-only">{props.status}</span>}</>;
   }
   // Keyed by phase: each new status enters on its own instead of swapping its words in place.
   const stl = <div key={phase} className="ovs-stl" role={phase === "recording" ? undefined : "status"}>{status}</div>;
@@ -148,10 +172,9 @@ export function OverlayScene(props: SceneProps) {
   // The band continues the black of the camera notch, so it ignores the fill; the error row is an ordinary pill.
   const band = recipe.shell === "notch" && layout === "notch";
   const fill = band ? "black" : recipe.style.fill;
-  const layers = <><FillLayers fill={fill} texture={recipe.style.texture} source={source} phase={phase} shown={shown} still={still}/><div className="ovs-gfx"/><div className="ovs-bb"/><div className="ovs-flash"/></>;
-
-  // The corner radius of the shell's own skin; the split and the ring give each skin theirs.
   const radius = shellRadius(recipe, size);
+  const layers = <><FillLayers fill={fill} texture={recipe.style.texture} source={source} phase={phase} shown={shown} still={still}/><div className="ovs-gfx"/>{!hasPixelProcess && <div className="ovs-bb"/>}<div className="ovs-flash"/></>;
+
   const ringShape = recipe.shell === "ring" && layout === "ring";
   const skinless = recipe.shell === "caps" || recipe.shell === "split" || recipe.shell === "ring" || band;
 
@@ -201,12 +224,19 @@ export function OverlayScene(props: SceneProps) {
     else content = <>{R("top")}{R("bottom")}{stl}{close}</>;
     body = <>{layers}<div className="ovs-edgefx">{recipe.slots.edge ? element("edge") : null}</div><div className="ovs-content">{content}</div></>;
   }
-  const ghosts = interactive
-    ? ["below", "edge"].filter((region) => regions[region]).map((region) => {
+  const ghostRegions = interactive ? ["below", "edge"].filter((region) => regions[region]) : [];
+  const ghosts = ghostRegions.length
+    ? <div className="ovs-ghosts">{ghostRegions.map((region) => {
       const attrs = target(region);
-      return <div key={region} {...attrs} className={`ovs-ghost ovs-ghost-${region}${attrs.className ? ` ${attrs.className}` : ""}`}>{interactive.ghosts[region]}</div>;
-    })
+      return <div key={region} {...attrs} className={`ovs-ghost ovs-ghost-${region}${attrs.className ? ` ${attrs.className}` : ""}`}>{interactive!.ghosts[region]}</div>;
+    })}</div>
     : null;
+  const showPixelHighlight = shown && (
+    (phase === "recording" && hasPixelLevel) ||
+    (phase === "processing" && hasPixelProcess) ||
+    (phase === "pasted" && !needsText && (hasPixelProcess || (!!still && hasPixelLevel))) ||
+    (phase === "error" && (hasPixelLevel || hasPixelProcess))
+  );
   const timerless = !regionOf(recipe, "timer");
 
   return <div ref={rootRef} className={`ovs${still ? " ovs--still" : ""}`}
@@ -225,6 +255,11 @@ export function OverlayScene(props: SceneProps) {
       } as CSSProperties}>
       {recipe.shell === "caps" ? <div className="ovs-chip-radius" style={{ "--ovs-radius": `${shellRadius(recipe, size)}px` } as CSSProperties}>{body}</div> : body}
     </div>
+    {showPixelHighlight &&
+      <Suspense fallback={null}>
+        <PillHighlightLazy width={shellWidth} height={shellHeight} radius={radius} phase={phase} pace={PROCESS_PACE[processing.speed]}
+          source={source} shellRef={surfaceRef} quiet={recipe.motion === "quiet"} still={still}/>
+      </Suspense>}
     {ghosts}
     <div className="ovs-limitb"><span className="ovs-dot"/><span className="ovs-tt">{props.timer}</span></div>
   </div>;

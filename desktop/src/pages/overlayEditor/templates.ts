@@ -18,6 +18,7 @@ const flat = { stroke: "hair", fill: "black", glow: "0" } as const;
  *  overlay card and are meant to look clearly different from each other. */
 export const SYSTEM_TEMPLATES = {
   pill: recipe("pill", { start: "timer", center: "level", below: "draft" }, {}, {}, "soft"),
+  glint: recipe("pill", { center: "timer", edge: "level", below: "draft" }, { level: "dither", timer: "plain" }, { fill: "black", glow: "0" }, "soft"),
   bead: recipe("bead", { core: "level" }, { level: "ring" }, {}, "soft"),
   glow: recipe("card", { body: "draft", footL: "timer", edge: "level" }, { level: "beam", timer: "plain" }, { glow: "0" }, "soft"),
   square: recipe("bead", { core: "level" }, { level: "matrix" }, { radius: "sharp", ...flat }, "pixel", { speech: "rings", process: "perimeter", density: 7 }),
@@ -35,7 +36,7 @@ export type SystemTemplate = keyof typeof SYSTEM_TEMPLATES;
 export const QUICK_TEMPLATES: SystemTemplate[] = ["pill", "bead", "glow", "square"];
 
 export const systemTemplateNames = (): Record<SystemTemplate, string> => ({
-  pill: t("Пилюля"), bead: t("Бусина"), glow: t("Сияние"), plank: t("Планка"), square: t("Квадрат"),
+  pill: t("Пилюля"), glint: t("Блик"), bead: t("Бусина"), glow: t("Сияние"), plank: t("Планка"), square: t("Квадрат"),
   stack: t("Стопка"), scope: t("Осциллограф"), caps: t("Субтитры"), term: t("Терминал"), mini: t("Мини"),
   split: t("Двойка"), ring: t("Кольцо"), notch: t("Чёлка"),
 });

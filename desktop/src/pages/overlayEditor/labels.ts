@@ -12,7 +12,7 @@ export const shellNames = (): Record<Shell, string> => ({
 
 export const processNames = (): Record<ProcessDraw, string> => ({
   dots: t("Точки"), arc: t("Дуга"), matrix: t("Матрица"), cursor: t("Курсор"), none: t("Нет"),
-  decode: t("Расшифровка"), waves: t("Волны"), scan: t("Скан"), bar: t("Полоса"), halftone: t("Растр"),
+  decode: t("Расшифровка"), waves: t("Волны"), scan: t("Скан"), bar: t("Полоса"), halftone: t("Растр"), dither: t("Пиксельный блик"),
 });
 
 export const processSpeedNames = (): Record<ProcessSpeed, string> => ({
@@ -57,7 +57,7 @@ export const cancelShowNames = (): Record<RecipeCancel["show"], string> => ({ ho
 export const drawNames = (): Record<ElementType, Record<string, string>> => ({
   level: {
     bars: t("Столбики"), wave: t("Волна"), qbars: t("Пиксели"), scope: t("Осциллограф"), ascii: t("Символы"),
-    caps: t("Капсулы"), matrix: t("Матрица"), segments: t("Сегменты"), ring: t("Кольцо"), beam: t("Свечение по краю"),
+    caps: t("Капсулы"), matrix: t("Матрица"), segments: t("Сегменты"), ring: t("Кольцо"), beam: t("Свечение по краю"), dither: t("Пиксельный блик"),
     dorb: t("Сфера из пикселей"), tide: t("Прилив"), static: t("Помехи"), halftone: t("Растр"), glitch: t("Глитч"), lava: t("Лава"), cols: t("Столбцы символов"),
   },
   timer: {
@@ -85,7 +85,7 @@ export const regionNames = (): Record<string, string> => ({
 
 export const kindPlaces = (): Record<RegionKind, string> => ({
   small: t("места по бокам"), wide: t("широкий центр"), text: t("строку текста"),
-  square: t("ядро бусины"), tall: t("стопку"), edge: t("край карточки"),
+  square: t("ядро бусины"), tall: t("стопку"), edge: t("край карточки"), frame: t("край корпуса"),
 });
 
 export const styleNames = (): { [K in keyof RecipeStyle]: [string, Record<RecipeStyle[K], string>] } => ({
