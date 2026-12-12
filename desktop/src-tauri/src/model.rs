@@ -8,7 +8,11 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+// sottoctl uses the static catalog for language selection without the model
+// cache, runtime or Tauri commands. Tauri sets cfg(desktop) for the app.
+#[cfg(desktop)]
 use sha2::Digest;
+#[cfg(desktop)]
 use tauri::{AppHandle, Emitter};
 
 const MIN_VALID_MODEL_BYTES: u64 = 10 * 1024 * 1024;
@@ -1349,6 +1353,7 @@ fn definition(model_id: &str) -> Result<&'static ModelDefinition, String> {
 const LEGACY_CACHE_DIR: &str = "whisper-desktop";
 const CACHE_DIR: &str = "sotto";
 
+#[cfg(desktop)]
 pub fn models_dir() -> Result<PathBuf, String> {
     if let Some(dir) = crate::portable::data_dir() {
         return Ok(dir.join("models"));
@@ -1377,6 +1382,7 @@ pub(crate) fn default_models_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(desktop)]
 pub fn model_path(model_id: &str) -> Result<PathBuf, String> {
     if let Ok(model) = definition(model_id) {
         return Ok(models_dir()?.join(format!("ggml-{}.bin", model.file_stem)));
@@ -1408,6 +1414,7 @@ pub fn model_engine(model_id: &str) -> Result<ModelEngine, String> {
 /// and TDT aborts the whole process on ten. TDT v2 drops repeated phrases from
 /// a two-minute window, so it stays with the others at the short-utterance
 /// length they were trained on.
+#[cfg(desktop)]
 pub fn fragment_seconds(model_id: &str) -> usize {
     match normalize_model_id(model_id) {
         Ok("parakeet-tdt-v3" | "parakeet-ultra") => 120,
@@ -1450,6 +1457,7 @@ pub fn model_supports_language(model_id: &str, language: &str) -> bool {
     model_languages(model_id).is_none_or(|languages| languages.contains(&language))
 }
 
+#[cfg(desktop)]
 pub fn model_load_spec(model_id: &str, use_gpu: bool) -> Result<ModelLoadSpec, String> {
     let engine = model_engine(model_id)?;
     if engine == ModelEngine::Whisper {
@@ -1519,6 +1527,7 @@ fn local_model_stem(model_id: &str) -> Result<&str, String> {
 /// Returns them sorted by id so the model list has a stable order. A models
 /// directory that cannot be read yields an empty list — a missing directory
 /// is the normal first-run state, not an error worth surfacing.
+#[cfg(desktop)]
 fn discover_local_models() -> Vec<(String, u64)> {
     match models_dir() {
         Ok(dir) => discover_local_models_in(&dir),
@@ -1526,6 +1535,7 @@ fn discover_local_models() -> Vec<(String, u64)> {
     }
 }
 
+#[cfg(desktop)]
 fn discover_local_models_in(dir: &Path) -> Vec<(String, u64)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -1588,6 +1598,7 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+#[cfg(desktop)]
 pub fn is_model_file_ready(path: &Path) -> bool {
     path.is_file()
         && path
@@ -1596,6 +1607,7 @@ pub fn is_model_file_ready(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
+#[cfg(desktop)]
 pub fn is_downloaded(model_id: &str) -> bool {
     match model_engine(model_id) {
         Ok(ModelEngine::Whisper) => model_path(model_id)
@@ -1606,6 +1618,7 @@ pub fn is_downloaded(model_id: &str) -> bool {
     }
 }
 
+#[cfg(desktop)]
 fn bundle_is_ready(model_id: &str) -> bool {
     let Ok(dir) = models_dir() else {
         return false;
@@ -1615,6 +1628,7 @@ fn bundle_is_ready(model_id: &str) -> bool {
 
 /// Path-closed variant of [`bundle_is_ready`]: tests the readiness check
 /// against an explicit models root without touching `models_dir()`.
+#[cfg(desktop)]
 fn bundle_is_ready_at(model_id: &str, root: &Path) -> bool {
     let Ok(entry) = bundle_manifest_entry(model_id) else {
         return false;
@@ -1632,10 +1646,12 @@ fn bundle_is_ready_at(model_id: &str, root: &Path) -> bool {
 /// Validate a closed-registry bundle immediately before crossing the Sherpa
 /// C FFI boundary. This is intentionally synchronous and hash-based: an
 /// invalid ONNX graph can throw a foreign C++ exception that Rust cannot catch.
+#[cfg(desktop)]
 pub fn verify_bundle_files(model_id: &str) -> Result<(), String> {
     verify_bundle_files_at(model_id, &models_dir()?)
 }
 
+#[cfg(desktop)]
 fn verify_bundle_files_at(model_id: &str, root: &Path) -> Result<(), String> {
     let entry = bundle_manifest_entry(model_id)?;
     let dir = root.join(entry.directory_name);
@@ -1660,6 +1676,7 @@ fn verify_bundle_files_at(model_id: &str, root: &Path) -> Result<(), String> {
 /// The check goes from cheap to expensive: presence, then size, and only then
 /// the hash. Size rejects a truncated download without reading two hundred
 /// megabytes.
+#[cfg(desktop)]
 fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(), String> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| format!("MODEL_MISSING: {}: {error}", path.display()))?;
@@ -1702,10 +1719,12 @@ fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(),
 /// final directory; `false` means the caller should download a fresh bundle.
 /// This helper is intentionally path-closed and is run off the async runtime
 /// by the download command.
+#[cfg(desktop)]
 pub fn recover_bundle_if_needed(model_id: &str) -> Result<bool, String> {
     recover_bundle_if_needed_at(model_id, &models_dir()?)
 }
 
+#[cfg(desktop)]
 fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, String> {
     let entry = bundle_manifest_entry(model_id)?;
     let final_dir = root.join(entry.directory_name);
@@ -1732,6 +1751,7 @@ fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, Stri
 /// Keeping this operation separate from verification lets the download command
 /// recover from an incomplete final directory (for example after a power
 /// loss) while still refusing to touch arbitrary user files.
+#[cfg(desktop)]
 pub fn remove_bundle_path(path: &Path) -> Result<bool, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -1772,6 +1792,7 @@ pub fn quantization_of(file_name: &str) -> Option<&'static str> {
         .find(|tag| file_name.contains(tag))
 }
 
+#[cfg(desktop)]
 pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<ModelInfo> {
     let selected = normalize_model_id(selected).unwrap_or(selected);
     let catalogue = MODELS.iter().map(|model| ModelInfo {
@@ -1870,6 +1891,7 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
 /// The id of an own file is its file stem, validated by `local_model_stem`
 /// through `model_path`, so nothing outside the models directory is
 /// reachable from here.
+#[cfg(desktop)]
 pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
     // Every sherpa family lives in a bundle directory, not in a `.bin` file.
     // Asking the engine rather than naming one family keeps a model added to
@@ -1897,6 +1919,7 @@ pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
 /// Delegates to [`list_model_infos`] which returns `Vec<ModelInfo>` with
 /// `id`, `label`, `size`, `ram`, `recommended`, `downloaded`, and
 /// `selected` fields.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn list_models(
     app: AppHandle,
@@ -1922,6 +1945,7 @@ pub(crate) async fn list_models(
 /// emits `model-loading` then `model-ready` or `model-load-failed`.
 /// Returns `Err` if the model is not downloaded or the engine channel
 /// is closed.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn set_model(
     app: AppHandle,
@@ -1949,6 +1973,7 @@ pub(crate) async fn set_model(
 ///
 /// Returns `true` if the file existed and was deleted, `false` if it
 /// was already absent.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn delete_model(
     app: AppHandle,
@@ -1987,6 +2012,7 @@ pub(crate) async fn delete_model(
     Ok(removed)
 }
 
+#[cfg(desktop)]
 #[cfg(test)]
 mod tests {
     use super::*;

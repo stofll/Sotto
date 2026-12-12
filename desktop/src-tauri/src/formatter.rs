@@ -365,7 +365,7 @@ static TOKEN_BOUNDARY: LazyLock<Regex> =
 // Replacement rule model
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplacementMatchMode {
     Word,
@@ -593,7 +593,7 @@ pub struct ReplacementRuleMatch {
 }
 
 /// Older rules stored pipes as literal text, even in word and phrase modes.
-fn replacement_variants(rule: &ReplacementRule) -> Vec<&str> {
+pub(crate) fn replacement_variants(rule: &ReplacementRule) -> Vec<&str> {
     if rule.split_variants
         && matches!(
             rule.match_,
@@ -645,7 +645,7 @@ fn replacement_regex_source(rule: &ReplacementRule) -> String {
     }
 }
 
-fn replacement_regex(rule: &ReplacementRule) -> Result<Regex, regex::Error> {
+pub(crate) fn replacement_regex(rule: &ReplacementRule) -> Result<Regex, regex::Error> {
     Regex::new(&replacement_regex_source(rule))
 }
 

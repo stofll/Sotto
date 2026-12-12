@@ -302,7 +302,7 @@ fn list_history_page_at(
     policy: RetentionPolicy,
     query: &HistoryQuery,
 ) -> Result<HistoryPageResult, rusqlite::Error> {
-    let conn = crate::db::open_reader(path)?;
+    let conn = query::open_reader(path)?;
     list_history_page_from(&conn, policy, query)
 }
 

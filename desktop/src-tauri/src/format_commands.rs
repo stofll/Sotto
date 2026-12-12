@@ -234,3 +234,72 @@ fn write_text_export(path: &Path, content: &str) -> io::Result<()> {
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
+
+#[tauri::command]
+pub(crate) fn analyze_dictionary(
+    formatting: crate::formatter::TextFormattingConfig,
+) -> crate::dictionaries::DictionaryAnalysis {
+    crate::dictionaries::analyze_dictionary(formatting)
+}
+
+/// Ready-made term sets for the dictionary.
+///
+/// We hand over the id and the words; the set's name is displayed by the
+/// frontend because the name is translatable while the word list is not.
+#[tauri::command]
+pub(crate) fn dictionary_presets() -> Vec<(String, Vec<String>)> {
+    crate::formatter::DICTIONARY_PRESETS
+        .iter()
+        .map(|set| {
+            (
+                set.id.to_string(),
+                set.words.iter().map(|w| w.to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// One built-in parasite word set, as the interface needs it.
+#[derive(serde::Serialize)]
+pub(crate) struct ParasiteSetInfo {
+    id: String,
+    language: String,
+    words: Vec<String>,
+    default_on: bool,
+}
+
+/// How each of `words` is matched, so the set editor can show what a term
+/// reacts to: its reviewed spellings, and whether similar sounds count too.
+#[tauri::command]
+pub(crate) fn term_matching(
+    words: Vec<String>,
+    builtin: bool,
+) -> Vec<crate::formatter::TermMatching> {
+    words
+        .iter()
+        .map(|word| crate::formatter::term_matching(word, builtin))
+        .collect()
+}
+
+/// What one set alone makes of `text`, for the check field in the set editor.
+#[tauri::command]
+pub(crate) fn check_dictionary_text(
+    text: String,
+    words: Vec<String>,
+    builtin: bool,
+) -> Vec<crate::formatter::DictionaryMatch> {
+    crate::formatter::check_terms(&text, words, builtin)
+}
+
+#[tauri::command]
+pub(crate) fn parasite_sets() -> Vec<ParasiteSetInfo> {
+    crate::formatter::PARASITE_PRESETS
+        .iter()
+        .map(|preset| ParasiteSetInfo {
+            id: preset.id.to_string(),
+            language: preset.language.to_string(),
+            words: preset.words.iter().map(|word| word.to_string()).collect(),
+            default_on: preset.default_on,
+        })
+        .collect()
+}

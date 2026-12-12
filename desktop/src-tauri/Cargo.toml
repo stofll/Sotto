@@ -8,6 +8,9 @@ repository = "https://github.com/stofll/Sotto"
 homepage = "https://github.com/stofll/Sotto"
 edition = "2021"
 
+[workspace]
+members = ["sottoctl"]
+
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
 

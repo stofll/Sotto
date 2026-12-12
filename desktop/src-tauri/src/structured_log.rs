@@ -289,44 +289,13 @@ fn total_bytes(path: &Path, keep: usize) -> u64 {
 /// not.
 pub fn redact(input: &str) -> String {
     let mut output = input.to_string();
-    for pattern in REDACT_PATTERNS.iter() {
+    for pattern in crate::redaction::REDACT_PATTERNS.iter() {
         // Replace with a stable placeholder so the rest of the
         // log line stays useful.
         output = pattern.replace_all(&output, "[REDACTED]").into_owned();
     }
     output
 }
-
-use regex::Regex;
-use std::sync::LazyLock;
-
-static REDACT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        // OpenAI / Anthropic API keys.
-        r"sk-[A-Za-z0-9_-]{16,}",
-        r"sk-ant-[A-Za-z0-9_-]{16,}",
-        r"sk-or-[A-Za-z0-9_-]{16,}",
-        r"sk-proj-[A-Za-z0-9_-]{16,}",
-        r"sk-live-[A-Za-z0-9_-]{16,}",
-        r"AIzaSy[A-Za-z0-9_-]{20,}",
-        r"ghp_[A-Za-z0-9]{20,}",
-        // Groq, xAI and Hugging Face tokens, reachable through the
-        // OpenAI-compatible provider.
-        r"gsk_[A-Za-z0-9]{20,}",
-        r"xai-[A-Za-z0-9]{20,}",
-        r"hf_[A-Za-z0-9]{20,}",
-        // Bearer / Basic auth headers.
-        r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}",
-        r"(?i)Basic\s+[A-Za-z0-9+/=]{8,}",
-        // `key = "..."` / `key: "..."` / `key = ...` JSON-ish assignments.
-        r#"(?i)("?api[_-]?key"?\s*[:=]\s*"?)[^"\s,}]+"#,
-        r#"(?i)("?secret"?\s*[:=]\s*"?)[^"\s,}]+"#,
-        r#"(?i)("?password"?\s*[:=]\s*"?)[^"\s,}]+"#,
-    ]
-    .iter()
-    .map(|source| Regex::new(source).expect("valid redact regex"))
-    .collect()
-});
 
 struct BridgeLogger;
 

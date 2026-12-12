@@ -59,6 +59,8 @@ A response rejected by these checks or by excessive word loss is not discarded. 
 
 History, settings, telemetry outbox data, and optional audio recordings are stored locally by the application. To request help, share only the minimum redacted logs needed to reproduce a problem.
 
+The optional [sottoctl command line](cli.md) reads saved dictations on request within your history limits. It uses no telemetry or network service. Its output, search arguments and dictionary drafts may contain private text. Check how your terminal and any agent you use handle this data.
+
 Audio recordings are off by default. When **Settings → Advanced → Save audio recordings** is on, every dictation is kept as a WAV file in the `recordings` folder and can be played from History. The newest 50 are kept unless you choose another limit.
 
 A recording is deleted with its History entry: when you delete the entry, clear History, or the History retention limits remove it. A cancelled dictation's recording is deleted as well. A dictation that produced no text or failed to transcribe has no History entry, so its recording stays in the folder until the recordings limit removes it or you delete it there.

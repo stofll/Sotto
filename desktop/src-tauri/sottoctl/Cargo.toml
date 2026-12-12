@@ -1,0 +1,31 @@
+[package]
+name = "sottoctl"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Only Tauri's build script enables the desktop runtime in the shared catalog.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(desktop)"] }
+
+[[bin]]
+name = "sottoctl"
+path = "../src/sottoctl.rs"
+test = false
+
+[dependencies]
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
+dirs = "6"
+log = "0.4"
+regex = "1"
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+spellbook = "=0.4.2"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Globalization"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSLocale", "NSObject", "NSString"] }

@@ -151,6 +151,7 @@ Product telemetry is off until you allow it: the introduction offers it, and **S
 ## Documentation and contributing
 
 - [Documentation](docs/README.md) — models, platforms, privacy, and troubleshooting.
+- [Local command line](docs/cli.md) — search dictation history, preview corrections and prepare dictionary imports with `sottoctl`.
 - [Development](docs/development.md) — prerequisites and building from source.
 - [Contributing](CONTRIBUTING.md) and [Testing](docs/testing.md) — contributing changes and required checks.
 - [Support](SUPPORT.md) — questions and bug reports; [Security](SECURITY.md) — private vulnerability reporting.
