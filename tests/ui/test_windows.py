@@ -568,6 +568,7 @@ def test_paste_note_says_a_late_answer_is_still_coming(app, page):
 
 
 def test_pixel_pill_listens_circles_and_sheds_its_lit_pixels(app, page):
+    page.clock.install(time="2026-01-01T00:00:00Z")
     recipe = {"shell": "pill", "slots": {"edge": "level"}, "draw": {"level": "dither"}}
     ui = app("overlay", config={"overlay": {"size": "s", "recipe": recipe}})
     ui.emit("recording-started", 19)
@@ -581,28 +582,30 @@ def test_pixel_pill_listens_circles_and_sheds_its_lit_pixels(app, page):
       }
       return { lit, y: y / Math.max(1, lit) };
     }"""
+    page.clock.pause_at("2026-01-01T00:01:00Z")
     ui.emit("audio-level", {"level": 0})
     quiet = canvas.evaluate(pixels)["lit"]
     for _ in range(4):
         ui.emit("audio-level", {"level": 1})
-    page.wait_for_function(
-        f"(el) => ({pixels})(el).lit > {quiet} * 1.4", arg=canvas.element_handle()
-    )
+    page.clock.run_for(112)
+    assert canvas.evaluate(pixels)["lit"] > quiet * 1.4
     ui.emit("recording-stopped", 19)
-    # Let the sweep reach the upper edge before releasing its pixels.
-    page.wait_for_function(
-        f"(el) => ( {pixels} )(el).y < el.height * .4", arg=canvas.element_handle()
-    )
+    # Freeze the sweep at the upper edge before releasing its pixels.
+    for _ in range(40):
+        page.clock.run_for(80)
+        if canvas.evaluate(f"(el) => ({pixels})(el).y < el.height * .4"):
+            break
+    else:
+        pytest.fail("The processing highlight never reached the upper edge")
     ui.emit("paste-done", {"session_id": 19, "length": 16})
     start = canvas.evaluate(pixels)
     assert start["lit"] > 0
-    page.wait_for_function(
-        f"(el) => ({pixels})(el).y > {start['y']} + 3 && ({pixels})(el).lit > 0",
-        arg=canvas.element_handle(),
-    )
-    page.wait_for_function(
-        f"(el) => ({pixels})(el).lit === 0", arg=canvas.element_handle()
-    )
+    # Sample mid-fall even when the CI runner stalls between browser calls.
+    page.clock.run_for(576)
+    falling = canvas.evaluate(pixels)
+    assert falling["lit"] > 0 and falling["y"] > start["y"] + 3
+    page.clock.run_for(448)
+    assert canvas.evaluate(pixels)["lit"] == 0
 
 
 def test_listening_stays_on_lower_edge_and_rotation_keeps_the_tail_attached(app, page):

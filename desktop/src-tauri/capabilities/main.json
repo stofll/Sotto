@@ -73,6 +73,7 @@
     "allow-track-ui-event",
     "allow-transcribe-audio-file",
     "allow-validate-hotkey",
+    "allow-set-hotkey-capture",
     "allow-validate-replacement-rules"
   ]
 }

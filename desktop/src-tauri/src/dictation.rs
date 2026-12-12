@@ -59,12 +59,19 @@ fn native_call<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(crate::panic_msg)?
 }
 
-pub fn start(app: &AppHandle, state: &AppState) -> Result<(), String> {
+pub fn start(app: &AppHandle, state: &AppState) -> Result<u64, String> {
+    start_with_config(app, state, Config::load(app)?)
+}
+
+pub(crate) fn start_with_config(
+    app: &AppHandle,
+    state: &AppState,
+    config: Config,
+) -> Result<u64, String> {
     let requested = Instant::now();
     if let Some(refusal) = crate::refuse_dictation_start(app, state) {
         return Err(refusal.message);
     }
-    let config = Config::load(app)?;
     let selected = crate::config::microphone_selection(config.get("microphone"));
     let _commands = crate::mutex_recover::lock(&state.capture_commands);
     let session_id = state
@@ -113,7 +120,7 @@ pub fn start(app: &AppHandle, state: &AppState) -> Result<(), String> {
         failed(app, state, session_id, &error);
         return Err(error);
     }
-    Ok(())
+    Ok(session_id)
 }
 
 pub fn stop(app: &AppHandle, state: &AppState) -> Result<(), String> {

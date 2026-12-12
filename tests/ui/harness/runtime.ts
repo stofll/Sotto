@@ -16,6 +16,7 @@ const config: ConfigResult = {
     remove_parasites: true, remove_duplicates: true, collapse_phrase_loops: true,
     normalize_ellipsis: false, correct_spelling: true,
     normalize_russian_numbers: false, normalize_dimensions: false, normalize_formulas: false,
+    voice_punctuation: false,
     punctuation_mode: 'automatic',
     split_sentences: true,
     split_paragraphs: true,
@@ -197,7 +198,8 @@ export function install(seed: any = {}) {
       case 'start_microphone_test': case 'stop_microphone_test': case 'set_microphone_test_monitor':
       case 'preview_sound_cue': case 'preview_output_duck': case 'open_diagnostics_folder':
       case 'open_recordings_folder':
-      case 'suspend_hotkey': case 'resume_hotkey': case 'cancel_audio_file':
+      case 'validate_hotkey': return null;
+      case 'set_hotkey_capture': case 'cancel_audio_file':
       case 'track_ui_event': return null;
       default:
         unknown.push(command);

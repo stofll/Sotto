@@ -1,6 +1,6 @@
-import type { ReplacementMatchMode, ReplacementRule } from "../bridge/types";
+import type { ReplacementKind, ReplacementMatchMode, ReplacementRule } from "../bridge/types";
 import { t } from "../i18n";
-import { newReplacementRuleId, replacementRuleKey } from "./replacementRules";
+import { isTemplateRule, newReplacementRuleId, replacementRuleKey, splitReplacementVariants } from "./replacementRules";
 
 export type ReplacementImportPolicy = "skip" | "replace";
 export const MAX_REPLACEMENT_IMPORT_BYTES = 2 * 1024 * 1024;
@@ -21,7 +21,8 @@ export interface ReplacementImportReviewRow extends ReplacementImportRow {
 }
 
 const MATCH_MODES: readonly ReplacementMatchMode[] = ["word", "phrase", "contains", "regex"];
-const RULE_FIELDS = new Set(["id", "find", "replace", "enabled", "match", "case_sensitive", "preserve_case", "usage_count"]);
+const RULE_KINDS: readonly ReplacementKind[] = ["rule", "template"];
+const RULE_FIELDS = new Set(["id", "find", "replace", "enabled", "match", "case_sensitive", "preserve_case", "split_variants", "usage_count", "kind"]);
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -36,7 +37,7 @@ function parseRow(value: unknown, row: number, createId: () => string): Replacem
   if (typeof value.find !== "string" || !find) return invalid(t("Поле find должно содержать непустую строку."));
   if (typeof value.replace !== "string") return invalid(t("Поле replace должно быть строкой; пустая строка удаляет совпадение."));
   if (value.id !== undefined && typeof value.id !== "string") return invalid(t("Поле id должно быть строкой."));
-  for (const field of ["enabled", "case_sensitive", "preserve_case"] as const) {
+  for (const field of ["enabled", "case_sensitive", "preserve_case", "split_variants"] as const) {
     if (value[field] !== undefined && typeof value[field] !== "boolean") {
       return invalid(t("Поле {field} должно быть true или false.", { field }));
     }
@@ -44,24 +45,40 @@ function parseRow(value: unknown, row: number, createId: () => string): Replacem
   if (value.match !== undefined && !MATCH_MODES.includes(value.match as ReplacementMatchMode)) {
     return invalid(t("Поле match: допустимы word, phrase, contains и regex."));
   }
+  if (value.kind !== undefined && !RULE_KINDS.includes(value.kind as ReplacementKind)) {
+    return invalid(t("Поле kind: допустимы rule и template."));
+  }
   if (value.usage_count !== undefined && (!Number.isSafeInteger(value.usage_count) || Number(value.usage_count) < 0)) {
     return invalid(t("Поле usage_count должно быть целым неотрицательным числом."));
   }
   const mode = (value.match ?? "word") as ReplacementMatchMode;
-  if (mode !== "regex" && find === value.replace) return invalid(t("Текст поиска совпадает с заменой."));
+  const caseSensitive = (value.case_sensitive ?? false) as boolean;
+  const search = { find, match: mode, ...(value.split_variants === true ? { split_variants: true } : {}) };
+  if (mode !== "regex") {
+    const variants = splitReplacementVariants(search);
+    if (variants.some((variant) => !variant)) return invalid(t("Пустой вариант поиска около «|»."));
+    const seenVariants = new Set<string>();
+    for (const variant of variants) {
+      const key = caseSensitive ? variant : variant.toLowerCase();
+      if (seenVariants.has(key)) return invalid(t("В поле поиска есть повторяющиеся варианты."));
+      seenVariants.add(key);
+    }
+    if (variants.length === 1 && variants[0] === value.replace) return invalid(t("Текст поиска совпадает с заменой."));
+  }
+  const kind = value.kind === "template" ? "template" : undefined;
   return {
     row,
     find,
     rule: {
       // An exported id belongs to its original list. Allocate once, before review.
       id: createId(),
-      find,
+      ...search,
       replace: value.replace,
       enabled: (value.enabled ?? true) as boolean,
-      match: mode,
-      case_sensitive: (value.case_sensitive ?? false) as boolean,
+      case_sensitive: caseSensitive,
       preserve_case: (value.preserve_case ?? false) as boolean,
       usage_count: (value.usage_count ?? 0) as number,
+      ...(kind ? { kind } : {}),
     },
   };
 }
@@ -93,8 +110,9 @@ export function parseReplacementImport(text: string, createId: () => string = ne
 
 function equivalent(a: ReplacementRule, b: ReplacementRule): boolean {
   return a.replace === b.replace && a.enabled === b.enabled
+    && isTemplateRule(a) === isTemplateRule(b)
     && a.case_sensitive === b.case_sensitive && a.preserve_case === b.preserve_case
-    && (!(a.case_sensitive || a.match === "regex") || a.find.trim() === b.find.trim());
+    && (!(a.case_sensitive || a.match === "regex") || replacementRuleKey(a, true) === replacementRuleKey(b, true));
 }
 
 /** Linear merge: preserve current positions, append new searches in file order.

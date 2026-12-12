@@ -65,6 +65,7 @@ export interface TextFormattingConfig {
   normalize_dimensions: boolean;
   normalize_formulas: boolean;
   punctuation_mode: "automatic" | "no_sentence_breaks" | "none";
+  voice_punctuation?: boolean;
   correct_spelling: boolean;
   split_sentences: boolean;
   split_paragraphs: boolean;
@@ -249,6 +250,7 @@ export type ConfigPatch = Partial<Omit<ConfigResult, "ai_processing">> & {
 export type ConfigChange = ConfigPatch | ((current: ConfigResult) => ConfigPatch);
 
 export type ReplacementMatchMode = "word" | "phrase" | "contains" | "regex";
+export type ReplacementKind = "rule" | "template";
 
 export interface ReplacementRule {
   id: string;
@@ -258,7 +260,9 @@ export interface ReplacementRule {
   match: ReplacementMatchMode;
   case_sensitive: boolean;
   preserve_case: boolean;
+  split_variants?: boolean;
   usage_count: number;
+  kind?: ReplacementKind;
 }
 
 export interface ReplacementRuleValidationError {

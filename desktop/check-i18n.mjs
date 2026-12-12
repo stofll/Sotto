@@ -32,6 +32,7 @@ function walkFiles(dir, out = []) {
 }
 
 const used = new Set();
+const plurals = new Set();
 const bare = [];
 
 for (const file of walkFiles(root)) {
@@ -58,7 +59,10 @@ for (const file of walkFiles(root)) {
       // tPlural(count, ["одна", "две", "пять"]) — the key is joined with |
       if (fn === "tPlural" && second && ts.isArrayLiteralExpression(second)) {
         const forms = second.elements.filter(ts.isStringLiteralLike).map((e) => e.text);
-        if (forms.length === 3) used.add(forms.join("|"));
+        if (forms.length === 3) {
+          used.add(forms.join("|"));
+          plurals.add(forms.join("|"));
+        }
         ts.forEachChild(node, visit);
         return;
       }
@@ -95,12 +99,24 @@ const indexed = JSON.parse(fs.readFileSync("src/i18n/keys.json", "utf8"));
 const staleIndex = indexed.length !== used.size || new Set(indexed).size !== used.size || indexed.some((key) => !used.has(key));
 if (staleIndex) console.error("keys.json is stale; run pnpm i18n:keys");
 
-// The dictionary is read as text: a .ts file cannot be imported from node
-// without a build, and all we need are the top-level keys.
-const enSource = fs.readFileSync("src/i18n/en.ts", "utf8");
+// Parse the dictionary without executing it. Comments and whitespace between
+// a plural key and its value have no effect on the initializer's type.
+const enSource = ts.createSourceFile("en.ts", fs.readFileSync("src/i18n/en.ts", "utf8"), ts.ScriptTarget.Latest);
 const translated = new Set();
-for (const m of enSource.matchAll(/^\s{2}"((?:[^"\\]|\\.)*)":/gm)) {
-  translated.add(JSON.parse(`"${m[1]}"`));
+for (const statement of enSource.statements) {
+  if (!ts.isVariableStatement(statement)) continue;
+  for (const { name, initializer } of statement.declarationList.declarations) {
+    if (!ts.isIdentifier(name) || name.text !== "en" || !initializer || !ts.isObjectLiteralExpression(initializer)) continue;
+    for (const property of initializer.properties) {
+      if (!ts.isPropertyAssignment(property) || !ts.isStringLiteralLike(property.name)) continue;
+      const key = property.name.text;
+      if (plurals.has(key) && !ts.isArrayLiteralExpression(property.initializer)) {
+        console.error(`Expected an array of plural forms for ${key}`);
+        continue;
+      }
+      translated.add(key);
+    }
+  }
 }
 
 const missing = [...used].filter((k) => !translated.has(k)).sort((a, b) => a.localeCompare(b, "ru"));

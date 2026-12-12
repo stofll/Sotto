@@ -48,7 +48,7 @@ export function LanguagePicker({ language, model, models, onConfigChanged }: { l
   // have a dozen each.
   // «Авто» and the language names are built at render time for the current
   // locale, which loads after the first render and changes with the interface.
-  useLocale();
+  const locale = useLocale();
   const options: Array<SelectOption<string>> = [
     { value: "auto", label: t("Авто"), icon: "globe" },
     ...speechLanguages(model, models).map((item) => ({
@@ -57,6 +57,7 @@ export function LanguagePicker({ language, model, models, onConfigChanged }: { l
       meta: item.code.toUpperCase(),
     })),
   ];
-  const value = correction ?? language ?? "ru";
+  const fallback = fallbackLanguage(model, locale) ?? locale;
+  const value = correction ?? (language?.trim() || fallback);
   return <CustomSelect className="custom-select--language" value={value} options={options} searchable inlineMeta onChange={(next) => void onConfigChanged({ language: next })}/>;
 }

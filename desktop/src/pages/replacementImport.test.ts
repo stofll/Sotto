@@ -13,6 +13,10 @@ function current(find: string, replace: string, extra: Partial<ReplacementRule> 
 }
 
 describe("replacement import parsing", () => {
+  it.each(["a||b", "a|a", "|"])("imports literal contains searches like %s", (find) => {
+    expect(parse([{ match: "contains", find, replace: "X" }])[0].rule?.find).toBe(find);
+  });
+
   it("accepts UTF-8 BOM, trims search text and preserves an explicit empty replacement", () => {
     const rows = parseReplacementImport('\uFEFF {"replacement_rules":[{"find":"  убрать  ","replace":""}]}', () => "new");
     expect(rows).toEqual([{ row: 1, find: "убрать", rule: { id: "new", find: "убрать", replace: "", enabled: true, match: "word", case_sensitive: false, preserve_case: false, usage_count: 0 } }]);
@@ -122,5 +126,43 @@ describe("replacement import review", () => {
     expect(new Set(first.rules.map((rule) => rule.id)).size).toBe(2000);
     expect(repeated).toMatchObject({ added: 0, replaced: 0, duplicates: 2000 });
     expect(repeated.rules).toEqual(first.rules);
+  });
+
+  it("keeps literal pipes in legacy imports and compares actual search alternatives", () => {
+    expect(parse({ "a||b": "X" })[0].rule?.find).toBe("a||b");
+    expect(parse([{ find: "a|b", replace: "X", split_variants: "true" }])[0].error).toContain("split_variants");
+    const rows = parse([
+      { find: "a | b", replace: "X", split_variants: true, case_sensitive: true },
+      { find: "a|b", replace: "X", split_variants: true, case_sensitive: true },
+      { find: "a|b", replace: "X" },
+    ]);
+    expect(reviewReplacementImport([], rows, "skip").rows.map(row => row.status)).toEqual(["new", "duplicate", "new"]);
+  });
+
+  it("recognizes reordered alternatives as the same search", () => {
+    const existing = [current("foo | bar", "X", { split_variants: true })];
+    const rows = parse([{ find: "bar|foo", replace: "Y", split_variants: true }]);
+    expect(reviewReplacementImport(existing, rows, "skip")).toMatchObject({ added: 0, conflicts: 1 });
+  });
+
+  it("treats multiline rules as templates with or without a kind field", () => {
+    const rule = { find: "a", replace: "one\ntwo" };
+    const rows = parse([rule, { ...rule, kind: "template" }]);
+    expect(reviewReplacementImport([], rows, "skip")).toMatchObject({ added: 1, duplicates: 1, conflicts: 0 });
+  });
+
+  it("accepts templates and pipe-delimited variants while rejecting empty or duplicate variants", () => {
+    const rows = parse([
+      { split_variants: true, find: "флэр | флейр | флеир", replace: "FLAIR" },
+      { find: "протокол номер один", replace: "Заголовок\n\n  Абзац.", kind: "template" },
+      { split_variants: true, find: "флэр | ", replace: "FLAIR" },
+      { split_variants: true, find: "флэр | ФЛЭР", replace: "FLAIR" },
+      { find: "плохой", replace: "вид", kind: "snippet" },
+    ]);
+    expect(rows[0].rule).toMatchObject({ split_variants: true, find: "флэр | флейр | флеир", replace: "FLAIR" });
+    expect(rows[1].rule).toMatchObject({ find: "протокол номер один", kind: "template" });
+    expect(rows[2].error).toContain("|");
+    expect(rows[3].error).toContain("варианты");
+    expect(rows[4].error).toContain("kind");
   });
 });

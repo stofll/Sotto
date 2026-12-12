@@ -66,6 +66,7 @@ export function modelLanguages(model: ModelInfo | undefined): string[] | null {
 
 /** Whether the model supports this language. `auto` always passes. */
 export function supportsLanguage(model: ModelInfo | undefined, language: string): boolean {
+  language = language.trim();
   if (!language || language === "auto") return true;
   const languages = modelLanguages(model);
   return languages === null || languages.includes(language);

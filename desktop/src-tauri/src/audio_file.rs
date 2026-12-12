@@ -707,7 +707,9 @@ async fn transcribe_file_inner(
             audio_offset: 0,
             speech_timing: crate::vad::SpeechTiming::Ready(None),
             cancel_flag,
-            language: config.and_then(|cfg| cfg.get_string("language")),
+            language: config
+                .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
+                .map(str::to_owned),
             initial_prompt: config.and_then(crate::custom_words_prompt),
             reply: reply_tx,
         }
@@ -827,6 +829,7 @@ mod tests {
             inference_time_ms: 500,
             audio_seconds: 4.0,
             speech_seconds: None,
+            silent_pcm: false,
         };
         let outcome = file_transcription_outcome(
             "local",

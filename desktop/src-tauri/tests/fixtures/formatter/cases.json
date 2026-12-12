@@ -3354,5 +3354,70 @@
     "input": "Оса защищалась, жаля противника. Мне жаля.",
     "expected": "Оса защищалась, жаля противника. Мне жаль.",
     "config": {"language":"ru"}
+  },
+  {
+    "id": "dimensions-pause-comma-between-factors",
+    "category": "dimensions",
+    "input": "Размер 47, на 35 мм",
+    "expected": "Размер 47 х 35 мм.",
+    "config": {"language":"ru","text_formatting":{"normalize_dimensions":true}}
+  },
+  {
+    "id": "dimensions-pause-comma-before-unit",
+    "category": "dimensions",
+    "input": "Размер 47 на 35, мм",
+    "expected": "Размер 47 х 35 мм.",
+    "config": {"language":"ru","text_formatting":{"normalize_dimensions":true}}
+  },
+  {
+    "id": "dimensions-delta-comma-preserved",
+    "category": "dimensions",
+    "input": "Узел 5, на 2 мм меньше",
+    "expected": "Узел 5, на 2 мм меньше.",
+    "config": {"language":"ru","text_formatting":{"normalize_dimensions":true}}
+  },
+  {
+    "id": "dimensions-range-comma-preserved",
+    "category": "dimensions",
+    "input": "От 2 до 5, на 2 мм",
+    "expected": "От 2 до 5, на 2 мм.",
+    "config": {"language":"ru","text_formatting":{"normalize_dimensions":true}}
+  },
+  {
+    "id": "punctuation-none-aa-lowercase-after-removed-break",
+    "category": "punctuation-mode",
+    "input": "Готово. Следующей задачей проверим Москва и API.",
+    "expected": "готово следующей задачей проверим Москва и API",
+    "config": {"language":"ru","text_formatting":{"punctuation_mode":"none","capitalize_sentences":false,"final_punctuation":false}}
+  },
+  {
+    "id": "voice-tochka-in-no-punctuation-mode",
+    "category": "voice-punctuation",
+    "input": "готово точка следующей задачей проверим точка",
+    "expected": "готово. Следующей задачей проверим.",
+    "config": {"language":"ru","text_formatting":{"punctuation_mode":"none","capitalize_sentences":false,"final_punctuation":false,"voice_punctuation":true}},
+    "idempotent": false
+  },
+  {
+    "id": "voice-tochka-preserves-idioms",
+    "category": "voice-punctuation",
+    "input": "Болевая точка и точка зрения",
+    "expected": "болевая точка и точка зрения",
+    "config": {"language":"ru","text_formatting":{"punctuation_mode":"none","capitalize_sentences":false,"final_punctuation":false,"voice_punctuation":true}}
+  },
+  {
+    "id": "replacement-multi-variants",
+    "category": "replacements",
+    "input": "Открыли кубер и кубернетес в кластере.",
+    "expected": "Открыли Kubernetes и Kubernetes в кластере.",
+    "config": {"language":"ru","replacement_rules":[{"id":"r1","split_variants":true,"find":"кубер | кубернетес","replace":"Kubernetes","match":"word","enabled":true}]}
+  },
+  {
+    "id": "replacement-multiline-template",
+    "category": "replacements",
+    "input": "Вывод: норма мрт",
+    "expected": "Вывод: Область осмотра:\n  - без очаговых изменений\n  - контуры ровные",
+    "config": {"language":"ru","replacement_rules":[{"id":"t1","kind":"template","find":"норма мрт","replace":"Область осмотра:\n  - без очаговых изменений\n  - контуры ровные","match":"phrase","enabled":true}]},
+    "idempotent": false
   }
 ]

@@ -2051,7 +2051,7 @@ mod tests {
             (
                 PunctuationMode::None,
                 false,
-                "размеры 8,8 х 3,5 мм Затем проверим",
+                "размеры 8,8 х 3,5 мм затем проверим",
             ),
         ] {
             let mut config = base_config();
@@ -2347,7 +2347,7 @@ mod tests {
         config.output_punctuation = crate::formatter::OutputPunctuation::default();
         assert_eq!(config.output_punctuation.apply(REPLY), REPLY);
         let answer = late.wait().await.expect("answer arrives within the grace");
-        let expected = "размеры 8,8 мм Готово";
+        let expected = "размеры 8,8 мм готово";
         assert_eq!(answer.text, expected);
         assert!(answer.status.used);
         assert!(answer.status.late);

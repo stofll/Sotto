@@ -34,6 +34,14 @@ pub fn set_from_config(config: &Value) {
     LOCALE.store(locale, Ordering::Relaxed);
 }
 
+pub(crate) fn interface_language(config: &Value) -> &'static str {
+    if resolve_locale(config, system_locale().as_deref()) == EN {
+        "en"
+    } else {
+        "ru"
+    }
+}
+
 fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
     match config.get(CONFIG_KEY).and_then(Value::as_str) {
         Some("en") => EN,
@@ -67,13 +75,28 @@ fn system_locale() -> Option<String> {
 
 #[cfg(not(windows))]
 fn system_locale() -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| {
             std::env::var(key)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-        })
+        });
+    // Finder-launched applications may have no POSIX locale environment.
+    #[cfg(target_os = "macos")]
+    if locale.as_deref().is_none_or(|tag| {
+        let language = tag.split('.').next().unwrap_or_default();
+        ["C", "POSIX", "UTF-8"]
+            .iter()
+            .any(|name| language.eq_ignore_ascii_case(name))
+    }) {
+        return objc2_foundation::NSLocale::preferredLanguages()
+            .to_vec()
+            .into_iter()
+            .map(|tag| tag.to_string())
+            .find(|tag| matches!(tag.split(['-', '_']).next(), Some("en" | "ru")));
+    }
+    locale
 }
 
 /// Translate a string. The key is the Russian original.
@@ -210,8 +233,43 @@ fn en(key: &str) -> Option<&'static str> {
         "Не удалось подготовить файл словаря." => "Could not prepare the dictionary file.",
         "Не удалось сохранить файл словаря." => "Could not save the dictionary file.",
         "У правила должно быть заполнено поле поиска." => "The rule must have a search value.",
+        "Пустой вариант поиска около «|»." => "Empty search variant next to “|”.",
+        "В поле поиска есть повторяющиеся варианты." => "The search field contains duplicate variants.",
         "Текст поиска совпадает с заменой." => "The search text and replacement are identical.",
         "Не удалось проверить правила замены." => "Could not validate the replacement rules.",
+        "копирование" => "Copy",
+        "вставка" => "Paste",
+        "вырезание" => "Cut",
+        "отмена действия" => "Undo",
+        "выделение всего текста" => "Select All",
+        "сохранение" => "Save",
+        "открытие файла" => "Open",
+        "новый документ или окно" => "New document or window",
+        "печать" => "Print",
+        "поиск" => "Find",
+        "новая вкладка" => "New tab",
+        "закрытие вкладки или окна" => "Close tab or window",
+        "обновление страницы" => "Reload",
+        "повтор действия" => "Redo",
+        "переключение приложений" => "Switch applications",
+        "блокировка экрана" => "Lock screen",
+        "диспетчер задач" => "Task Manager",
+        "выход из приложения" => "Quit application",
+        "скрытие приложения" => "Hide application",
+        "сворачивание окна" => "Minimize window",
+        "поиск Spotlight" => "Spotlight search",
+        "принудительное завершение приложения" => "Force Quit",
+        "Сочетание занято командой «{action}». Выберите другое." => "This shortcut is used for {action}. Choose another.",
+        "Right Command доступен только на macOS." => "Right Command is only available on macOS.",
+        "Правые модификаторы и кнопки мыши поддерживаются на Windows и macOS." => {
+            "Right-side modifiers and mouse buttons are supported on Windows and macOS."
+        }
+        "Для правых модификаторов и кнопок мыши разрешите Sotto доступ в настройках универсального доступа macOS." => {
+            "For right-side modifiers and mouse buttons, allow Sotto in macOS Accessibility settings."
+        }
+        "Не удалось создать обработчик событий macOS. Проверьте разрешения в Универсальном доступе." => {
+            "Could not create the macOS event listener. Check Accessibility permissions."
+        }
         "провайдер вернул пустой список" => "the provider returned an empty list",
         _ => return None,
     })
@@ -412,11 +470,12 @@ mod tests {
     /// are read by developers and stay in English.
     #[test]
     fn russian_text_reaches_the_user_only_through_t() {
-        const SPEECH_MODULES: [&str; 7] = [
+        const SPEECH_MODULES: [&str; 8] = [
             "formatter.rs",
             "formatter/numbers.rs",
             "formatter/paragraphs.rs",
             "formatter/term_aliases.rs",
+            "formatter/voice_punctuation.rs",
             "ai/fidelity.rs",
             "spelling.rs",
             "ui_text.rs",

@@ -119,6 +119,7 @@ fn channels_accept_all_engine_event_variants() {
                 inference_time_ms: 0,
                 audio_seconds: 0.0,
                 speech_seconds: None,
+                silent_pcm: false,
             }),
         })
         .is_ok());

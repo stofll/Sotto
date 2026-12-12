@@ -297,12 +297,10 @@ pub async fn model_assessments(
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::config::Config::load(&app)?;
         let selected = config.get_string("model").unwrap_or_default();
-        let language = config
-            .get_string("language")
-            .unwrap_or_else(|| "auto".into());
+        let language = crate::config::explicit_language(config.as_value()).unwrap_or("auto");
         let gpu = crate::config::resolve_device(config.as_value()) != "cpu";
         let models = model::list_model_infos(&selected, current.as_deref());
-        Ok(assess(&models, gpu, &language))
+        Ok(assess(&models, gpu, language))
     })
     .await
     .map_err(|_| "PERFORMANCE_UNAVAILABLE".to_owned())?

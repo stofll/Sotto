@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { canonicalHotkeyCombo, defaultHotkey, dependsOnNumLock, formatHotkeyCombo, hotkeyParts, normalizeHotkeyKey } from "./hotkey";
+import {
+  canonicalHotkeyCombo,
+  defaultHotkey,
+  dependsOnNumLock,
+  formatHotkeyCombo,
+  hotkeyParts,
+  isNativeTrigger,
+  mouseTriggerToken,
+  normalizeHotkeyKey,
+  standaloneRightModifierToken,
+} from "./hotkey";
 
 describe("physical hotkey capture", () => {
   it.each([
@@ -78,5 +88,35 @@ describe("hotkey formatting and platform defaults", () => {
     expect(canonicalHotkeyCombo("Control + Super + Q")).toBe("ctrl+cmd+q");
     expect(canonicalHotkeyCombo("shift+cmd+space")).toBe("shift+cmd+space");
     expect(canonicalHotkeyCombo("cmd+shift+space")).toBe("shift+cmd+space");
+  });
+
+  it("maps standalone right modifiers and extra mouse buttons with platform labels", () => {
+    expect(standaloneRightModifierToken({ code: "ControlRight" }, false, true)).toBe("rctrl");
+    expect(standaloneRightModifierToken({ code: "AltRight" }, false, true)).toBe("ralt");
+    expect(standaloneRightModifierToken({ code: "MetaRight" }, false, true)).toBeNull();
+    expect(standaloneRightModifierToken({ code: "MetaRight" }, true, true)).toBe("rcmd");
+    expect(standaloneRightModifierToken({ code: "ControlLeft" }, false, true)).toBeNull();
+    expect(standaloneRightModifierToken({ code: "ShiftRight" }, true, true)).toBeNull();
+    // Disabled on Linux (nativeSupported = false)
+    expect(standaloneRightModifierToken({ code: "ControlRight" }, false, false)).toBeNull();
+    expect(standaloneRightModifierToken({ code: "AltRight" }, false, false)).toBeNull();
+
+    expect(mouseTriggerToken(0, true)).toBeNull();
+    expect(mouseTriggerToken(2, true)).toBeNull();
+    expect(mouseTriggerToken(1, true)).toBe("mousemiddle");
+    expect(mouseTriggerToken(3, true)).toBe("mouse4");
+    expect(mouseTriggerToken(4, true)).toBe("mouse5");
+    expect(mouseTriggerToken(3, false)).toBeNull();
+
+    expect(isNativeTrigger("rctrl")).toBe(true);
+    expect(isNativeTrigger("mouse4")).toBe(true);
+    expect(isNativeTrigger("ctrl+shift+space")).toBe(false);
+
+    expect(hotkeyParts("rctrl", false)).toEqual(["Right Ctrl"]);
+    expect(hotkeyParts("ralt", false)).toEqual(["Right Alt"]);
+    expect(hotkeyParts("ralt", true)).toEqual(["Right Option"]);
+    expect(hotkeyParts("rcmd", true)).toEqual(["Right Cmd"]);
+    expect(hotkeyParts("mouse4", false)).toEqual(["Mouse 4"]);
+    expect(hotkeyParts("mousemiddle", false)).toEqual(["Mouse Middle"]);
   });
 });

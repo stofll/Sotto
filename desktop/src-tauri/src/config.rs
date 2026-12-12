@@ -110,6 +110,55 @@ fn hotkey_from(config: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
 
+pub(crate) fn explicit_language(config: &Value) -> Option<&str> {
+    config
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+/// Keep local formatting in sync with the language shown in Settings.
+pub fn effective_language(config: &Value) -> String {
+    if let Some(lang) = explicit_language(config) {
+        return lang.to_string();
+    }
+    let preferred = crate::ui_text::interface_language(config);
+    if cloud_pipeline(config) {
+        return preferred.to_string();
+    }
+    if let Some(model) = config.get("model").and_then(Value::as_str) {
+        if let Some(languages) = crate::model::model_languages(model) {
+            if !languages.contains(&preferred) {
+                if let Some(first) = languages.first() {
+                    return (*first).to_string();
+                }
+            }
+        }
+    }
+    preferred.to_string()
+}
+
+/// Return a config view guaranteed to carry an explicit `language` for local
+/// formatting steps, without mutating configs that already specify one.
+pub fn with_effective_language(config: &Value) -> std::borrow::Cow<'_, Value> {
+    if config
+        .get("language")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty() && value.trim() == value)
+    {
+        return std::borrow::Cow::Borrowed(config);
+    }
+    let mut owned = config.clone();
+    if let Some(obj) = owned.as_object_mut() {
+        obj.insert(
+            "language".to_string(),
+            Value::String(effective_language(config)),
+        );
+    }
+    std::borrow::Cow::Owned(owned)
+}
+
 /// Accept old numeric indexes as well as persistent device names.
 pub fn microphone_selection(value: Option<Value>) -> Option<String> {
     match value {
@@ -504,13 +553,7 @@ fn validate_speech_route(candidate: &Value) -> Result<(), String> {
     let Some(languages) = crate::model::model_languages(model) else {
         return Ok(());
     };
-    // The language is not stored next to the model — take the first from its
-    // list: that is exactly the one the settings will switch to on their own.
-    let language = candidate
-        .get("language")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| languages.first().copied().unwrap_or("auto"));
-    if crate::model::model_supports_language(model, language) {
+    if crate::model::model_supports_language(model, &effective_language(candidate)) {
         return Ok(());
     }
     Err(crate::model::language_unsupported_message(languages))
@@ -552,6 +595,13 @@ fn persist_patch(
     }
     let mut candidate = current.clone();
     candidate.apply_merge_patch(patch)?;
+    // The model being downloaded during onboarding may not be the active route yet.
+    if patch["onboarding_completed"] == true {
+        candidate.set(
+            "language",
+            Value::String(effective_language(candidate.as_value())),
+        )?;
+    }
     if let Some(legacy) = patch
         .get("replacements")
         .filter(|_| replacement_baseline.is_some())
@@ -657,9 +707,7 @@ fn save_config_locked(
         {
             return Ok(());
         }
-        let language = candidate
-            .get_string("language")
-            .unwrap_or_else(|| "ru".to_string());
+        let language = effective_language(candidate.as_value());
         let loaded_model = crate::mutex_recover::lock(&state.engine_current_model).clone();
         match loaded_model.as_deref() {
             Some(model) if !crate::model::model_supports_language(model, &language) => {
@@ -1885,6 +1933,107 @@ mod tests {
         assert_eq!(
             crate::overlay_preferences::OverlayPreferences::from_config(&reset).size,
             "m"
+        );
+    }
+
+    #[test]
+    fn explicit_language_preserves_auto_and_leaves_an_unset_recognizer_unset() {
+        assert_eq!(
+            explicit_language(&json!({"language":" auto "})),
+            Some("auto")
+        );
+        assert_eq!(explicit_language(&json!({"language":" en "})), Some("en"));
+        assert_eq!(explicit_language(&json!({"language":" "})), None);
+        assert_eq!(explicit_language(&json!({"ui_language":"ru"})), None);
+    }
+
+    #[test]
+    fn completing_onboarding_uses_active_route_even_during_another_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for (mode, expected) in [("local", "en"), ("cloud", "ru")] {
+            let config = json!({"model":"small.en","onboarding_model":"turbo","ui_language":"ru","language":"  ","ai_processing":{"pipeline_mode":mode}});
+            fs::write(&path, config.to_string()).unwrap();
+            let saved = with_locked_config(&path, |current, path| {
+                persist_patch(
+                    current,
+                    path,
+                    &json!({"onboarding_completed":true}),
+                    None,
+                    |_| Ok(()),
+                    |_, _| unreachable!(),
+                )
+            })
+            .unwrap();
+            assert_eq!(saved.as_value()["language"], expected);
+        }
+        assert_eq!(
+            with_effective_language(&json!({"language":" ru "}))["language"],
+            "ru"
+        );
+    }
+
+    #[test]
+    fn effective_language_resolves_fresh_install_defaults_and_preserves_explicit_choice() {
+        assert_eq!(effective_language(&json!({"ui_language":"ru"})), "ru");
+        assert_eq!(
+            effective_language(&json!({"ui_language":"ru","model": "gigaam-v4"})),
+            "ru"
+        );
+        assert_eq!(
+            effective_language(&json!({"ui_language": "en", "model": "gigaam-v4"})),
+            "en"
+        );
+        assert_eq!(effective_language(&json!({"model": "small.en"})), "en");
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            assert_eq!(
+                effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),
+                "ru"
+            );
+            assert_eq!(
+                effective_language(&json!({"ui_language": "ru", "model": "sense-voice"})),
+                "zh"
+            );
+        }
+        assert_eq!(
+            effective_language(&json!({"ui_language": "en", "language": "ru"})),
+            "ru"
+        );
+        assert_eq!(effective_language(&json!({"language": "auto"})), "auto");
+
+        let fresh = json!({
+            "ui_language": "ru",
+            "model": "gigaam-v4",
+            "text_formatting": { "normalize_dimensions": true }
+        });
+        let resolved = with_effective_language(&fresh);
+        assert_eq!(resolved["language"], "ru");
+        assert_eq!(
+            crate::formatter::format_with_config_value(&resolved, "на площади 47 на 35 мм"),
+            "На площади 47 х 35 мм."
+        );
+    }
+
+    #[test]
+    fn cloud_formatting_ignores_dormant_model_language() {
+        let config = json!({"ui_language":"ru", "model":"small.en",
+            "ai_processing":{"pipeline_mode":"cloud"}, "text_formatting":{"normalize_dimensions":true}});
+        assert_eq!(
+            crate::formatter::format_with_config_value(
+                &with_effective_language(&config),
+                "47 на 35 мм"
+            ),
+            "47 х 35 мм."
+        );
+    }
+
+    #[test]
+    fn missing_language_follows_system_interface_locale() {
+        let config = json!({});
+        assert_eq!(
+            effective_language(&config),
+            crate::ui_text::interface_language(&config)
         );
     }
 }

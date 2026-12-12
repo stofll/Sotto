@@ -54,12 +54,12 @@ export function SettingsPage({ config, microphones, microphonesLoading = false, 
           <div className="capture-row">
             <div className="set-cell">
               <SetLabel title={t("Горячая клавиша")} hint={t("Диктовка. Пойдёт ли текст в LLM, решает режим обработки на вкладке «ИИ».")}/>
-              <HotkeyDisplay hotkey={config?.hotkey} fallback={DEFAULT_HOTKEY} onConfigChanged={onConfigChanged}/>
+              <HotkeyDisplay recordingMode={config?.recording_mode} hotkey={config?.hotkey} fallback={DEFAULT_HOTKEY} onConfigChanged={onConfigChanged}/>
             </div>
             <div className="vrule"/>
             <div className="set-cell">
               <SetLabel title={t("Режим записи")} hint={t("Переключение\nНажмите горячую клавишу, чтобы начать запись, и нажмите снова, чтобы закончить. Удобно для длинной диктовки.\n\nУдержание\nГоворите, удерживая горячую клавишу, и отпустите её, чтобы закончить. Удобно для коротких фраз.")}/>
-              <RecordingModeSegmented value={recordingMode} onConfigChanged={onConfigChanged}/>
+              <RecordingModeSegmented hotkey={config?.hotkey} value={recordingMode} onConfigChanged={onConfigChanged}/>
             </div>
           </div>
         </Card>

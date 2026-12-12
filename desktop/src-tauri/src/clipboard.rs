@@ -294,6 +294,24 @@ fn send_submit_key() -> Result<(), String> {
     }
 }
 
+/// CF_UNICODETEXT uses CRLF. Keep already normalized and trailing line breaks.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_clipboard_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\n') {
+        return text.into();
+    }
+    let mut result = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if let Some(body) = line.strip_suffix('\n') {
+            result.push_str(body.strip_suffix('\r').unwrap_or(body));
+            result.push_str("\r\n");
+        } else {
+            result.push_str(line);
+        }
+    }
+    result.into()
+}
+
 /// Copy `text` into the system clipboard via `tauri-plugin-clipboard-manager`.
 ///
 /// This is the only public writer of the clipboard from Rust: every paste
@@ -301,8 +319,12 @@ fn send_submit_key() -> Result<(), String> {
 /// paste that loses the keystroke still leaves the text available for the
 /// user to retry manually).
 pub fn copy_to_clipboard<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let text = windows_clipboard_text(text).into_owned();
+    #[cfg(not(windows))]
+    let text = text.to_owned();
     app.clipboard()
-        .write_text(text.to_string())
+        .write_text(text)
         .map_err(|e| format!("clipboard write failed: {e}"))
 }
 
@@ -557,7 +579,7 @@ fn send_paste(app: &AppHandle, text: &str) -> Result<(), String> {
         // target receives whatever the user copied previously. Not being
         // able to confirm it is not a reason to abort: the read can fail
         // purely because another process holds the clipboard open.
-        if !wait_for_clipboard_write(text, 200) {
+        if !wait_for_clipboard_write(&windows_clipboard_text(text), 200) {
             log::warn!("clipboard write unconfirmed after 200ms, pasting anyway");
         }
 
@@ -732,6 +754,14 @@ mod delivery_tests {
         assert!(options.trailing_space);
         assert!(options.auto_submit);
         assert!(options.preserve_clipboard);
+    }
+
+    #[test]
+    fn windows_multiline_clipboard_preserves_indentation_and_blank_lines() {
+        let expected = "МРТ\r\n\r\n  Текст\r\n";
+        assert_eq!(windows_clipboard_text("МРТ\n\r\n  Текст\n"), expected);
+        assert_eq!(windows_clipboard_text(expected), expected);
+        assert_eq!(windows_clipboard_text("а\nб"), "а\r\nб");
     }
 
     #[test]

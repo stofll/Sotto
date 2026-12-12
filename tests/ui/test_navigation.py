@@ -380,3 +380,14 @@ def test_permission_banner_deduplicates_and_dismisses(app, page):
     assert "Privacy_Microphone" in ui.calls("open_url")[0]["args"]["url"]
     banner.get_by_role("button", name="Закрыть", exact=True).click()
     expect(banner).to_have_count(0)
+
+
+def test_accessibility_granted_but_listener_retry_needed(app, page):
+    ui = app()
+    ui.queue("check_accessibility", {"error": "restore_failed"}, {"result": True})
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    notice = page.locator(".accessibility-notice")
+    expect(notice).to_contain_text("Не удалось восстановить горячую клавишу")
+    expect(notice.get_by_text("Открыть настройки macOS")).to_have_count(0)
+    notice.get_by_role("button", name="Повторить", exact=True).click()
+    expect(notice).to_have_count(0)

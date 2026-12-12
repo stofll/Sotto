@@ -17,6 +17,7 @@ const APP_COMMANDS: &[&str] = &[
     "paste_target_name",
     "open_url",
     "validate_hotkey",
+    "set_hotkey_capture",
     "fetch_provider_models",
     "cancel_model_download",
     "set_overlay_presentation",

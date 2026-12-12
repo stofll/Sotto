@@ -11,6 +11,8 @@ Local recognition runs on two engines, and the difference between them is visibl
 
 ## Sherpa families
 
+During microphone dictation with a CTC model, Sotto skips punctuation-only results and isolated `о`, `у`, `м` or `t` only when the voice activity detector finds no speech and the entire recording is silent at 16-bit precision. These letters can appear on silent recordings. Even a quiet signal above that threshold preserves the transcript when the detector misses speech. Digits and other single letters pass this check. File transcription, Whisper and cloud recognition do not use this filter.
+
 The engine is selected from the manifest, not from the file name: `ModelEngine` knows which artifact roles each family requires, and the tests use the same knowledge to check manifest completeness.
 
 | Family | Model | Engine | Languages | Size |

@@ -7,6 +7,7 @@ import { Card } from "./Shell";
 export function AccessibilityNotice() {
   const [granted, setGranted] = useState<boolean | null>(null);
   const [checking, setChecking] = useState(false);
+  const [restoreFailed, setRestoreFailed] = useState(false);
   const [failed, setFailed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const request = useRef(0);
@@ -17,9 +18,15 @@ export function AccessibilityNotice() {
     setFailed(false);
     try {
       const result = await invoke<boolean>("check_accessibility");
-      if (id === request.current) setGranted(result);
-    } catch {
-      if (id === request.current) setFailed(true);
+      if (id !== request.current) return;
+      setRestoreFailed(false);
+      setGranted(result);
+    } catch (error) {
+      if (id !== request.current) return;
+      const retry = error instanceof Error && error.message === "restore_failed";
+      setRestoreFailed(retry);
+      setFailed(!retry);
+      if (retry) setDismissed(false);
     } finally {
       if (id === request.current) setChecking(false);
     }
@@ -33,6 +40,7 @@ export function AccessibilityNotice() {
       if (error.permission !== "accessibility") return;
       // A paste denial is newer evidence than an in-flight startup check.
       ++request.current;
+      setRestoreFailed(false);
       setGranted(false);
       setChecking(false);
       setFailed(false);
@@ -44,6 +52,14 @@ export function AccessibilityNotice() {
       window.removeEventListener("focus", onFocus);
     };
   }, [check]);
+
+  if (restoreFailed && !dismissed) {
+    return <Card pad="rows" className="window-banner permission-notice accessibility-notice">
+      <div className="window-banner__copy" role="alert">{t("Не удалось восстановить горячую клавишу")}</div>
+      <button className="btn btn--ghost" type="button" disabled={checking} onClick={() => void check()}>{t("Повторить")}</button>
+      <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть")} onClick={() => setDismissed(true)}><Icon name="x" size={14}/></button>
+    </Card>;
+  }
 
   if (dismissed || (granted !== false && !failed)) return null;
 

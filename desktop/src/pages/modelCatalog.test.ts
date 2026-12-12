@@ -78,6 +78,8 @@ describe("model catalog filtering", () => {
   it("treats auto as supported by every model", () => {
     const gigaam = model({ id: "gigaam-v3", languages: ["ru"] });
     expect(supportsLanguage(gigaam, "auto")).toBe(true);
+    expect(supportsLanguage(gigaam, " auto ")).toBe(true);
+    expect(supportsLanguage(gigaam, " ru ")).toBe(true);
     expect(supportsLanguage(gigaam, "en")).toBe(false);
   });
 });
