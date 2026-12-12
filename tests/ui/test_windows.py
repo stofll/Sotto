@@ -651,6 +651,22 @@ def test_listening_stays_on_lower_edge_and_rotation_keeps_the_tail_attached(app,
         assert canvas.evaluate(regions)["interior"] == 0
 
 
+def assert_no_pixel_fall(ui, canvas, session_id):
+    # A later Playwright round trip can miss a stale first frame.
+    canvas.evaluate("""el => {
+        const scene = el.closest('.ovs');
+        const observer = new MutationObserver(() => {
+            if (scene.dataset.phase !== 'pasted') return;
+            observer.disconnect();
+            const pixels = el.getContext('2d').getImageData(0, 0, el.width, el.height);
+            el.firstPasteFrameClear = !pixels.data.some(Boolean);
+        });
+        observer.observe(scene, { attributes: true, attributeFilter: ['data-phase'] });
+    }""")
+    ui.emit("paste-done", {"session_id": session_id, "length": 1})
+    expect(canvas).to_have_js_property("firstPasteFrameClear", True)
+
+
 def test_pixel_pill_reduced_motion_holds_the_edge_and_skips_the_fall(app, page):
     ui = app(
         "overlay",
@@ -673,10 +689,7 @@ def test_pixel_pill_reduced_motion_holds_the_edge_and_skips_the_fall(app, page):
     frame = canvas.evaluate("el => el.toDataURL()")
     page.wait_for_timeout(120)
     assert canvas.evaluate("el => el.toDataURL()") == frame
-    ui.emit("paste-done", {"session_id": 20, "length": 1})
-    assert canvas.evaluate(
-        "el => !el.getContext('2d').getImageData(0,0,el.width,el.height).data.some(Boolean)"
-    )
+    assert_no_pixel_fall(ui, canvas, 20)
 
 
 def test_pixel_mini_stays_compact_on_error_and_crumbles_red_pixels(app, page):
@@ -716,7 +729,4 @@ def test_pixel_quiet_motion_skips_pasted_fall(app, page):
     ui.emit("recording-stopped", 23)
     canvas = page.locator("canvas.ovs-pill-highlight")
     expect(canvas).to_be_visible()
-    ui.emit("paste-done", {"session_id": 23, "length": 8})
-    assert canvas.evaluate(
-        "el => !el.getContext('2d').getImageData(0,0,el.width,el.height).data.some(Boolean)"
-    )
+    assert_no_pixel_fall(ui, canvas, 23)

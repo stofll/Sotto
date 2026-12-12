@@ -124,6 +124,10 @@ def test_notice_timer_recovers_after_dictation_interrupts_hover(app, page):
     page.mouse.move(0, 500)
     ui.emit("whisper-empty", 1)
     expect(notice).to_be_visible()
+    # Visibility can precede React's post-paint effect that restarts the timer.
+    page.evaluate(
+        "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    )
     page.clock.fast_forward(13_000)
     expect(notice).not_to_be_visible()
 
