@@ -976,23 +976,40 @@ def test_replacements_tabs_templates_bulk_delete_and_top_save(app, page):
 @pytest.mark.parametrize("theme,locale", [("light", "ru"), ("dark", "en")])
 def test_shared_order_and_template_options(app, page, theme, locale):
     ru = locale == "ru"
-    ui = app(config={
-        "theme": theme,
-        "ui_language": locale,
-        "replacement_rules": [
-            {"id": "tpl", "find": "beta|gamma", "replace": "Head\n  Body", "preserve_case": True},
-            {"id": "rule", "find": "alpha", "replace": "beta"},
-        ],
-    })
+    ui = app(
+        config={
+            "theme": theme,
+            "ui_language": locale,
+            "replacement_rules": [
+                {
+                    "id": "tpl",
+                    "find": "beta|gamma",
+                    "replace": "Head\n  Body",
+                    "preserve_case": True,
+                },
+                {"id": "rule", "find": "alpha", "replace": "beta"},
+            ],
+        }
+    )
     ui.nav("text")
-    page.get_by_role("button", name=re.compile("^Замены" if ru else "^Replacements")).click()
-    page.get_by_role("button", name=re.compile("^Шаблоны" if ru else "^Templates")).click()
-    page.get_by_role("button", name="Действия с правилом" if ru else "Rule actions").click()
+    page.get_by_role(
+        "button", name=re.compile("^Замены" if ru else "^Replacements")
+    ).click()
+    page.get_by_role(
+        "button", name=re.compile("^Шаблоны" if ru else "^Templates")
+    ).click()
+    page.get_by_role(
+        "button", name="Действия с правилом" if ru else "Rule actions"
+    ).click()
     page.get_by_role("menuitem", name="Параметры" if ru else "Options").click()
-    preserve = page.get_by_role("checkbox", name="Регистр" if ru else "Case", exact=True)
+    preserve = page.get_by_role(
+        "checkbox", name="Регистр" if ru else "Case", exact=True
+    )
     expect(preserve).to_be_checked()
     preserve.uncheck()
-    variants = page.get_by_role("checkbox", name="Варианты через |" if ru else "Split on |")
+    variants = page.get_by_role(
+        "checkbox", name="Варианты через |" if ru else "Split on |"
+    )
     expect(variants).not_to_be_checked()
     variants.check()
     page.get_by_role("button", name="Порядок" if ru else "Order", exact=True).click()
