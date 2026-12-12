@@ -120,7 +120,7 @@ export default function Onboarding(props: OnboardingProps) {
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
   // A fresh installation has no speech language yet; the interface language is
   // the best guess of what the user will dictate.
-  const choices = onboardingModels(models, config.language ?? (locale === "en" ? "en" : "ru"), runtime?.os, config.model);
+  const choices = onboardingModels(models, config.language?.trim() || locale, runtime?.os, config.model);
   // The choice shows and counts at once; its write may still be queued when
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);
@@ -213,7 +213,11 @@ export default function Onboarding(props: OnboardingProps) {
     // and the configuration the write returns after it resolves.
     setBanner(true);
     const downloadStarted = startedDownload.current || downloading;
-    const saved = await save({ onboarding_completed: true, onboarding_replay: false });
+    // Rust resolves the language under the config lock against the active route.
+    const saved = await save({
+      onboarding_completed: true,
+      onboarding_replay: false,
+    });
     if (!saved) { setBanner(false); return; }
     if (skipped) {
       trackUiEvent({ type: "onboarding_skipped", step, is_replay: isReplay });
@@ -291,8 +295,8 @@ export default function Onboarding(props: OnboardingProps) {
       <div className="window-banner__copy" role={downloadFailed ? "alert" : "status"} ref={bannerCopy} tabIndex={-1}>
         <strong>{downloading ? t("Скачивается {p0}", { p0: model?.label ?? "" }) : ready ? t("Можно диктовать") : t("Для диктовки нужна модель")}</strong>
         <p>{downloadFailed ? actions.status?.text : downloading
-          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: config.hotkey || DEFAULT_HOTKEY })
-          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: config.hotkey || DEFAULT_HOTKEY })
+          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
+          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
           : t("Скачайте модель в разделе «Модели», затем нажмите горячую клавишу.")}</p>
         {downloading && <progress aria-label={t("Скачивание модели")} max={progress?.total ?? undefined} value={progress?.total && progress.model === model?.id ? progress.downloaded : undefined}/>}
       </div>
@@ -355,7 +359,7 @@ export default function Onboarding(props: OnboardingProps) {
         {insufficient && <p className="inline-error" role="alert">{downloadSpaceText(disk)}</p>}
       </>}
       {step === 2 && <div className="card-stack">
-        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
+        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay recordingMode={config.recording_mode} hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented hotkey={config.hotkey} value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
         <Card pad="rows"><span className="set-label">{t("Микрофон")}</span>{microphonesLoading ? <span role="status">{t("Загрузка…")}</span>
           : <MicPicker microphone={config.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}<p>{t("Проверьте микрофон сейчас, чтобы получить системное разрешение до первой диктовки.")}</p></Card>
         {runtime?.os === "macos" && <AccessibilityNotice/>}

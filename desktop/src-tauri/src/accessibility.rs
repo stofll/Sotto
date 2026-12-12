@@ -49,6 +49,7 @@ pub fn is_accessibility_granted() -> bool {
 /// Linux.
 #[cfg(target_os = "macos")]
 pub fn emit_accessibility_error(app: &AppHandle) {
+    defer_native_trigger();
     let _ = app.emit(
         "app-error",
         serde_json::json!({
@@ -83,18 +84,55 @@ fn permission_message(exe: Option<&std::path::Path>) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+static RESTORE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+fn defer_native_trigger() {
+    RESTORE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn restore_due(pending: &std::sync::atomic::AtomicBool, granted: bool) -> bool {
+    pending.swap(!granted, std::sync::atomic::Ordering::AcqRel) && granted
+}
+
 /// Returns whether the app has macOS Accessibility permission.
 /// The frontend calls this after the user follows the deep-link to
 /// System Settings to see if the permission was granted.
 #[tauri::command]
-pub(crate) fn check_accessibility() -> bool {
-    is_accessibility_granted()
+pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> bool {
+    let granted = is_accessibility_granted();
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        if restore_due(&RESTORE_PENDING, granted) {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(message) = crate::hotkey::restore_native_trigger(&_app, &_app.state()) {
+                    defer_native_trigger();
+                    log::warn!("Failed to restore native shortcut: {message}");
+                    let _ = _app.emit("hotkey-error", message);
+                }
+            });
+        }
+    }
+    granted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn permission_revocation_schedules_a_single_reinstall_when_access_returns() {
+        let pending = std::sync::atomic::AtomicBool::new(false);
+        assert!(!restore_due(&pending, true));
+        assert!(!restore_due(&pending, false));
+        assert!(!restore_due(&pending, false));
+        assert!(restore_due(&pending, true));
+        assert!(!restore_due(&pending, true));
+    }
 
     #[test]
     fn an_installed_bundle_is_named_simply_the_application() {

@@ -15,7 +15,7 @@ import { textPreview, replacementExamples } from "./textExamples";
 import { DictionaryLibrary } from "./DictionaryLibrary";
 import { Modal } from "../components/Modal";
 import { getParasiteSets, type ParasiteSet } from "../bridge/dictionaries";
-import { makeReplacementRule, replacementRuleKey } from "./replacementRules";
+import { isTemplateRule, makeReplacementRule, replacementRuleKey, splitReplacementVariants, supportsVariants } from "./replacementRules";
 import { ReplacementPager, REPLACEMENT_PAGE_SIZE } from "./ReplacementPager";
 import { ReplacementImportLoader } from "./ReplacementImportLoader";
 
@@ -23,7 +23,16 @@ const MATCH_LABELS = (): Record<string, string> => ({ word: t("Слово"), phr
 
 function replacementRulesFromConfig(config: ConfigResult | null): ReplacementRule[] {
   const rules = Array.isArray(config?.replacement_rules) ? config!.replacement_rules : [];
-  if (rules.length) return rules.map((rule) => ({ ...makeReplacementRule(), ...rule, find: rule.find ?? "", replace: rule.replace ?? "" }));
+  if (rules.length) {
+    // Older or manually edited configs can reuse IDs across the two tabs.
+    const seen = new Set<string>();
+    return rules.map((rule) => {
+      const defaults = makeReplacementRule();
+      const id = rule.id?.trim() && !seen.has(rule.id) ? rule.id : defaults.id;
+      seen.add(id);
+      return { ...defaults, ...rule, id, find: rule.find ?? "", replace: rule.replace ?? "" };
+    });
+  }
   return Object.entries(config?.replacements ?? {}).map(([find, replace]) => ({ ...makeReplacementRule(find, replace), id: `legacy-${find}` }));
 }
 
@@ -50,7 +59,19 @@ function validateReplacementRules(rules: ReplacementRule[]): string | null {
     const key = replacementRuleKey(rule);
     if (seen.has(key)) return t("Правила с одинаковым поиском и режимом совпадения конфликтуют между собой.");
     seen.add(key);
-    if (rule.find === rule.replace && rule.match !== "regex") return t("Одно из правил ничего не меняет: текст поиска совпадает с заменой.");
+    if (rule.match !== "regex") {
+      const variants = splitReplacementVariants(rule);
+      if (variants.some((variant) => !variant)) return t("Пустой вариант поиска около «|».");
+      const seenVariants = new Set<string>();
+      for (const variant of variants) {
+        const variantKey = rule.case_sensitive ? variant : variant.toLowerCase();
+        if (seenVariants.has(variantKey)) return t("В поле поиска есть повторяющиеся варианты.");
+        seenVariants.add(variantKey);
+      }
+      if (variants.length === 1 && variants[0] === rule.replace) {
+        return t("Одно из правил ничего не меняет: текст поиска совпадает с заменой.");
+      }
+    }
   }
   return null;
 }
@@ -60,6 +81,15 @@ function ReplacementsEmptyState() {
     <div style={{ display: "grid", justifyItems: "center", gap: 4, padding: "18px 12px", textAlign: "center" }}>
       <div style={{ font: "500 13px/1.3 var(--font-sans)", color: "var(--ink-dim)" }}>{t("Нет правил замены")}</div>
       <div style={{ maxWidth: 360, font: "400 12px/1.5 var(--font-sans)", color: "var(--ink-mute)" }}>{t("Добавьте слово или фразу, которые нужно автоматически исправлять после распознавания.")}</div>
+    </div>
+  );
+}
+
+function TemplatesEmptyState() {
+  return (
+    <div style={{ display: "grid", justifyItems: "center", gap: 4, padding: "18px 12px", textAlign: "center" }}>
+      <div style={{ font: "500 13px/1.3 var(--font-sans)", color: "var(--ink-dim)" }}>{t("Нет шаблонов")}</div>
+      <div style={{ maxWidth: 380, font: "400 12px/1.5 var(--font-sans)", color: "var(--ink-mute)" }}>{t("Добавьте фразу-триггер и многострочный текст — переносы строк, пустые строки и отступы сохранятся при вставке.")}</div>
     </div>
   );
 }
@@ -76,6 +106,7 @@ const FORMAT_DEFAULTS: TextFormattingConfig = {
   normalize_dimensions: false,
   normalize_formulas: false,
   punctuation_mode: "automatic",
+  voice_punctuation: false,
   correct_spelling: true,
   split_sentences: false,
   split_paragraphs: false,
@@ -104,6 +135,7 @@ const CLEAN_GROUPS = (): CleanGroup[] => ([
   { id: "numbers", keys: ["normalize_russian_numbers"], title: t("Русские числа — цифрами"), hint: t("«тридцать пять миллиметров» → «35 мм»; однозначные числительные и десятичные дроби при русском языке диктовки") },
   { id: "dimensions", keys: ["normalize_dimensions"], title: t("Оформлять размеры"), hint: t("«тридцать пять на двадцать миллиметров» → «35 х 20 мм»; два или три измерения. «8,8 мм» остаётся десятичным числом") },
   { id: "formulas", keys: ["normalize_formulas"], title: t("Диктовка формул"), hint: t("«два плюс два» → «2 + 2», «8 на 8» в отдельной фразе → «8 × 8». Выберите русский язык диктовки или автоопределение") },
+  { id: "voice_punctuation", keys: ["voice_punctuation"], title: t("Голосовая команда «точка»"), hint: t("при русском языке: «точка» ставит точку и начинает следующее предложение с заглавной, даже без автопунктуации") },
   { id: "ellipsis", keys: ["normalize_ellipsis"], title: t("Убирать многоточия пауз"), hint: t("внутри фразы — пробел, на границе предложения — точка; код, ссылки и числовые диапазоны сохраняются") },
   { id: "paragraphs", keys: ["split_paragraphs"], title: t("Разбивать на абзацы"), hint: t("группировать готовые предложения без изменения слов; сохранять существующие переносы") },
   { id: "split", keys: ["split_sentences"], title: t("Разбивать длинные фразы"), hint: t("мягкое разделение длинных фраз по связкам") },
@@ -197,13 +229,16 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   }, []);
 
   // ── Replacements: a draft until the «Сохранить» button ─────────────────
-  const configRules = replacementRulesFromConfig(config);
-  const configRulesKey = replacementConfigKey(config);
+  const configRules = useMemo(() => replacementRulesFromConfig(config), [config]);
+  const configRulesKey = useMemo(() => replacementConfigKey(config), [config]);
   const paused = config?.replacements_paused ?? false;
   const [rules, setRules] = useState<ReplacementRule[]>(() => configRules);
   const [rulesBaseline, setRulesBaseline] = useState(configRulesKey);
   const [filter, setFilter] = useState("");
+  const [replTab, setReplTab] = useState<"rules" | "templates" | "order">("rules");
   const [rulePage, setRulePage] = useState(0);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [collapsedTemplates, setCollapsedTemplates] = useState<Set<string>>(() => new Set());
   const [formError, setFormError] = useState<string | null>(null);
   const [exportState, setExportState] = useState<"idle" | "saving" | "failed">("idle");
   const [savingRules, setSavingRules] = useState(false);
@@ -248,6 +283,7 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
     // Successful save explicitly updates the draft and clears its dirty state.
     if (!saved) return;
     setRules(configRules);
+    setSelectedIds(new Set());
     setRulesBaseline(configRulesKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset the draft when the saved rules change in content, not on every new array.
   }, [configRulesKey, saved]);
@@ -388,8 +424,13 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   function moveRule(id: string, direction: -1 | 1) {
     setRules((current) => {
       const index = current.findIndex((rule) => rule.id === id);
-      const nextIndex = index + direction;
-      if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current;
+      if (index < 0) return current;
+      const targetIsTemplate = isTemplateRule(current[index]);
+      let nextIndex = index + direction;
+      while (replTab !== "order" && nextIndex >= 0 && nextIndex < current.length && isTemplateRule(current[nextIndex]) !== targetIsTemplate) {
+        nextIndex += direction;
+      }
+      if (nextIndex < 0 || nextIndex >= current.length) return current;
       const next = [...current];
       [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
       return next;
@@ -397,15 +438,80 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
     setSaved(false);
   }
 
+  function renderRuleOptions(rule: ReplacementRule) {
+    return (
+      <div className="flex-row" style={{ flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+        <div style={{ width: 130 }}><CustomSelect<string> value={rule.match} options={Object.entries(MATCH_LABELS()).map<SelectOption<string>>(([value, label]) => ({ value, label }))} onChange={(next) => updateRule(rule.id, { match: next as ReplacementMatchMode })}/></div>
+        <label className="pill" style={{ cursor: "pointer" }}><input className="checkbox" type="checkbox" checked={rule.case_sensitive} onChange={(e) => updateRule(rule.id, { case_sensitive: e.target.checked })}/> Aa</label>
+        <label className="pill" style={{ cursor: "pointer" }}><input className="checkbox" type="checkbox" checked={rule.preserve_case} onChange={(e) => updateRule(rule.id, { preserve_case: e.target.checked })}/> {t("Регистр")}</label>
+        {supportsVariants(rule.match) && <label className="pill" style={{ cursor: "pointer" }}>
+          <input className="checkbox" type="checkbox" checked={Boolean(rule.split_variants)} onChange={(e) => updateRule(rule.id, { split_variants: e.target.checked })}/>
+          {t("Варианты через |")}
+          <Hint text={t("Несколько вариантов поиска можно перечислить через «|» (например: флэр | флейр | флеир).")}/>
+        </label>}
+        <span className="pill mono">{rule.usage_count || 0}  {t("сраб.")}</span>
+      </div>
+    );
+  }
+
   async function deleteRule(id: string) {
     const rule = rules.find((item) => item.id === id);
     const label = rule?.find?.trim();
-    const question = label
-      ? t("Удалить правило «{p0}»? Это действие нельзя отменить.", { p0: label })
-      : t("Удалить это правило? Это действие нельзя отменить.");
+    const question = rule && isTemplateRule(rule)
+      ? label
+        ? t("Удалить шаблон «{p0}»? Это действие нельзя отменить.", { p0: label })
+        : t("Удалить этот шаблон? Это действие нельзя отменить.")
+      : label
+        ? t("Удалить правило «{p0}»? Это действие нельзя отменить.", { p0: label })
+        : t("Удалить это правило? Это действие нельзя отменить.");
     if (!await confirmDestructive(question)) return;
     setRules((current) => current.filter((item) => item.id !== id));
+    setSelectedIds((current) => {
+      if (!current.has(id)) return current;
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
     setSaved(false);
+  }
+
+  async function deleteSelectedRules() {
+    const ids = activeSelectedIds;
+    if (ids.size === 0) return;
+    const question = t("Удалить выбранные правила ({p0})? Это действие нельзя отменить.", { p0: ids.size });
+    if (!await confirmDestructive(question)) return;
+    setRules((current) => current.filter((item) => !ids.has(item.id)));
+    setSelectedIds(new Set());
+    setSaved(false);
+  }
+
+  async function deleteAllRules() {
+    if (rules.length === 0) return;
+    const question = t("Удалить все правила и шаблоны ({p0})? Это действие нельзя отменить.", { p0: rules.length });
+    if (!await confirmDestructive(question)) return;
+    setRules([]);
+    setSelectedIds(new Set());
+    setFilter("");
+    setRulePage(0);
+    setSaved(false);
+  }
+
+  function toggleSelected(id: string) {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleTemplateCollapsed(id: string) {
+    setCollapsedTemplates((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
   async function saveRules(nextRules = rules) {
@@ -446,7 +552,21 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   }
 
   function addRule(find = "", replace = "") {
-    setRules((current) => [makeReplacementRule(find, replace), ...current]);
+    setRules((current) => [{ ...makeReplacementRule(find, replace), split_variants: true }, ...current]);
+    setSelectedIds(new Set());
+    setReplTab("rules");
+    setFilter("");
+    setRulePage(0);
+    setSaved(false);
+    setFolds((current) => ({ ...current, repl: true }));
+    window.setTimeout(() => findRef.current?.focus(), 0);
+  }
+
+  function addTemplate(find = "", replace = "") {
+    const created = { ...makeReplacementRule(find, replace, "template"), split_variants: true };
+    setRules((current) => [created, ...current]);
+    setSelectedIds(new Set());
+    setReplTab("templates");
     setFilter("");
     setRulePage(0);
     setSaved(false);
@@ -471,9 +591,26 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   }
 
   const normalizedFilter = filter.trim().toLowerCase();
-  const visibleRules = useMemo(() => rules.map((rule, index) => ({ rule, index })).filter(({ rule }) => !normalizedFilter || `${rule.find}\n${rule.replace}`.toLowerCase().includes(normalizedFilter)), [rules, normalizedFilter]);
+  const indexedRules = useMemo(() => rules.map((rule, index) => ({ rule, index })), [rules]);
+  const plainRules = useMemo(() => indexedRules.filter(({ rule }) => !isTemplateRule(rule)), [indexedRules]);
+  const templateRules = useMemo(() => indexedRules.filter(({ rule }) => isTemplateRule(rule)), [indexedRules]);
+  const tabRules = replTab === "order" ? indexedRules : replTab === "templates" ? templateRules : plainRules;
+  const firstTabRuleId = tabRules[0]?.rule.id;
+  const lastTabRuleId = tabRules[tabRules.length - 1]?.rule.id;
+  const visibleRules = useMemo(
+    () => tabRules.filter(({ rule }) => !normalizedFilter || `${rule.find}\n${rule.replace}`.toLowerCase().includes(normalizedFilter)),
+    [tabRules, normalizedFilter],
+  );
   const displayRulePage = Math.min(rulePage, Math.max(0, Math.ceil(visibleRules.length / REPLACEMENT_PAGE_SIZE) - 1));
   const pageRules = visibleRules.slice(displayRulePage * REPLACEMENT_PAGE_SIZE, (displayRulePage + 1) * REPLACEMENT_PAGE_SIZE);
+  const activeSelectedIds = useMemo(() => {
+    if (selectedIds.size === 0) return selectedIds;
+    const valid = new Set(visibleRules.map(({ rule }) => rule.id));
+    const pruned = new Set<string>();
+    for (const id of selectedIds) if (valid.has(id)) pruned.add(id);
+    return pruned;
+  }, [visibleRules, selectedIds]);
+  const pageAllSelected = replTab === "rules" && pageRules.length > 0 && pageRules.every(({ rule }) => activeSelectedIds.has(rule.id));
   const cleanGroups = CLEAN_GROUPS();
   const cleanRowStyle = { padding: "9px 12px", borderBottom: "1px solid var(--line-soft)", display: "flex", alignItems: "center", gap: 10, opacity: formatting.enabled ? 1 : 0.55 } as const;
   const renderGroup = (group: CleanGroup) => (
@@ -502,13 +639,14 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
   const showPreviewDiff = Boolean(previewText.trim() && previewResult);
   // A search box over three rules is one more field to read past; it appears
   // once the list is long enough to need it.
-  const showRuleSearch = rules.length > 6 || Boolean(filter);
+  const showRuleSearch = replTab !== "order" && (tabRules.length > 6 || Boolean(filter));
 
   return (
     <div className="page">
       <input type="file" accept=".json,application/json" ref={fileInputRef} style={{ display: "none" }} onChange={(e) => { const file = e.target.files?.[0]; if (file) void importRules(file); }}/>
       {importFile && <ReplacementImportLoader key={importFile.sequence} file={importFile.file} rules={rules} onClose={() => setImportFile(null)} onChooseFile={() => fileInputRef.current?.click()} onApply={(next) => {
         setRules(next);
+        setSelectedIds(new Set());
         setSaved(false);
         setFormError(null);
         setFilter("");
@@ -639,66 +777,196 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
           <Foldable
             open={Boolean(folds.repl)}
             onToggle={() => toggleFold("repl")}
-            title={t("Замены")}
+            title={t("Замены и шаблоны")}
             hint={t("Точное правило: меняет именно то, что вы указали, — в том числе обычные слова. Правило всегда важнее словаря.")}
             summary={!saved ? <span className="pill warn">{t("не сохранено")}</span> : undefined}
-            aside={<Hint text={paused ? t("Замены на паузе") : t("Замены применяются")}><Switch on={!paused} onChange={(next) => void setPaused(!next)}/></Hint>}
+            aside={<Hint text={paused ? t("Замены на паузе") : t("Замены применяются")}><Switch disabled={savingRules} on={!paused} onChange={(next) => void setPaused(!next)}/></Hint>}
           >
-            {showRuleSearch && <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--line-soft)" }}>
-              <div className="input-search">
-                <Icon name="search" size={13} className="input-search__icon"/>
-                <input className="field" value={filter} onChange={(e) => { setFilter(e.target.value); setRulePage(0); }} placeholder={t("Найти правило")} style={{ height: 30 }}/>
-              </div>
-            </div>}
-            {rules.length === 0 ? <ReplacementsEmptyState/> : pageRules.map(({ rule, index }, pageIndex) => {
-              const optionsOpen = ruleOptionsId === rule.id;
-              return (
-                // One line per rule. Matching mode, case and order are set once
-                // and rarely revisited, so they wait behind «⋯»; a mode other
-                // than the default stays visible as a pill, or a regex rule
-                // would read as a plain word.
-                <div key={rule.id} style={{ padding: "7px 12px", borderBottom: "1px solid var(--line-soft)", opacity: rule.enabled ? 1 : 0.66 }}>
-                  <div className="flex-row" style={{ gap: 8 }}>
-                    <Switch label={rule.find || t("Правило замены")} on={rule.enabled} onChange={(enabled) => updateRule(rule.id, { enabled })}/>
-                    <input ref={pageIndex === 0 ? findRef : undefined} className="field mono" value={rule.find} onChange={(e) => updateRule(rule.id, { find: e.target.value })} placeholder={t("что искать")} aria-label={t("что искать")} style={{ height: 28, flex: "1 1 0", minWidth: 0 }}/>
-                    <Icon name="arrow-right" size={12} style={{ color: "var(--ink-mute)", flexShrink: 0 }}/>
-                    {/* An empty replacement deletes the match. The placeholder
-                        says so in exactly the case it applies — the field is
-                        empty — instead of a warning pill on the row. */}
-                    <input className="field mono" value={rule.replace} onChange={(e) => updateRule(rule.id, { replace: e.target.value })} placeholder={t("пусто = удалить")} aria-label={t("на что заменить")} style={{ height: 28, flex: "1 1 0", minWidth: 0 }}/>
-                    {rule.match !== "word" && <span className="pill mono">{MATCH_LABELS()[rule.match]}</span>}
-                    <RowMenu label={t("Действия с правилом")} items={[
-                      { id: "options", label: optionsOpen ? t("Скрыть параметры") : t("Параметры"), icon: "sliders", onSelect: () => setRuleOptionsId(optionsOpen ? null : rule.id) },
-                      { id: "up", label: t("Поднять"), icon: "chev-up", disabled: index === 0, onSelect: () => moveRule(rule.id, -1) },
-                      { id: "down", label: t("Опустить"), icon: "chev-down", disabled: index === rules.length - 1, onSelect: () => moveRule(rule.id, 1) },
-                      { id: "delete", label: t("Удалить"), icon: "trash", danger: true, onSelect: () => void deleteRule(rule.id) },
-                    ]}/>
-                  </div>
-                  {optionsOpen && <div className="flex-row" style={{ flexWrap: "wrap", gap: 8, marginTop: 8 }}>
-                    <div style={{ width: 130 }}><CustomSelect<string> value={rule.match} options={Object.entries(MATCH_LABELS()).map<SelectOption<string>>(([value, label]) => ({ value, label }))} onChange={(next) => updateRule(rule.id, { match: next as ReplacementMatchMode })}/></div>
-                    <label className="pill" style={{ justifyContent: "center", cursor: "pointer" }}><input className="checkbox" type="checkbox" checked={rule.case_sensitive} onChange={(e) => updateRule(rule.id, { case_sensitive: e.target.checked })}/> Aa</label>
-                    <label className="pill" style={{ justifyContent: "center", cursor: "pointer" }}><input className="checkbox" type="checkbox" checked={rule.preserve_case} onChange={(e) => updateRule(rule.id, { preserve_case: e.target.checked })}/>  {t("Регистр")}</label>
-                    <span className="pill mono">{rule.usage_count || 0}  {t("сраб.")}</span>
-                  </div>}
-                </div>
-              );
-            })}
-            {rules.length > 0 && visibleRules.length === 0 && <p className="dictionary-note" style={{ padding: "8px 12px" }}>{t("Правила не найдены")}</p>}
-            <ReplacementPager label={t("Страницы правил")} page={displayRulePage} count={visibleRules.length} onPage={setRulePage}/>
+            {/* Top action bar: tabs, Add, Import/Export/Delete all, and Save
+                live at the top so adding or editing a rule never requires
+                scrolling past a 50-row page to save. */}
+            <div className="flex-row" style={{ gap: 6, padding: "8px 12px", borderBottom: "1px solid var(--line-soft)", flexWrap: "wrap" }}>
+              <Segmented
+                value={replTab}
+                options={[
+                  { value: "rules", label: `${t("Правила")} (${plainRules.length})` },
+                  { value: "templates", label: `${t("Шаблоны")} (${templateRules.length})` },
+                  { value: "order", label: t("Порядок") },
+                ]}
+                onChange={(next) => {
+                  setSelectedIds(new Set());
+                  setReplTab(next as "rules" | "templates" | "order");
+                  setRulePage(0);
+                  setFilter("");
+                }}
+              />
+              {replTab !== "order" && (replTab === "rules"
+                ? <button type="button" className="btn btn--ghost btn--sm" onClick={() => addRule()} disabled={savingRules}><Icon name="plus" size={12}/>{t("Добавить правило")}</button>
+                : <button type="button" className="btn btn--ghost btn--sm" onClick={() => addTemplate()} disabled={savingRules}><Icon name="plus" size={12}/>{t("Добавить шаблон")}</button>)}
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => fileInputRef.current?.click()} disabled={savingRules}><Icon name="folder" size={12}/>{t("Импорт")}</button>
+              <div className="flex-grow"/>
+              <RowMenu label={t("Экспорт и импорт правил")} items={[
+                { id: "export", label: t("Экспорт"), icon: "download", disabled: rules.length === 0 || exportState === "saving", onSelect: () => void exportRules() },
+                { id: "delete-all", label: t("Удалить все правила"), icon: "trash", danger: true, disabled: rules.length === 0 || savingRules, onSelect: () => void deleteAllRules() },
+              ]}/>
+              {!saved && <button type="button" className="btn btn--primary btn--sm" onClick={() => void saveRules()} disabled={savingRules || staleRules}><Icon name="check" size={12}/>{savingRules ? t("Сохраняю") : t("Сохранить")}</button>}
+            </div>
+
             {(staleRules || formError || exportState === "failed") && <div role="alert" style={{ padding: "10px 12px", color: "var(--err)", font: "500 12px/1.4 var(--font-sans)", borderBottom: "1px solid var(--line-soft)" }}>
               {staleRules && <div>{t("Правила замен изменились в другом окне. Экспортируйте несохранённые правила и откройте страницу «Текст» заново.")}</div>}
               {formError && <div>{formError}</div>}
               {exportState === "failed" && <div>{t("Не удалось экспортировать правила замен. Проверьте права на запись и свободное место.")}</div>}
             </div>}
-            <div className="flex-row" style={{ gap: 6, padding: "6px 12px", flexWrap: "wrap" }}>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => addRule()} disabled={savingRules}><Icon name="plus" size={12}/>{t("Добавить правило")}</button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => fileInputRef.current?.click()} disabled={savingRules}><Icon name="folder" size={12}/>{t("Импорт")}</button>
-              <div className="flex-grow"/>
-              <RowMenu label={t("Экспорт и импорт правил")} items={[
-                { id: "export", label: t("Экспорт"), icon: "download", disabled: rules.length === 0 || exportState === "saving", onSelect: () => void exportRules() },
-              ]}/>
-              {!saved && <button type="button" className="btn btn--primary btn--sm" onClick={() => void saveRules()} disabled={savingRules || staleRules}><Icon name="check" size={12}/>{savingRules ? t("Сохраняю") : t("Сохранить")}</button>}
+
+            {showRuleSearch && <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--line-soft)" }}>
+              <div className="input-search">
+                <Icon name="search" size={13} className="input-search__icon"/>
+                <input className="field" value={filter} onChange={(e) => { setSelectedIds(new Set()); setFilter(e.target.value); setRulePage(0); }} placeholder={replTab === "templates" ? t("Найти шаблон") : t("Найти правило")} style={{ height: 30 }}/>
+              </div>
+            </div>}
+
+            {replTab === "rules" && pageRules.length > 0 && <div className="flex-row" style={{ gap: 8, padding: "6px 12px", borderBottom: "1px solid var(--line-soft)", flexWrap: "wrap", font: "400 12px/1.2 var(--font-sans)", color: "var(--ink-mute)" }}>
+              <label className="checkbox-row" style={{ color: "var(--ink-dim)" }}>
+                <input
+                  className="checkbox"
+                  type="checkbox"
+                  checked={pageAllSelected}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSelectedIds((current) => {
+                      const next = new Set(current);
+                      for (const { rule } of pageRules) {
+                        if (checked) next.add(rule.id);
+                        else next.delete(rule.id);
+                      }
+                      return next;
+                    });
+                  }}
+                />
+                {t("Выбрать на странице")}
+              </label>
+              {normalizedFilter && visibleRules.length > pageRules.length && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setSelectedIds(new Set(visibleRules.map(({ rule }) => rule.id)))}
+                >
+                  {t("Выбрать найденные ({p0})", { p0: visibleRules.length })}
+                </button>
+              )}
+              {activeSelectedIds.size > 0 && (
+                <>
+                  <span style={{ color: "var(--ink)" }}>{t("Выбрано:")} {activeSelectedIds.size}</span>
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSelectedIds(new Set())}>{t("Снять выбор")}</button>
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => void deleteSelectedRules()} disabled={savingRules}>
+                    <Icon name="trash" size={12}/>{t("Удалить выбранные ({p0})", { p0: activeSelectedIds.size })}
+                  </button>
+                </>
+              )}
+            </div>}
+
+            <div inert={savingRules}>
+            {replTab === "order" ? (
+              rules.length === 0 ? <ReplacementsEmptyState/> : pageRules.map(({ rule, index }) => (
+                <div key={rule.id} className="flex-row" style={{ gap: 8, padding: "7px 12px", borderBottom: "1px solid var(--line-soft)", opacity: rule.enabled ? 1 : 0.66 }}>
+                  <span className="dictionary-note">{index + 1}</span>
+                  <span className="pill">{isTemplateRule(rule) ? t("Шаблон") : t("Правило замены")}</span>
+                  <Hint asChild ifClipped text={rule.find}>
+                    <span className="flex-grow mono" style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rule.find}</span>
+                  </Hint>
+                  <button type="button" className="btn btn--ghost btn--sm btn--icon" aria-label={t("Поднять «{p0}»", { p0: rule.find })} disabled={index === 0} onClick={() => moveRule(rule.id, -1)}><Icon name="chev-up" size={12}/></button>
+                  <button type="button" className="btn btn--ghost btn--sm btn--icon" aria-label={t("Опустить «{p0}»", { p0: rule.find })} disabled={index === rules.length - 1} onClick={() => moveRule(rule.id, 1)}><Icon name="chev-down" size={12}/></button>
+                </div>
+              ))
+            ) : replTab === "rules" ? (
+              plainRules.length === 0 ? <ReplacementsEmptyState/> : pageRules.map(({ rule }, pageIndex) => {
+                const optionsOpen = ruleOptionsId === rule.id;
+                return (
+                  // One line per rule. Matching mode, case and order are set once
+                  // and rarely revisited, so they wait behind «⋯»; a mode other
+                  // than the default stays visible as a pill, or a regex rule
+                  // would read as a plain word.
+                  <div key={rule.id} style={{ padding: "7px 12px", borderBottom: "1px solid var(--line-soft)", opacity: rule.enabled ? 1 : 0.66 }}>
+                    <div className="flex-row" style={{ gap: 8 }}>
+                      <input
+                        className="checkbox"
+                        type="checkbox"
+                        checked={activeSelectedIds.has(rule.id)}
+                        aria-label={rule.find ? t("Выбрать правило «{p0}»", { p0: rule.find }) : t("Выбрать правило")}
+                        onChange={() => toggleSelected(rule.id)}
+                      />
+                      <Switch label={rule.find || t("Правило замены")} on={rule.enabled} onChange={(enabled) => updateRule(rule.id, { enabled })}/>
+                      <input ref={pageIndex === 0 ? findRef : undefined} className="field mono" value={rule.find} onChange={(e) => updateRule(rule.id, { find: e.target.value })} placeholder={t("что искать")} aria-label={t("что искать")} style={{ height: 28, flex: "1 1 0", minWidth: 0 }}/>
+                      <Icon name="arrow-right" size={12} style={{ color: "var(--ink-mute)", flexShrink: 0 }}/>
+                      {/* An empty replacement deletes the match. The placeholder
+                          says so in exactly the case it applies — the field is
+                          empty — instead of a warning pill on the row. */}
+                      <input className="field mono" value={rule.replace} onChange={(e) => updateRule(rule.id, { replace: e.target.value })} placeholder={t("пусто = удалить")} aria-label={t("на что заменить")} style={{ height: 28, flex: "1 1 0", minWidth: 0 }}/>
+                      {rule.match !== "word" && <span className="pill mono">{MATCH_LABELS()[rule.match]}</span>}
+                      <RowMenu label={t("Действия с правилом")} items={[
+                        { id: "options", label: optionsOpen ? t("Скрыть параметры") : t("Параметры"), icon: "sliders", onSelect: () => setRuleOptionsId(optionsOpen ? null : rule.id) },
+                        { id: "up", label: t("Поднять"), icon: "chev-up", disabled: rule.id === firstTabRuleId, onSelect: () => moveRule(rule.id, -1) },
+                        { id: "down", label: t("Опустить"), icon: "chev-down", disabled: rule.id === lastTabRuleId, onSelect: () => moveRule(rule.id, 1) },
+                        { id: "delete", label: t("Удалить"), icon: "trash", danger: true, onSelect: () => void deleteRule(rule.id) },
+                      ]}/>
+                    </div>
+                    {optionsOpen && renderRuleOptions(rule)}
+                  </div>
+                );
+              })
+            ) : (
+              templateRules.length === 0 ? <TemplatesEmptyState/> : pageRules.map(({ rule }, pageIndex) => {
+                const optionsOpen = ruleOptionsId === rule.id;
+                const collapsed = collapsedTemplates.has(rule.id);
+                const lines = rule.replace ? rule.replace.split("\n").length : 1;
+                return (
+                  <div key={rule.id} style={{ padding: "9px 12px", borderBottom: "1px solid var(--line-soft)", opacity: rule.enabled ? 1 : 0.66 }}>
+                    <div className="flex-row" style={{ gap: 8 }}>
+                      <Switch label={rule.find || t("Шаблон")} on={rule.enabled} onChange={(enabled) => updateRule(rule.id, { enabled })}/>
+                      <input
+                        ref={pageIndex === 0 ? findRef : undefined}
+                        className="field mono"
+                        value={rule.find}
+                        onChange={(e) => updateRule(rule.id, { find: e.target.value })}
+                        placeholder={rule.split_variants && supportsVariants(rule.match) ? t("фраза-триггер (варианты через |)") : t("что искать")}
+                        aria-label={t("что искать")}
+                        style={{ height: 28, flex: "1 1 0", minWidth: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        aria-expanded={!collapsed}
+                        onClick={() => toggleTemplateCollapsed(rule.id)}
+                      >
+                        {lines} {tPlural(lines, ["строка", "строки", "строк"])}
+                        <Icon name={collapsed ? "chev-down" : "chev-up"} size={11}/>
+                      </button>
+                      <RowMenu label={t("Действия с правилом")} items={[
+                        { id: "options", label: optionsOpen ? t("Скрыть параметры") : t("Параметры"), icon: "sliders", onSelect: () => setRuleOptionsId(optionsOpen ? null : rule.id) },
+                        { id: "up", label: t("Поднять"), icon: "chev-up", disabled: rule.id === firstTabRuleId, onSelect: () => moveRule(rule.id, -1) },
+                        { id: "down", label: t("Опустить"), icon: "chev-down", disabled: rule.id === lastTabRuleId, onSelect: () => moveRule(rule.id, 1) },
+                        { id: "delete", label: t("Удалить"), icon: "trash", danger: true, onSelect: () => void deleteRule(rule.id) },
+                      ]}/>
+                    </div>
+                    {!collapsed && (
+                      <textarea
+                        className="field mono"
+                        rows={5}
+                        value={rule.replace}
+                        onChange={(e) => updateRule(rule.id, { replace: e.target.value, kind: "template" })}
+                        placeholder={t("Многострочный текст шаблона (переносы строк и отступы сохраняются)")}
+                        aria-label={t("текст шаблона")}
+                        style={{ width: "100%", marginTop: 8, padding: "8px 10px", resize: "vertical", lineHeight: 1.5, whiteSpace: "pre-wrap" }}
+                      />
+                    )}
+                    {optionsOpen && renderRuleOptions(rule)}
+                  </div>
+                );
+              })
+            )}
             </div>
+            {tabRules.length > 0 && visibleRules.length === 0 && <p className="dictionary-note" style={{ padding: "8px 12px" }}>{replTab === "templates" ? t("Шаблоны не найдены") : t("Правила не найдены")}</p>}
+            <ReplacementPager label={t("Страницы правил")} page={displayRulePage} count={visibleRules.length} onPage={setRulePage}/>
           </Foldable>
 
           <DictionaryLibrary open={Boolean(folds.dict)} onToggle={() => toggleFold("dict")} formatting={formatting} onSave={async (patch, onError) => Boolean(await onConfigChanged({ text_formatting: patch as TextFormattingConfig }, onError))}/>
@@ -742,7 +1010,7 @@ export function TextPage({ config, onConfigChanged, previewDraft, onPreviewDraft
               {t("Добавить правило-пример")}
               <Hint text={t("Нажмите, чтобы создать правило — оно сразу попадёт в список слева и в предпросмотр.")}/>
             </div>
-            <div className="flex-row" style={{ flexWrap: "wrap", gap: 6 }}>{replacementExamples().map(([find, replace]) => <button key={find} type="button" className="btn btn--ghost btn--sm" onClick={() => addRule(find, replace)}><span className="mono">{find}</span><Icon name="arrow-right" size={11}/><span className="mono">{replace}</span></button>)}</div>
+            <div className="flex-row" style={{ flexWrap: "wrap", gap: 6 }}>{replacementExamples().map(([find, replace]) => <button key={find} type="button" className="btn btn--ghost btn--sm" disabled={savingRules} onClick={() => addRule(find, replace)}><span className="mono">{find}</span><Icon name="arrow-right" size={11}/><span className="mono">{replace}</span></button>)}</div>
           </Card>
         </div>
       </div>

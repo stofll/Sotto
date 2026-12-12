@@ -308,7 +308,7 @@ impl super::Session for Held {
         text: &str,
         _expected: &Owner,
     ) -> Result<Owner, WriteError<Owner>> {
-        let bytes: Vec<u8> = wide(text)
+        let bytes: Vec<u8> = wide(&crate::clipboard::windows_clipboard_text(text))
             .iter()
             .flat_map(|unit| unit.to_le_bytes())
             .collect();

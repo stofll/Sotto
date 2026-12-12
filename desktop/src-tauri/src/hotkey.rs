@@ -3,9 +3,133 @@
 //! The parser takes strings like `"ctrl+shift+a"` and produces a `HotkeySpec`
 //! that downstream code can hand to `tauri-plugin-global-shortcut`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
+
+mod native_trigger;
+pub(crate) use native_trigger::uninstall as uninstall_native_trigger;
+pub use native_trigger::NativeTrigger;
+
+// Keep ownership of the saved shortcut while the webview records a replacement.
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub(crate) fn set_hotkey_capture(active: bool) {
+    CAPTURING.store(active, Ordering::Release);
+}
+
+fn capturing() -> bool {
+    CAPTURING.load(Ordering::Acquire)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_native_trigger(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    // Serialize with hotkey changes so an old config cannot replace a new binding.
+    crate::config::read_locked(&crate::config::config_path(app)?, |config| {
+        let Some(key) = config.get_string("hotkey") else {
+            return Ok(());
+        };
+        match parse_binding(&key) {
+            Ok(ParsedBinding::Native(trigger)) => {
+                // A previously granted event tap may have become invalid on revocation.
+                native_trigger::replace_listener(app, state, trigger, true)
+            }
+            _ => Ok(()),
+        }
+    })?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedBinding {
+    Shortcut(HotkeySpec),
+    Native(NativeTrigger),
+}
+
+/// Parse either a standard shortcut chord/standalone key or a native trigger
+/// (right-side modifier or extra mouse button, without modifiers).
+pub fn parse_binding(hotkey: &str) -> Result<ParsedBinding, String> {
+    let trimmed = hotkey.trim();
+    if trimmed.is_empty() {
+        return Err("empty hotkey".into());
+    }
+    if !trimmed.contains('+') {
+        if let Some(trigger) = NativeTrigger::parse(&trimmed.to_lowercase()) {
+            return Ok(ParsedBinding::Native(trigger));
+        }
+    }
+    let spec = parse(hotkey)?;
+    check_reserved(&spec, std::env::consts::OS)?;
+    Ok(ParsedBinding::Shortcut(spec))
+}
+
+// Match exact modifier sets so adding a modifier still permits custom chords.
+fn check_reserved(spec: &HotkeySpec, os: &str) -> Result<(), String> {
+    use crate::ui_text::t;
+    let mac = os == "macos";
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Default::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let primary = if mac { meta } else { ctrl };
+    let action = match (os, spec.key.as_str(), spec.mods) {
+        (_, key, m) if m == primary => match key {
+            "c" => t("копирование"),
+            "v" => t("вставка"),
+            "x" => t("вырезание"),
+            "z" => t("отмена действия"),
+            "a" => t("выделение всего текста"),
+            "s" => t("сохранение"),
+            "o" => t("открытие файла"),
+            "n" => t("новый документ или окно"),
+            "p" => t("печать"),
+            "f" => t("поиск"),
+            "t" => t("новая вкладка"),
+            "w" => t("закрытие вкладки или окна"),
+            "r" => t("обновление страницы"),
+            "y" if !mac => t("повтор действия"),
+            "tab" if mac => t("переключение приложений"),
+            "q" if mac => t("выход из приложения"),
+            "h" if mac => t("скрытие приложения"),
+            "m" if mac => t("сворачивание окна"),
+            "space" if mac => t("поиск Spotlight"),
+            _ => return Ok(()),
+        },
+        ("macos", "z", m)
+            if m == (Modifiers {
+                shift: true,
+                ..meta
+            }) =>
+        {
+            t("повтор действия")
+        }
+        ("macos", "q", m) if m == (Modifiers { ctrl: true, ..meta }) => t("блокировка экрана"),
+        ("macos", "esc" | "escape", m) if m == (Modifiers { alt: true, ..meta }) => {
+            t("принудительное завершение приложения")
+        }
+        ("windows", "esc" | "escape", m)
+            if m == (Modifiers {
+                shift: true,
+                ..ctrl
+            }) =>
+        {
+            t("диспетчер задач")
+        }
+        ("windows", "l", m) if m == meta => t("блокировка экрана"),
+        (_, "tab", m) if !mac && m == alt => t("переключение приложений"),
+        (_, "f4", m) if !mac && m == alt => t("выход из приложения"),
+        _ => return Ok(()),
+    };
+    Err(t("Сочетание занято командой «{action}». Выберите другое.").replace("{action}", &action))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -241,25 +365,64 @@ fn to_shortcut(spec: &HotkeySpec) -> Result<Shortcut, String> {
 /// The closure captures `state.clone()` (cheap — every field is
 /// `Arc`-backed), so a press reaches the engine thread directly.
 pub fn register(app: &AppHandle, state: &AppState, hotkey: &str) -> Result<(), String> {
-    let spec = parse(hotkey)?;
-    let shortcut = to_shortcut(&spec)?;
-    let state_for_handler = state.clone();
-    // The handler needs its own AppHandle to emit recording-started/stopped
-    // and hotkey-error events; the plugin's `_app` argument is not one.
-    let app_for_handler = app.clone();
-    app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _sc, event| {
-            handle_shortcut_event(app_for_handler.clone(), state_for_handler.clone(), event);
-        })
-        .map_err(|e| format!("register failed: {e}"))
+    match parse_binding(hotkey)? {
+        ParsedBinding::Native(trigger) => native_trigger::install(app, state, trigger),
+        ParsedBinding::Shortcut(spec) => {
+            let shortcut = to_shortcut(&spec)?;
+            let state_for_stop = state.clone();
+            let app_for_stop = app.clone();
+            let press = Mutex::new(ShortcutPress::new(move |id| {
+                if let Err(message) =
+                    crate::dictation::stop_if_current(&app_for_stop, &state_for_stop, id)
+                {
+                    let _ = app_for_stop.emit("hotkey-error", message);
+                }
+            }));
+            let state = state.clone();
+            app.global_shortcut()
+                .on_shortcut(shortcut, move |app, _sc, event| {
+                    let mut press = crate::mutex_recover::lock(&press);
+                    handle_shortcut_event(app, &state, event, &mut press);
+                })
+                .map_err(|e| format!("register failed: {e}"))
+        }
+    }
 }
 
 pub fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
-    let spec = parse(hotkey)?;
-    let shortcut = to_shortcut(&spec)?;
-    app.global_shortcut()
-        .unregister(shortcut)
-        .map_err(|e| format!("unregister failed: {e}"))
+    match parse_binding(hotkey)? {
+        ParsedBinding::Native(trigger) => {
+            if native_trigger::active_trigger() == Some(trigger) {
+                native_trigger::uninstall();
+            }
+            Ok(())
+        }
+        ParsedBinding::Shortcut(spec) => {
+            let shortcut = to_shortcut(&spec)?;
+            app.global_shortcut()
+                .unregister(shortcut)
+                .map_err(|e| format!("unregister failed: {e}"))
+        }
+    }
+}
+
+fn binding_is_registered(app: &AppHandle, binding: &ParsedBinding) -> bool {
+    match binding {
+        ParsedBinding::Native(trigger) => native_trigger::active_trigger() == Some(*trigger),
+        ParsedBinding::Shortcut(spec) => {
+            to_shortcut(spec).is_ok_and(|shortcut| app.global_shortcut().is_registered(shortcut))
+        }
+    }
+}
+
+fn same_binding(a: &ParsedBinding, b: &ParsedBinding) -> bool {
+    match (a, b) {
+        (ParsedBinding::Native(x), ParsedBinding::Native(y)) => x == y,
+        (ParsedBinding::Shortcut(x), ParsedBinding::Shortcut(y)) => to_shortcut(x)
+            .ok()
+            .is_some_and(|sx| to_shortcut(y).ok() == Some(sx)),
+        _ => false,
+    }
 }
 
 /// Swap a global shortcut binding: register `new`, then release `old`.
@@ -274,23 +437,29 @@ pub fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
 ///
 /// Re-selecting a shortcut already owned by this application is a no-op.
 pub fn re_register(app: &AppHandle, state: &AppState, old: &str, new: &str) -> Result<(), String> {
-    let new_shortcut = to_shortcut(&parse(new)?)?;
+    let new_binding = parse_binding(new)?;
+    if let ParsedBinding::Shortcut(ref spec) = new_binding {
+        let _ = to_shortcut(spec)?;
+    }
     // Modifier order, case and aliases can spell the same native shortcut.
     // An invalid/unregistered old setting must not prevent repairing it.
-    let old_shortcut = parse(old).and_then(|spec| to_shortcut(&spec)).ok();
-    if old_shortcut == Some(new_shortcut) && app.global_shortcut().is_registered(new_shortcut) {
+    let old_binding = parse_binding(old).ok();
+    if old_binding
+        .as_ref()
+        .is_some_and(|old_b| same_binding(old_b, &new_binding))
+        && binding_is_registered(app, &new_binding)
+    {
         return Ok(());
     }
     register(app, state, new)?;
-    if old_shortcut
-        .filter(|shortcut| *shortcut != new_shortcut)
-        .is_some_and(|shortcut| app.global_shortcut().is_registered(shortcut))
-    {
-        if let Err(error) = unregister(app, old) {
-            return match unregister(app, new) {
-                Ok(()) => Err(error),
-                Err(rollback) => Err(format!("{error}; release new shortcut: {rollback}")),
-            };
+    if let Some(old_b) = old_binding.filter(|old_b| !same_binding(old_b, &new_binding)) {
+        if binding_is_registered(app, &old_b) {
+            if let Err(error) = unregister(app, old) {
+                return match unregister(app, new) {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(format!("{error}; release new shortcut: {rollback}")),
+                };
+            }
         }
     }
     Ok(())
@@ -305,11 +474,8 @@ pub(crate) fn re_register_with_rollback(
     old: &str,
     new: &str,
 ) -> Result<BindingRollback, String> {
-    let registered = |text| {
-        parse(text)
-            .and_then(|spec| to_shortcut(&spec))
-            .is_ok_and(|shortcut| app.global_shortcut().is_registered(shortcut))
-    };
+    let registered =
+        |text| parse_binding(text).is_ok_and(|binding| binding_is_registered(app, &binding));
     let had_old = registered(old);
     let had_new = registered(new);
     re_register(app, state, old, new)?;
@@ -330,116 +496,102 @@ pub(crate) fn re_register_with_rollback(
     }))
 }
 
-/// Handle a global-shortcut event.
-///
-/// Behaviour depends on the `recording_mode` config key:
-/// - `"toggle"` (default): `Pressed` toggles recording on/off; `Released` is ignored.
-/// - `"push_to_talk"`: `Pressed` starts recording, `Released` stops.
-///
-/// The default MUST match the frontend, which treats a missing
-/// `recording_mode` as `"toggle"` (`SettingsPage.tsx`: `?? "toggle"` and
-/// `value === "push_to_talk" ? … : "toggle"`). Because the UI shows toggle
-/// as pre-selected on a fresh/partial config, the user never explicitly
-/// saves the key — so if the backend defaulted to push-to-talk instead, the
-/// app would silently run push-to-talk while the UI claimed toggle (a single
-/// tap then captured only a few ms of audio → empty transcription).
-///
-/// Debounce window for OS key auto-repeat. A second `Pressed` that lands
-/// within this window of the previous one (while the key is still believed
-/// held) is treated as auto-repeat and ignored. The time bound is also what
-/// makes a *dropped* `Released` self-healing: `key_held` alone would stay set
-/// forever and brick the toggle, but after this long the next press is honoured
-/// as a fresh leading edge regardless of the stuck flag.
-const AUTO_REPEAT_DEBOUNCE_MS: u64 = 500;
-
-/// Monotonic millisecond clock for the auto-repeat debounce. Lazily anchored to
-/// the first press so the value can live in a plain `AtomicU64`.
-fn monotonic_now_ms() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+/// Each registration owns its hold until release or successful unregistration.
+/// A replacement may be active before the old callback is dropped.
+struct ShortcutPress<F: FnMut(u64)> {
+    last: Option<Instant>,
+    session: Option<u64>,
+    captured: bool,
+    stop: F,
 }
 
-/// Timestamp (via [`monotonic_now_ms`]) of the last `Pressed` we saw, used
-/// together with `key_held` to distinguish auto-repeat from a real re-press.
-static LAST_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+impl<F: FnMut(u64)> ShortcutPress<F> {
+    fn new(stop: F) -> Self {
+        Self {
+            last: None,
+            session: None,
+            captured: false,
+            stop,
+        }
+    }
 
-fn handle_shortcut_event(app: AppHandle, state: AppState, event: ShortcutEvent) {
-    // Read recording_mode from config to determine toggle vs push-to-talk.
-    // Read the current setting on each event so mode changes take effect
-    // without a separate cache synchronization path in AppState.
-    // Toggle is the default: only an explicit `"push_to_talk"` selects
-    // push-to-talk. Absent key, unreadable config, or any other value all
-    // fall through to toggle so the runtime behaviour matches the UI.
-    // Called only once an event is acted on: auto-repeat arrives tens of
-    // times a second on the main thread.
-    let is_toggle = || {
-        crate::config::Config::load(&app)
-            .ok()
-            .and_then(|c| c.get_string("recording_mode"))
-            .is_none_or(|m| m != "push_to_talk")
-    };
+    fn capture(&mut self, now: Instant) -> bool {
+        let first = self.last.replace(now).is_none();
+        self.captured = true;
+        first
+    }
 
+    fn press(&mut self, now: Instant, live: u64, start: impl FnOnce() -> Option<u64>) {
+        // Windows sends repeated presses. Recover from a lost release after
+        // a quiet interval, but never replace a live push-to-talk session.
+        let previous = self.last.replace(now);
+        // The first repeat after a captured chord can arrive after the editor closes.
+        let debounce_ms = if self.captured { 2000 } else { 500 };
+        if self.session == Some(live)
+            || previous.is_some_and(|last| now.duration_since(last).as_millis() < debounce_ms)
+        {
+            return;
+        }
+        self.captured = false;
+        self.session = start();
+    }
+
+    fn release(&mut self) {
+        self.last = None;
+        self.captured = false;
+        if let Some(id) = self.session.take() {
+            (self.stop)(id);
+        }
+    }
+}
+
+impl<F: FnMut(u64)> Drop for ShortcutPress<F> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn handle_shortcut_event(
+    app: &AppHandle,
+    state: &AppState,
+    event: ShortcutEvent,
+    press: &mut ShortcutPress<impl FnMut(u64)>,
+) {
     match event.state() {
-        ShortcutState::Pressed => {
-            // Debounce OS key auto-repeat. Windows fires repeated `Pressed`
-            // events while the combo is physically held; we only act on the
-            // leading edge (up→down transition). Without this guard, toggle
-            // mode flips start→stop within tens of milliseconds and the
-            // recording is too short to transcribe (whisper-empty).
-            //
-            // We treat a press as auto-repeat only when the key is STILL
-            // believed held (`key_held` was already true) AND the previous
-            // press was recent. Relying on `key_held` alone was fragile: it is
-            // cleared only on `Released`, so a single dropped `Released` event
-            // (focus steal, out-of-order modifier release, hook glitch) would
-            // wedge the flag true forever and brick the hotkey until restart.
-            // The time bound self-heals that: a genuine re-press after
-            // `AUTO_REPEAT_DEBOUNCE_MS` is honoured even if `key_held` is stuck.
-            let now = monotonic_now_ms();
-            let was_held = state.key_held.swap(true, Ordering::AcqRel);
-            let last = LAST_PRESS_MS.swap(now, Ordering::AcqRel);
-            if was_held && now.saturating_sub(last) < AUTO_REPEAT_DEBOUNCE_MS {
-                return;
-            }
-            if is_toggle() {
-                // Toggle mode: use toggle_armed atomic instead of
-                // recorder.is_recording() to avoid TOCTOU races with
-                // rapid hotkey events on Windows.
-                if state.toggle_armed.load(Ordering::Acquire) {
-                    // Second toggle press → stop.
-                    state.toggle_armed.store(false, Ordering::Release);
-                    hotkey_do_stop(&app, &state);
-                } else {
-                    // First toggle press → start.
-                    state.toggle_armed.store(true, Ordering::Release);
-                    hotkey_do_start(&app, &state);
-                }
-            } else {
-                // Push-to-talk: press starts recording.
-                hotkey_do_start(&app, &state);
+        ShortcutState::Released => press.release(),
+        ShortcutState::Pressed if capturing() => {
+            if press.capture(Instant::now()) && cfg!(windows) {
+                let _ = app.emit_to("main", "captured-current-shortcut", ());
             }
         }
-        ShortcutState::Released => {
-            // Physical key up: clear the debounce flag so the next real
-            // press is recognised as a leading edge.
-            state.key_held.store(false, Ordering::Release);
-            if !is_toggle() {
-                // Push-to-talk: release stops recording.
-                hotkey_do_stop(&app, &state);
-            }
-            // Toggle mode: release is ignored (the second press stops).
+        ShortcutState::Pressed => {
+            press.press(
+                Instant::now(),
+                state.current_session_id.load(Ordering::Acquire),
+                || {
+                    if state.toggle_armed.swap(false, Ordering::AcqRel) {
+                        hotkey_do_stop(app, state);
+                        return None;
+                    }
+                    // Dictation snapshots the mode and arms toggle before returning.
+                    hotkey_do_start(app, state)
+                        .filter(|_| !state.toggle_armed.load(Ordering::Acquire))
+                },
+            );
         }
     }
 }
 
 /// Submit to the capture lifecycle without waiting on the audio worker.
-fn hotkey_do_start(app: &AppHandle, state: &AppState) {
-    if let Err(message) = crate::dictation::start(app, state) {
-        if !state.recorder.is_recording() {
-            state.toggle_armed.store(false, Ordering::Release);
-        }
-        let _ = app.emit("hotkey-error", message);
-    }
+fn hotkey_do_start(app: &AppHandle, state: &AppState) -> Option<u64> {
+    crate::dictation::start(app, state)
+        .map_err(|message| {
+            if !state.recorder.is_recording() {
+                state.toggle_armed.store(false, Ordering::Release);
+            }
+            let _ = app.emit("hotkey-error", message);
+        })
+        .ok()
 }
 
 fn hotkey_do_stop(app: &AppHandle, state: &AppState) {
@@ -455,22 +607,78 @@ fn hotkey_do_stop(app: &AppHandle, state: &AppState) {
 /// `Ok(())` for a valid string.
 #[tauri::command]
 pub(crate) fn validate_hotkey(hotkey: String) -> Result<(), String> {
-    let spec = parse(&hotkey)?;
-    // Windows turns Shift+numpad digit into a navigation key: with Num Lock
-    // on it also releases Shift first, with it off the digit never arrives.
-    // Only new choices are refused, so an already saved binding can still be
-    // parsed, released and replaced.
-    if cfg!(windows) && spec.mods.shift && is_num_lock_key(&spec.key) {
-        return Err(format!(
-            "Windows never delivers Shift with a numpad digit, got: {hotkey:?}"
-        ));
+    match parse_binding(&hotkey)? {
+        ParsedBinding::Native(trigger) => {
+            if !trigger.supported_on_current_platform() {
+                return Err(native_trigger::unsupported_message(trigger));
+            }
+            Ok(())
+        }
+        ParsedBinding::Shortcut(spec) => {
+            let _ = to_shortcut(&spec)?;
+            // Windows turns Shift+numpad digit into a navigation key: with Num Lock
+            // on it also releases Shift first, with it off the digit never arrives.
+            // Only new choices are refused, so an already saved binding can still be
+            // parsed, released and replaced.
+            if cfg!(windows) && spec.mods.shift && is_num_lock_key(&spec.key) {
+                return Err(format!(
+                    "Windows never delivers Shift with a numpad digit, got: {hotkey:?}"
+                ));
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebinding_or_releasing_finishes_only_the_push_to_talk_session_once() {
+        let now = Instant::now();
+        for release in [true, false] {
+            let mut stopped = Vec::new();
+            {
+                let mut key = ShortcutPress::new(|id| stopped.push(id));
+                key.press(now, 0, || Some(41));
+                // A long hold or a mode change cannot turn a repeat into a toggle.
+                key.press(now + std::time::Duration::from_secs(2), 41, || {
+                    panic!("repeat")
+                });
+                if release {
+                    key.release();
+                    key.release();
+                }
+                // Unregistering drops the handler, even if no release ever arrived.
+            }
+            assert_eq!(stopped, [41]);
+        }
+    }
+
+    #[test]
+    fn shortcut_capture_reports_once_and_suppresses_repeats_after_the_editor_closes() {
+        let now = Instant::now();
+        let mut key = ShortcutPress::new(|_| panic!("wrong session"));
+        assert!(key.capture(now));
+        assert!(!key.capture(now));
+        key.press(now + std::time::Duration::from_secs(1), 0, || {
+            panic!("repeat")
+        });
+        key.release();
+        assert!(key.capture(now));
+    }
+
+    #[test]
+    fn toggle_or_refused_start_never_stops_a_different_session() {
+        let now = Instant::now();
+        let mut key = ShortcutPress::new(|_| panic!("wrong session"));
+        key.press(now, 9, || None);
+        key.press(now, 9, || panic!("repeat"));
+        key.release();
+        key.press(now, 0, || None);
+        key.release();
+    }
 
     #[cfg(windows)]
     #[test]
@@ -853,6 +1061,100 @@ mod tests {
     fn parse_produces_spec_for_known_combinations() {
         for combo in ["ctrl+shift+space", "alt+q", "super+f1"] {
             assert!(parse(combo).is_ok(), "should parse {combo}");
+        }
+    }
+
+    #[test]
+    fn reserved_shortcuts_are_rejected_before_registration() {
+        let copy = if cfg!(target_os = "macos") {
+            " Super + C "
+        } else {
+            " Control + C "
+        };
+        assert!(validate_hotkey(copy.into()).is_err());
+        assert!(parse_binding(copy).is_err());
+        for allowed in [
+            "ctrl+alt+c",
+            "cmd+shift+space",
+            "ctrl+shift+space",
+            "f5",
+            "f11",
+            "numpad0",
+        ] {
+            assert!(validate_hotkey(allowed.into()).is_ok(), "{allowed}");
+        }
+    }
+
+    #[test]
+    fn parse_binding_accepts_right_modifiers_and_extra_mouse_buttons() {
+        for (raw, expected) in [
+            ("rctrl", NativeTrigger::RightCtrl),
+            ("ralt", NativeTrigger::RightAlt),
+            ("roption", NativeTrigger::RightAlt),
+            ("rcmd", NativeTrigger::RightCmd),
+            ("mousemiddle", NativeTrigger::MouseMiddle),
+            ("mouse4", NativeTrigger::Mouse4),
+            ("mouse5", NativeTrigger::Mouse5),
+        ] {
+            assert_eq!(parse_binding(raw).unwrap(), ParsedBinding::Native(expected));
+            assert_eq!(
+                validate_hotkey(raw.to_string()).is_ok(),
+                expected.supported_on_current_platform(),
+                "{raw}"
+            );
+        }
+        for rejected in [
+            "ctrl",
+            "lctrl",
+            "lalt",
+            "shift",
+            "lshift",
+            "cmd",
+            "mouseleft",
+            "mouseright",
+            "ctrl+mouse4",
+            "alt+rctrl",
+        ] {
+            assert!(
+                validate_hotkey(rejected.to_string()).is_err(),
+                "{rejected} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_shortcuts_are_platform_specific_and_exact() {
+        let reserved = |combo: &str, os: &str| check_reserved(&parse(combo).unwrap(), os).is_err();
+        for key in [
+            "c", "v", "x", "z", "a", "s", "o", "n", "p", "f", "t", "w", "r",
+        ] {
+            assert!(reserved(&format!("control+{key}"), "windows"));
+            assert!(reserved(&format!("cmd+{key}"), "macos"));
+            assert!(!reserved(&format!("ctrl+{key}"), "macos"));
+        }
+        for combo in [
+            "ctrl+y",
+            "alt+tab",
+            "alt+f4",
+            "shift+control+esc",
+            "ctrl+shift+escape",
+            "win+l",
+        ] {
+            assert!(reserved(combo, "windows"), "{combo}");
+            assert!(!reserved(combo, "macos"), "{combo}");
+        }
+        for combo in [
+            "shift+cmd+z",
+            "cmd+tab",
+            "cmd+q",
+            "cmd+h",
+            "cmd+m",
+            "cmd+space",
+            "alt+meta+escape",
+            "Super + Control + Q",
+        ] {
+            assert!(reserved(combo, "macos"), "{combo}");
+            assert!(!reserved(combo, "windows"), "{combo}");
         }
     }
 }

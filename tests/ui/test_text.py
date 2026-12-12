@@ -831,9 +831,9 @@ def test_text_section_hints(app, page, locale):
     ui = app(config={"ui_language": locale})
     ui.nav("text")
     for title in (
-        ["Очистка", "Замены", "Словари"]
+        ["Очистка", "Замены и шаблоны", "Словари"]
         if locale == "ru"
-        else ["Cleanup", "Replacements", "Dictionaries"]
+        else ["Cleanup", "Replacements and templates", "Dictionaries"]
     ):
         toggle = page.get_by_role("button", name=re.compile("^" + title))
         hint = toggle.locator("..").locator(".hint")
@@ -891,3 +891,295 @@ def test_set_view_shows_what_each_term_reacts_to(app, page, theme, locale):
     result = dialog.locator(".dictionary-check__result")
     expect(result).to_contain_text("ишью → issue")
     expect(result).to_contain_text("точное написание" if ru else "exact spelling")
+
+
+def test_voice_punctuation_switch_is_opt_in_and_persists(app, page):
+    ui = app()
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile(r"^Очистка")).click()
+    switch = page.get_by_role("button", name="Голосовая команда «точка»", exact=True)
+    expect(switch).to_have_attribute("aria-pressed", "false")
+    switch.click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.text_formatting.voice_punctuation === true"
+    )
+    expect(switch).to_have_attribute("aria-pressed", "true")
+
+
+def test_replacements_tabs_templates_bulk_delete_and_top_save(app, page):
+    ui = app()
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile(r"^Замены")).click()
+
+    # Add two plain rules, one using '|' variants, and verify top Save saves them.
+    page.get_by_role("button", name="Добавить правило", exact=True).click()
+    page.get_by_label("что искать", exact=True).first.fill("кубер | кубернетес")
+    page.get_by_label("на что заменить", exact=True).first.fill("Kubernetes")
+    page.get_by_role("button", name="Добавить правило", exact=True).click()
+    page.get_by_label("что искать", exact=True).first.fill("докер")
+    page.get_by_label("на что заменить", exact=True).first.fill("Docker")
+
+    save_btn = page.get_by_role("button", name="Сохранить", exact=True)
+    expect(save_btn).to_be_visible()
+    expect(save_btn).to_be_in_viewport()
+    save_btn.click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.replacement_rules.length === 2 && "
+        "window.__sottoTest.state.config.replacement_rules[1].split_variants"
+    )
+    expect(save_btn).to_have_count(0)
+
+    # Switch to the Templates tab and create a multiline template preserving newlines/indentation.
+    page.get_by_role("button", name=re.compile(r"^Шаблоны \(0\)")).click()
+    page.get_by_role("button", name="Добавить шаблон", exact=True).click()
+    page.get_by_label("что искать", exact=True).fill("норма мрт | стандарт мрт")
+    multiline = "Область осмотра:\n  - без очаговых изменений\n  - контуры ровные"
+    page.get_by_label("текст шаблона", exact=True).fill(multiline)
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.replacement_rules.some("
+        "r => r.kind === 'template' && r.replace.includes('\\n  - контуры ровные'))"
+    )
+    expect(
+        page.get_by_role("button", name=re.compile(r"^Шаблоны \(1\)"))
+    ).to_be_visible()
+
+    # Switch back to Rules, select all on page via checkbox, and bulk-delete selected rules.
+    page.get_by_role("button", name=re.compile(r"^Правила \(2\)")).click()
+    page.get_by_label("Выбрать на странице", exact=True).check()
+    page.get_by_role("button", name="Удалить выбранные (2)", exact=True).click()
+    dialog = page.get_by_role("alertdialog")
+    dialog.get_by_role("button", name="Удалить", exact=True).click()
+    expect(
+        page.get_by_role("button", name=re.compile(r"^Правила \(0\)"))
+    ).to_be_visible()
+    expect(
+        page.get_by_role("button", name=re.compile(r"^Шаблоны \(1\)"))
+    ).to_be_visible()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.replacement_rules.length === 1"
+    )
+
+    # Delete all remaining entries via the section menu.
+    page.get_by_role("button", name="Экспорт и импорт правил", exact=True).click()
+    page.get_by_role("menuitem", name="Удалить все правила", exact=True).click()
+    page.get_by_role("alertdialog").get_by_role(
+        "button", name="Удалить", exact=True
+    ).click()
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.replacement_rules.length === 0"
+    )
+
+
+@pytest.mark.parametrize("theme,locale", [("light", "ru"), ("dark", "en")])
+def test_shared_order_and_template_options(app, page, theme, locale):
+    ru = locale == "ru"
+    ui = app(
+        config={
+            "theme": theme,
+            "ui_language": locale,
+            "replacement_rules": [
+                {
+                    "id": "tpl",
+                    "find": "beta|gamma",
+                    "replace": "Head\n  Body",
+                    "preserve_case": True,
+                },
+                {"id": "rule", "find": "alpha", "replace": "beta"},
+            ],
+        }
+    )
+    ui.nav("text")
+    page.get_by_role(
+        "button", name=re.compile("^Замены" if ru else "^Replacements")
+    ).click()
+    page.get_by_role(
+        "button", name=re.compile("^Шаблоны" if ru else "^Templates")
+    ).click()
+    page.get_by_role(
+        "button", name="Действия с правилом" if ru else "Rule actions"
+    ).click()
+    page.get_by_role("menuitem", name="Параметры" if ru else "Options").click()
+    preserve = page.get_by_role(
+        "checkbox", name="Регистр" if ru else "Case", exact=True
+    )
+    expect(preserve).to_be_checked()
+    preserve.uncheck()
+    variants = page.get_by_role(
+        "checkbox", name="Варианты через |" if ru else "Split on |"
+    )
+    expect(variants).not_to_be_checked()
+    variants.check()
+    page.get_by_role("button", name="Порядок" if ru else "Order", exact=True).click()
+    up = page.get_by_role("button", name="Поднять «alpha»" if ru else "Move “alpha” up")
+    up.focus()
+    page.keyboard.press("Enter")
+    expect(up).to_be_disabled()
+    page.get_by_role("button", name="Сохранить" if ru else "Save", exact=True).click()
+    page.wait_for_function(
+        """() => {
+            const [rule, template] = window.__sottoTest.state.config.replacement_rules;
+            return rule.id === "rule" && template.id === "tpl"
+                && template.split_variants && !template.preserve_case;
+        }"""
+    )
+
+
+def test_reordering_rules_skips_templates_from_other_tab(app, page):
+    ui = app(
+        config={
+            "replacement_rules": [
+                {
+                    "id": "tpl0",
+                    "kind": "template",
+                    "find": "шаблон",
+                    "replace": "Строка 1\nСтрока 2",
+                    "match": "phrase",
+                    "enabled": True,
+                },
+                {
+                    "id": "r1",
+                    "find": "первое",
+                    "replace": "One",
+                    "match": "word",
+                    "enabled": True,
+                },
+                {
+                    "id": "tpl1",
+                    "kind": "template",
+                    "find": "шаблон два",
+                    "replace": "Строка А\nСтрока Б",
+                    "match": "phrase",
+                    "enabled": True,
+                },
+                {
+                    "id": "r2",
+                    "find": "второе",
+                    "replace": "Two",
+                    "match": "word",
+                    "enabled": True,
+                },
+            ]
+        }
+    )
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile(r"^Замены")).click()
+    inputs = page.get_by_label("что искать", exact=True)
+    expect(inputs.nth(0)).to_have_value("первое")
+    expect(inputs.nth(1)).to_have_value("второе")
+
+    # Even though tpl0 sits at index 0 in the combined array, "Поднять" on the
+    # first visible rule must be disabled, and "Опустить" must swap directly
+    # with "второе" in one click (skipping tpl1).
+    menus = page.get_by_role("button", name="Действия с правилом", exact=True)
+    menus.nth(0).click()
+    expect(page.get_by_role("menuitem", name="Поднять", exact=True)).to_be_disabled()
+    page.get_by_role("menuitem", name="Опустить", exact=True).click()
+    expect(inputs.nth(0)).to_have_value("второе")
+    expect(inputs.nth(1)).to_have_value("первое")
+
+
+def test_selection_does_not_follow_filter_or_tab(app, page):
+    ui = app(
+        config={
+            "replacement_rules": [
+                {
+                    "id": key,
+                    "find": key,
+                    "replace": "value",
+                    "match": "word",
+                    "enabled": True,
+                }
+                for key in ["foo", "bar", "one", "two", "three", "four", "five"]
+            ]
+        }
+    )
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile(r"^Замены")).click()
+    search = page.get_by_placeholder("Найти правило")
+    search.fill("foo")
+    page.get_by_label("Выбрать на странице", exact=True).check()
+    search.fill("bar")
+    page.get_by_label("Выбрать на странице", exact=True).check()
+    expect(page.get_by_role("button", name="Удалить выбранные (1)")).to_be_visible()
+    page.get_by_role("button", name=re.compile(r"^Шаблоны")).click()
+    page.get_by_role("button", name=re.compile(r"^Правила")).click()
+    expect(page.get_by_role("button", name="Снять выбор")).to_have_count(0)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("locale", ["ru", "en"])
+def test_bulk_delete_preserves_template_with_duplicate_id(app, page, theme, locale):
+    ru = locale == "ru"
+    ui = app(
+        config={
+            "theme": theme,
+            "ui_language": locale,
+            "replacement_rules": [
+                {
+                    "id": "same",
+                    "find": "foo",
+                    "replace": "bar",
+                    "match": "word",
+                    "enabled": True,
+                },
+                {
+                    "id": "same",
+                    "find": "tpl",
+                    "replace": "one\ntwo",
+                    "kind": "template",
+                    "match": "word",
+                    "enabled": True,
+                },
+            ],
+        }
+    )
+    ui.nav("text")
+    page.get_by_role(
+        "button", name=re.compile("^Замены" if ru else "^Replacements")
+    ).click()
+    page.get_by_label(re.compile("^Выбрать правило" if ru else "^Select rule")).check()
+    page.get_by_role(
+        "button", name=re.compile("^Удалить выбранные" if ru else "^Delete selected")
+    ).click()
+    page.get_by_role("alertdialog").get_by_role(
+        "button", name="Удалить" if ru else "Delete", exact=True
+    ).click()
+    page.get_by_role(
+        "button", name=re.compile("^Шаблоны" if ru else "^Templates")
+    ).click()
+    count = page.get_by_role("button", name="2 строки" if ru else "2 lines")
+    expect(count).to_be_visible()
+    count.focus()
+    page.keyboard.press("Enter")
+    expect(count).to_have_attribute("aria-expanded", "false")
+    page.keyboard.press("Enter")
+    field = page.get_by_label("текст шаблона" if ru else "template text", exact=True)
+    field.fill("one")
+    expect(
+        page.get_by_role("button", name="1 строка" if ru else "1 line")
+    ).to_be_visible()
+
+
+def test_pending_template_save_locks_editor_until_response(app, page):
+    ui = app()
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile("^Замены")).click()
+    page.get_by_role("button", name=re.compile("^Шаблоны")).click()
+    page.get_by_role("button", name="Добавить шаблон", exact=True).click()
+    page.get_by_label("что искать", exact=True).fill("trigger")
+    field = page.get_by_label("текст шаблона", exact=True)
+    field.fill("first\nline")
+    ui.queue("save_config", {"hold": True})
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    expect(page.get_by_role("button", name="Сохраняю", exact=True)).to_be_visible()
+    field.focus()
+    expect(field).not_to_be_focused()
+    ui.settle("save_config", error="Temporary failure")
+    field.fill("second\nline")
+    page.get_by_role("button", name="Сохранить", exact=True).click()
+    page.wait_for_function(
+        "window.__sottoTest.state.config.replacement_rules[0]?.replace === 'second\\nline'"
+    )

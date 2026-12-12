@@ -108,12 +108,12 @@ pub(crate) fn is_sentence_abbreviation(before_period: &str, after_period: &str) 
     }
 }
 
-pub(super) fn split(text: &str) -> String {
+pub(super) fn split(text: &str, mut protected: Vec<std::ops::Range<usize>>) -> String {
     // Existing layout may be a list, code or a deliberate short paragraph.
     if text.contains(['\n', '\r']) || text.chars().take(250).count() < 250 {
         return text.to_owned();
     }
-    let protected = crate::text_protection::cleanup_spans(text);
+    protected.extend(crate::text_protection::cleanup_spans(text));
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut boundaries = Vec::new();
     let mut nesting = 0usize;
@@ -182,15 +182,15 @@ mod tests {
             } else {
                 text.clone()
             };
-            assert_eq!(split(&text), expected);
-            assert_eq!(split(&expected), expected);
+            assert_eq!(split(&text, vec![]), expected);
+            assert_eq!(split(&expected, vec![]), expected);
         }
         let text = format!(
             "Первое {}. Второе {}.",
             "слово ".repeat(50).trim_end(),
             "слово ".repeat(20).trim_end()
         );
-        assert_eq!(split(&text), text);
+        assert_eq!(split(&text, vec![]), text);
     }
 
     #[test]
@@ -199,13 +199,13 @@ mod tests {
         let text = std::iter::repeat_n(sentence, 9)
             .collect::<Vec<_>>()
             .join(" ");
-        let output = split(&text);
+        let output = split(&text, vec![]);
         assert!(output.contains("\n\n"));
         assert_eq!(
             output.split_whitespace().collect::<Vec<_>>(),
             text.split_whitespace().collect::<Vec<_>>()
         );
-        assert_eq!(split(&output), output);
+        assert_eq!(split(&output, vec![]), output);
         assert!(output.split("\n\n").all(|p| p.matches('.').count() >= 2));
     }
 
@@ -216,7 +216,7 @@ mod tests {
             "слово ".repeat(150),
             "Один абзац.\n\nДругой абзац. ".repeat(20),
         ] {
-            assert_eq!(split(&text), text);
+            assert_eq!(split(&text, vec![]), text);
         }
     }
 
@@ -233,7 +233,7 @@ mod tests {
             "3.14 ",
         ] {
             let text = fragment.repeat(70);
-            assert_eq!(split(&text), text, "{fragment}");
+            assert_eq!(split(&text, vec![]), text, "{fragment}");
         }
     }
 }

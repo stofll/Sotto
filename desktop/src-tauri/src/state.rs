@@ -130,15 +130,6 @@ pub struct AppState {
     /// logic, which can race with rapid hotkey events on Windows.
     pub toggle_armed: Arc<AtomicBool>,
 
-    /// Physical key-held debounce flag. Windows global shortcuts (both the
-    /// `RegisterHotKey` path and the low-level keyboard hook) fire *repeated*
-    /// `Pressed` events while the combo is held down (OS key auto-repeat).
-    /// Without debouncing, toggle mode flips start→stop within ~30-50 ms of a
-    /// single physical press and the captured audio is too short to
-    /// transcribe. `key_held` is set on the leading `Pressed` edge and
-    /// cleared on `Released`, so the handler acts on one physical press only.
-    pub key_held: Arc<AtomicBool>,
-
     /// Tracks which model (if any) is currently loaded into the whisper
     /// engine. Updated by the engine thread (via `Arc`) whenever
     /// `SetModel` succeeds or `UnloadModel` is called. Read by
@@ -186,7 +177,6 @@ impl AppState {
             dispatch_skipped: Arc::new(Mutex::new(HashSet::new())),
             engine_busy: Arc::new(AtomicBool::new(false)),
             toggle_armed: Arc::new(AtomicBool::new(false)),
-            key_held: Arc::new(AtomicBool::new(false)),
             recorder,
             audio: crate::audio_worker::AudioWorker::spawn(),
             db,

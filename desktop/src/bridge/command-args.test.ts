@@ -160,6 +160,7 @@ describe("Tauri command arguments", () => {
     expect(commands.get("test_ai_prompt")?.accepted.has("profile_id")).toBe(true);
     expect(commands.get("hide")?.required).toEqual(new Set());
     expect(commands.get("validate_hotkey")?.required).toEqual(new Set(["hotkey"]));
+    expect(commands.get("set_hotkey_capture")?.required).toEqual(new Set(["active"]));
   });
 
   it("includes calls without args and preserves keys after comments", () => {

@@ -2,6 +2,8 @@
 
 A new installation opens a four-step introduction in the main window: how dictation works, a local speech model, the shortcut and microphone, then optional preferences. The model shortlist uses the current catalogue and speech language, or the interface language before a speech language is set; Linux offers Whisper only. When you repeat the introduction, a downloaded model you already use stays on the list, and continuing with it does not reload it.
 
+When you finish or skip the introduction, Sotto saves the interface language as the speech language if none was set. If the active local model does not support that language, Sotto uses the first language the model supports. A pending download does not change this choice, and cloud recognition ignores local model restrictions.
+
 **Download and continue** starts the existing verified model download in the background. You can configure the shortcut and microphone while it runs. After the introduction, a dismissible card shows download progress or explains how to dictate into another application's text field. Once it is dismissed, the usual download notification and the missing-model warning take over.
 
 The first step continues with **Next**. On the model step, **Skip step** advances without starting a model download. **Skip introduction** finishes the whole flow; if no model is available and no download is running, it opens Models. Closing the window hides it in the tray and preserves the current step. A download already started continues when the window is hidden or the introduction is skipped.

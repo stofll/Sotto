@@ -22,7 +22,6 @@ import { AiPage } from "./pages/AiPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
 import { InfoPage } from "./pages/InfoPage";
 import { StatsPage } from "./pages/StatsPage";
-import { TextPage } from "./pages/TextPage";
 import { actualModelLabel } from "./pages/runtimePresentation";
 import { staleBuiltInPrompt } from "./pages/aiShared";
 import { applyLocaleFromConfig, t, useLocale } from "./i18n";
@@ -110,7 +109,7 @@ function pageFor(tab: TabId, data: {
   switch (tab) {
     case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} onConfigChanged={data.onConfigChanged}/>;
     case "models": return <ModelsPage models={data.models} config={data.config} onConfigChanged={data.onConfigChanged} onModelsChanged={data.onModelsChanged}/>;
-    case "text": return <TextPage config={data.config} onConfigChanged={data.onConfigChanged} previewDraft={data.textPreviewDraft} onPreviewDraftChange={data.onTextPreviewDraftChange}/>;
+    case "text": return <TextPageLoader config={data.config} onConfigChanged={data.onConfigChanged} previewDraft={data.textPreviewDraft} onPreviewDraftChange={data.onTextPreviewDraftChange}/>;
     case "ai": return <AiPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onNavigate={(t) => data.onNavigate(t)}/>;
     case "integrations": return <IntegrationsPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onApiKeysChanged={data.onApiKeysChanged}/>;
     case "history": return <HistoryPageLoader focus={data.historyFocus} config={data.config}/>;
@@ -122,6 +121,33 @@ function pageFor(tab: TabId, data: {
 function DataLoadingState({ failed = false, onRetry }: { failed?: boolean; onRetry: () => void }) {
   return <div className="loading-state" role="status" data-testid="page-data-loading">
     {failed ? <button className="btn btn--ghost" type="button" onClick={onRetry}>{t("Повторить попытку")}</button> : t("Загрузка…")}
+  </div>;
+}
+
+function TextPageLoader({ config, onConfigChanged, previewDraft, onPreviewDraftChange }: {
+  config: ConfigResult;
+  onConfigChanged: SaveConfigChange;
+  previewDraft: string | null;
+  onPreviewDraftChange: (text: string) => void;
+}) {
+  const [Page, setPage] = useState<typeof import("./pages/TextPage")["TextPage"] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let disposed = false;
+    void import("./pages/TextPage")
+      .then(({ TextPage }) => { if (!disposed) setPage(() => TextPage); })
+      .catch(() => { if (!disposed) setFailed(true); });
+    return () => { disposed = true; };
+  }, []);
+  if (Page) return <Page config={config} onConfigChanged={onConfigChanged} previewDraft={previewDraft} onPreviewDraftChange={onPreviewDraftChange}/>;
+  return <div className="loading-state" role={failed ? "alert" : "status"}>
+    {failed ? <div>
+      <p>{t("Не удалось открыть страницу.")}</p>
+      <p>{t("Если перезагрузка не помогла, полностью закройте Sotto и запустите снова.")}</p>
+      <button type="button" className="btn btn--ghost" onClick={() => window.location.reload()}>
+        {t("Перезагрузить")}
+      </button>
+    </div> : t("Загрузка…")}
   </div>;
 }
 

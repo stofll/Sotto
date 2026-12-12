@@ -739,7 +739,7 @@ fn idle_unload_after(app: &AppHandle) -> Option<std::time::Duration> {
 /// language: .".
 pub(crate) fn speech_language(config: Option<&crate::config::Config>) -> String {
     config
-        .and_then(|cfg| cfg.get_string("language"))
+        .map(|cfg| crate::config::effective_language(cfg.as_value()))
         .unwrap_or_default()
 }
 
@@ -1146,7 +1146,9 @@ pub(crate) fn build_dictation_command(
             // Configured whisper language (e.g. "ru"); None auto-detects.
             // Without it the engine falls back to whisper.cpp's "en" default
             // and mis-decodes non-English dictation.
-            language: config.and_then(|cfg| cfg.get_string("language")),
+            language: config
+                .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
+                .map(str::to_owned),
             initial_prompt: config.and_then(custom_words_prompt),
             reply,
         }));
@@ -1703,7 +1705,8 @@ pub fn run() {
             if startup_config.as_ref().is_some_and(|config| {
                 let formatting = text_formatting_config(config);
                 formatting.enabled
-                    && ((formatting.correct_spelling && speech_language(Some(config)) == "ru")
+                    && ((formatting.correct_spelling
+                        && crate::config::effective_language(config.as_value()) == "ru")
                         || !formatting.effective_custom_words().is_empty())
             }) {
                 // Prepare the local lexicon off the UI thread before the first
@@ -1737,6 +1740,7 @@ pub fn run() {
             match config::load_hotkey(app.handle()) {
                 Ok(hotkey) => {
                     if let Err(e) = hotkey::register(app.handle(), &state, &hotkey) {
+                        log::warn!("Failed to register the saved dictation shortcut: {e}");
                         let _ = app.emit("hotkey-error", e);
                     }
                 }
@@ -1787,6 +1791,7 @@ pub fn run() {
             paste_target::paste_target_name,
             external_link::open_url,
             hotkey::validate_hotkey,
+            hotkey::set_hotkey_capture,
             ai::fetch_provider_models,
             model_download::cancel_model_download,
             crate::overlay::set_overlay_presentation,
@@ -1869,6 +1874,7 @@ pub fn run() {
         // the outbox worker loses it rather than delaying the exit.
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
+                hotkey::uninstall_native_trigger();
                 // Quitting from the tray mid-recording skips every stop path.
                 crate::output_volume::restore_before_exit();
                 app_handle
@@ -1986,6 +1992,33 @@ pub(crate) enum DictationDelivery {
     Ready(crate::whisper::InferenceResult),
 }
 
+/// A missed VAD segment alone cannot distinguish silence from a short word.
+/// Limit suppression to the single-letter artifacts observed on silent CTC input.
+fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
+    if inference.speech_seconds.is_some()
+        || inference.audio_seconds <= 0.0
+        || inference.cloud_stt.is_some()
+    {
+        return false;
+    }
+    let mut chars = inference.text.chars().filter(|ch| ch.is_alphanumeric());
+    // Speech language: known silence artifacts, optionally followed by punctuation.
+    if !matches!(
+        chars.next(),
+        None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
+    ) || chars.next().is_some()
+    {
+        return false;
+    }
+    matches!(
+        inference
+            .model_id
+            .as_deref()
+            .and_then(|id| model::model_engine(id).ok()),
+        Some(model::ModelEngine::SherpaNemoCtc | model::ModelEngine::SherpaOmnilingualCtc)
+    )
+}
+
 /// The gate in front of dictation delivery.
 ///
 /// A skipped file session stays a file session even when a cancel flag shares
@@ -2008,6 +2041,9 @@ pub(crate) fn dictation_delivery(
         Completion::Cancelled => DictationDelivery::Cancelled,
         Completion::Empty => DictationDelivery::Empty,
         Completion::Failed(message) => DictationDelivery::Failed(message),
+        Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
+            DictationDelivery::Empty
+        }
         Completion::Transcribed(inference) => DictationDelivery::Ready(inference),
     }
 }
@@ -2217,7 +2253,8 @@ pub(crate) async fn post_process_transcription(
             // but starts after configuration loading and input preparation.
             let started = std::time::Instant::now();
             let (formatted, counts) = tauri::async_runtime::spawn_blocking(move || {
-                crate::formatter::format_transcription_with_counts(config.as_value(), &text)
+                let effective = crate::config::with_effective_language(config.as_value());
+                crate::formatter::format_transcription_with_counts(&effective, &text)
             })
             .await
             .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
@@ -2563,6 +2600,62 @@ mod completion_tests {
             Completion::Transcribed(result) => assert_eq!(result.text, "привет"),
             other => panic!("expected Transcribed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn short_transcripts_survive_missed_speech_detection() {
+        for id in [
+            "turbo",
+            "gigaam-multilingual-v2",
+            "unknown",
+            "gigaam-v4",
+            "omnilingual-300m",
+        ] {
+            for text in ["1", "I", "Я", "А.", "да", "нет", "ок"] {
+                let mut result = inference(text);
+                result.model_id = Some(id.into());
+                assert!(
+                    matches!(
+                        dictation_delivery(false, true, false, Ok(result)),
+                        DictationDelivery::Ready(_)
+                    ),
+                    "{id}: {text}"
+                );
+            }
+        }
+        assert!(!is_silence_noise_artifact(&inference("t")));
+        let mut cloud = inference("о");
+        cloud.model_id = Some("gigaam-v4".into());
+        cloud.cloud_stt = Some(crate::cloud_stt::CloudSttRoute {
+            provider: crate::cloud_stt::CloudSttProvider::Compatible,
+            service: crate::telemetry::ProviderService::Custom,
+        });
+        assert!(!is_silence_noise_artifact(&cloud));
+    }
+
+    #[test]
+    fn silence_noise_is_filtered_only_where_gigaam_is_a_ctc_model() {
+        let ctc = |text| {
+            let mut result = inference(text);
+            result.model_id = Some("gigaam-v4".into());
+            result
+        };
+        for noise in ["о", "О.", "у", "м", "t", "..."] {
+            let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
+            // Without the Sherpa catalogue this ID can name a local Whisper file.
+            if cfg!(any(windows, target_os = "macos")) {
+                assert!(matches!(delivery, DictationDelivery::Empty), "{noise:?}");
+            } else {
+                assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
+            }
+        }
+        // A single character with detected speech is kept.
+        let mut spoken = ctc("о");
+        spoken.speech_seconds = Some(0.35);
+        assert!(matches!(
+            dictation_delivery(false, true, false, Ok(spoken)),
+            DictationDelivery::Ready(_)
+        ));
     }
 
     /// The engine's message travels to the overlay verbatim: the overlay has its
