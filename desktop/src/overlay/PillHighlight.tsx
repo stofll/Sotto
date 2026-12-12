@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { easeStep, frameRunner, onFrame } from "./frameClock";
 import type { LevelSource } from "./levelSource";
 import { FALL_SECONDS, SPILL, advanceSweep, paintPillPixels, pillCells, type HighlightFrame } from "./pillPixels";
@@ -32,7 +32,8 @@ export function PillHighlight({ width, height, radius, phase, source, pace, shel
   const frame = useRef<HighlightFrame>({ head: .68 });
   const w = liveW + 2 * SPILL, h = liveH + 2 * SPILL;
 
-  useEffect(() => {
+  // Clear the previous frame before the pasted state paints with reduced motion.
+  useLayoutEffect(() => {
     const canvas = ref.current, ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
     const ratio = window.devicePixelRatio || 1;
