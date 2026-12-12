@@ -123,4 +123,19 @@ describe("replacement import review", () => {
     expect(repeated).toMatchObject({ added: 0, replaced: 0, duplicates: 2000 });
     expect(repeated.rules).toEqual(first.rules);
   });
+
+  it("accepts templates and pipe-delimited variants while rejecting empty or duplicate variants", () => {
+    const rows = parse([
+      { find: "флэр | флейр | флеир", replace: "FLAIR" },
+      { find: "протокол номер один", replace: "Заголовок\n\n  Абзац.", kind: "template" },
+      { find: "флэр | ", replace: "FLAIR" },
+      { find: "флэр | ФЛЭР", replace: "FLAIR" },
+      { find: "плохой", replace: "вид", kind: "snippet" },
+    ]);
+    expect(rows[0].rule).toMatchObject({ find: "флэр | флейр | флеир", replace: "FLAIR" });
+    expect(rows[1].rule).toMatchObject({ find: "протокол номер один", kind: "template" });
+    expect(rows[2].error).toContain("|");
+    expect(rows[3].error).toContain("варианты");
+    expect(rows[4].error).toContain("kind");
+  });
 });

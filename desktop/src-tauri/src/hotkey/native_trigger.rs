@@ -1,0 +1,1140 @@
+//! Lazy native input triggers for standalone right-side modifiers and extra
+//! mouse buttons, which OS global-shortcut APIs cannot register.
+//!
+//! No listener runs when the user selects a standard keyboard shortcut.
+//! - Windows: `RegisterRawInputDevices(RIDEV_INPUTSINK)` for right modifiers
+//!   (no `WH_KEYBOARD_LL`), lazy `WH_MOUSE_LL` only for extra mouse buttons so
+//!   Mouse4/Mouse5 clicks do not navigate Back/Forward in browsers.
+//! - macOS: `CGEventTap` gated on Accessibility permission.
+//! - Other platforms: rejected cleanly.
+
+use std::sync::{LazyLock, Mutex};
+
+use tauri::AppHandle;
+
+use crate::state::AppState;
+
+use super::{hotkey_do_start, hotkey_do_stop};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NativeTrigger {
+    RightCtrl,
+    RightAlt,
+    RightCmd,
+    MouseMiddle,
+    Mouse4,
+    Mouse5,
+}
+
+impl NativeTrigger {
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "rctrl" | "rightctrl" | "rightcontrol" | "controlright" => Some(Self::RightCtrl),
+            "ralt" | "rightalt" | "roption" | "rightoption" | "altright" => Some(Self::RightAlt),
+            "rcmd" | "rightcmd" | "rightcommand" | "rightmeta" | "rightsuper" | "metaright" => {
+                Some(Self::RightCmd)
+            }
+            "mousemiddle" | "middleclick" | "mouse3" => Some(Self::MouseMiddle),
+            "mouse4" | "mouseback" | "xbutton1" => Some(Self::Mouse4),
+            "mouse5" | "mouseforward" | "xbutton2" => Some(Self::Mouse5),
+            _ => None,
+        }
+    }
+
+    pub const fn is_mouse(self) -> bool {
+        matches!(self, Self::MouseMiddle | Self::Mouse4 | Self::Mouse5)
+    }
+
+    pub const fn supported_on_current_platform(self) -> bool {
+        #[cfg(windows)]
+        {
+            !matches!(self, Self::RightCmd)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = self;
+            true
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = self;
+            false
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriggerEvent {
+    Down,
+    Up,
+    OtherInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriggerAction {
+    Toggle,
+    Start,
+    Stop,
+}
+
+/// Pure, platform-independent trigger state machine.
+///
+/// Mouse triggers fire immediately on press in toggle mode (ignoring repeat),
+/// while right-side keyboard modifiers fire on release in toggle mode only if
+/// no other key or mouse button was pressed during the hold. Push-to-talk
+/// starts on down and stops on up for both.
+#[derive(Debug, Clone)]
+pub(crate) struct TriggerStateMachine {
+    trigger: NativeTrigger,
+    down: bool,
+    chord_dirty: bool,
+}
+
+impl TriggerStateMachine {
+    pub(crate) fn new(trigger: NativeTrigger) -> Self {
+        Self {
+            trigger,
+            down: false,
+            chord_dirty: false,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) const fn is_down(&self) -> bool {
+        self.down
+    }
+
+    pub(crate) fn handle(&mut self, event: TriggerEvent, is_toggle: bool) -> Option<TriggerAction> {
+        match event {
+            TriggerEvent::Down => {
+                if self.down {
+                    return None;
+                }
+                self.down = true;
+                self.chord_dirty = false;
+                if is_toggle {
+                    self.trigger.is_mouse().then_some(TriggerAction::Toggle)
+                } else {
+                    Some(TriggerAction::Start)
+                }
+            }
+            TriggerEvent::OtherInput => {
+                if self.down && !self.trigger.is_mouse() {
+                    self.chord_dirty = true;
+                }
+                None
+            }
+            TriggerEvent::Up => {
+                if !self.down {
+                    return None;
+                }
+                let was_dirty = self.chord_dirty;
+                self.down = false;
+                self.chord_dirty = false;
+                if is_toggle {
+                    (!self.trigger.is_mouse() && !was_dirty).then_some(TriggerAction::Toggle)
+                } else {
+                    Some(TriggerAction::Stop)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn dispatch_action(app: &AppHandle, state: &AppState, action: TriggerAction) {
+    use std::sync::atomic::Ordering;
+    match action {
+        TriggerAction::Toggle => {
+            if state.toggle_armed.load(Ordering::Acquire) {
+                state.toggle_armed.store(false, Ordering::Release);
+                hotkey_do_stop(app, state);
+            } else {
+                state.toggle_armed.store(true, Ordering::Release);
+                hotkey_do_start(app, state);
+            }
+        }
+        TriggerAction::Start => hotkey_do_start(app, state),
+        TriggerAction::Stop => hotkey_do_stop(app, state),
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn is_toggle_mode(app: &AppHandle) -> bool {
+    crate::config::Config::load(app)
+        .ok()
+        .and_then(|c| c.get_string("recording_mode"))
+        .is_none_or(|m| m != "push_to_talk")
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn handle_trigger_event(
+    machine: &mut TriggerStateMachine,
+    app: &AppHandle,
+    state: &AppState,
+    event: TriggerEvent,
+) {
+    // Avoid reading config on every unrelated key/click across the system.
+    if matches!(event, TriggerEvent::OtherInput) {
+        machine.handle(event, true);
+        return;
+    }
+    let toggle = is_toggle_mode(app);
+    if let Some(action) = machine.handle(event, toggle) {
+        dispatch_action(app, state, action);
+    }
+}
+
+struct ActiveListener {
+    trigger: NativeTrigger,
+    #[cfg(any(windows, target_os = "macos"))]
+    stop: Box<dyn FnOnce() + Send>,
+}
+
+impl ActiveListener {
+    fn stop(self) {
+        #[cfg(any(windows, target_os = "macos"))]
+        (self.stop)();
+    }
+}
+
+static ACTIVE: LazyLock<Mutex<Option<ActiveListener>>> = LazyLock::new(|| Mutex::new(None));
+
+pub fn active_trigger() -> Option<NativeTrigger> {
+    crate::mutex_recover::lock(&ACTIVE)
+        .as_ref()
+        .map(|listener| listener.trigger)
+}
+
+pub fn uninstall() {
+    if let Some(listener) = crate::mutex_recover::lock(&ACTIVE).take() {
+        listener.stop();
+    }
+}
+
+pub fn install(app: &AppHandle, state: &AppState, trigger: NativeTrigger) -> Result<(), String> {
+    if !trigger.supported_on_current_platform() {
+        return Err(unsupported_message(trigger));
+    }
+    let mut guard = crate::mutex_recover::lock(&ACTIVE);
+    if guard
+        .as_ref()
+        .is_some_and(|active| active.trigger == trigger)
+    {
+        return Ok(());
+    }
+    // Start the replacement listener before tearing down the existing one so a
+    // registration failure preserves the previously active native trigger.
+    let listener = platform::start(app.clone(), state.clone(), trigger)?;
+    if let Some(prev) = guard.replace(listener) {
+        prev.stop();
+    }
+    Ok(())
+}
+
+pub(crate) fn unsupported_message(trigger: NativeTrigger) -> String {
+    if matches!(trigger, NativeTrigger::RightCmd) {
+        crate::ui_text::t("Right Command доступен только на macOS.")
+    } else {
+        crate::ui_text::t("Правые модификаторы и кнопки мыши поддерживаются на Windows и macOS.")
+    }
+}
+
+#[cfg(any(windows, test))]
+const WIN_VK_CONTROL: u16 = 0x11;
+#[cfg(any(windows, test))]
+const WIN_VK_MENU: u16 = 0x12;
+#[cfg(any(windows, test))]
+const WIN_VK_RCONTROL: u16 = 0xA3;
+#[cfg(any(windows, test))]
+const WIN_VK_RMENU: u16 = 0xA5;
+#[cfg(any(windows, test))]
+const WIN_RI_KEY_BREAK: u32 = 0x01;
+#[cfg(any(windows, test))]
+const WIN_RI_KEY_E0: u32 = 0x02;
+
+#[cfg(any(windows, test))]
+fn classify_win_raw_keyboard(
+    vkey: u16,
+    flags: u32,
+    trigger: NativeTrigger,
+    trigger_down: bool,
+) -> Option<TriggerEvent> {
+    let is_up = (flags & WIN_RI_KEY_BREAK) != 0;
+    let is_e0 = (flags & WIN_RI_KEY_E0) != 0;
+    let matches_trigger = match trigger {
+        NativeTrigger::RightCtrl => vkey == WIN_VK_RCONTROL || (vkey == WIN_VK_CONTROL && is_e0),
+        NativeTrigger::RightAlt => vkey == WIN_VK_RMENU || (vkey == WIN_VK_MENU && is_e0),
+        _ => false,
+    };
+    if matches_trigger {
+        return Some(if is_up {
+            TriggerEvent::Up
+        } else {
+            TriggerEvent::Down
+        });
+    }
+    // On Windows AltGr layouts, holding physical Right Alt emits a paired
+    // non-E0 VK_CONTROL before/during auto-repeat. Ignore it while RightAlt is
+    // held so long presses do not cancel toggle mode.
+    if trigger == NativeTrigger::RightAlt && trigger_down && vkey == WIN_VK_CONTROL && !is_e0 {
+        return None;
+    }
+    if !is_up {
+        Some(TriggerEvent::OtherInput)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MAC_FLAG_CONTROL: u64 = 1 << 18;
+#[cfg(any(target_os = "macos", test))]
+const MAC_FLAG_ALTERNATE: u64 = 1 << 19;
+#[cfg(any(target_os = "macos", test))]
+const MAC_FLAG_COMMAND: u64 = 1 << 20;
+// Device-dependent left/right modifier bits from IOKit/hidsystem/IOLLEvent.h.
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_LCTRL: u64 = 0x0000_0001;
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_LCMD: u64 = 0x0000_0008;
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_RCMD: u64 = 0x0000_0010;
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_LALT: u64 = 0x0000_0020;
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_RALT: u64 = 0x0000_0040;
+#[cfg(any(target_os = "macos", test))]
+const MAC_DEVICE_RCTRL: u64 = 0x0000_2000;
+#[cfg(any(target_os = "macos", test))]
+const MAC_KEYCODE_RIGHT_CMD: i64 = 54;
+#[cfg(any(target_os = "macos", test))]
+const MAC_KEYCODE_RIGHT_ALT: i64 = 61;
+#[cfg(any(target_os = "macos", test))]
+const MAC_KEYCODE_RIGHT_CTRL: i64 = 62;
+
+#[cfg(any(target_os = "macos", test))]
+fn is_mac_right_modifier_down(
+    flags: u64,
+    generic_mask: u64,
+    right_mask: u64,
+    left_mask: u64,
+) -> bool {
+    if (flags & right_mask) != 0 {
+        true
+    } else if (flags & left_mask) != 0 {
+        false
+    } else {
+        (flags & generic_mask) != 0
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_mac_flags_changed(
+    keycode: i64,
+    flags: u64,
+    trigger: NativeTrigger,
+) -> Option<TriggerEvent> {
+    let matched = match trigger {
+        NativeTrigger::RightCtrl => (keycode == MAC_KEYCODE_RIGHT_CTRL).then_some(
+            is_mac_right_modifier_down(flags, MAC_FLAG_CONTROL, MAC_DEVICE_RCTRL, MAC_DEVICE_LCTRL),
+        ),
+        NativeTrigger::RightAlt => (keycode == MAC_KEYCODE_RIGHT_ALT).then_some(
+            is_mac_right_modifier_down(flags, MAC_FLAG_ALTERNATE, MAC_DEVICE_RALT, MAC_DEVICE_LALT),
+        ),
+        NativeTrigger::RightCmd => (keycode == MAC_KEYCODE_RIGHT_CMD).then_some(
+            is_mac_right_modifier_down(flags, MAC_FLAG_COMMAND, MAC_DEVICE_RCMD, MAC_DEVICE_LCMD),
+        ),
+        _ => None,
+    };
+    match matched {
+        Some(true) => Some(TriggerEvent::Down),
+        Some(false) => Some(TriggerEvent::Up),
+        // Another modifier changed (e.g. RightCtrl+Shift): mark any active
+        // right-modifier hold as a chord so releasing it does not toggle.
+        None => Some(TriggerEvent::OtherInput),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows backend: Raw Input for right modifiers, lazy WH_MOUSE_LL for mouse
+// ---------------------------------------------------------------------------
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::mem::size_of;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, OnceLock};
+    use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Input::{
+        GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
+        RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
+        PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+        HC_ACTION, HHOOK, HWND_MESSAGE, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+        WH_MOUSE_LL, WM_INPUT, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    };
+
+    pub(super) fn start(
+        app: AppHandle,
+        state: AppState,
+        trigger: NativeTrigger,
+    ) -> Result<ActiveListener, String> {
+        if trigger.is_mouse() {
+            start_mouse_hook(app, state, trigger)
+        } else {
+            start_raw_keyboard(app, state, trigger)
+        }
+    }
+
+    fn start_raw_keyboard(
+        app: AppHandle,
+        state: AppState,
+        trigger: NativeTrigger,
+    ) -> Result<ActiveListener, String> {
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
+        let handle = std::thread::Builder::new()
+            .name("sotto-raw-trigger".into())
+            .spawn(move || {
+                let thread_id = unsafe { GetCurrentThreadId() };
+                let class: [u16; 7] = [
+                    'S' as u16, 'T' as u16, 'A' as u16, 'T' as u16, 'I' as u16, 'C' as u16, 0,
+                ];
+                let hwnd: HWND = unsafe {
+                    CreateWindowExW(
+                        0,
+                        class.as_ptr(),
+                        std::ptr::null(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        0,
+                        0 as HINSTANCE,
+                        std::ptr::null(),
+                    )
+                };
+                if hwnd == 0 {
+                    let _ = ready_tx.send(Err("CreateWindowExW for raw input failed".into()));
+                    return;
+                }
+                let device = RAWINPUTDEVICE {
+                    usUsagePage: 0x01,
+                    usUsage: 0x06,
+                    dwFlags: RIDEV_INPUTSINK,
+                    hwndTarget: hwnd,
+                };
+                let ok = unsafe {
+                    RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32)
+                };
+                if ok == 0 {
+                    unsafe { DestroyWindow(hwnd) };
+                    let _ = ready_tx.send(Err("RegisterRawInputDevices failed".into()));
+                    return;
+                }
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                unsafe { PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE) };
+                let _ = ready_tx.send(Ok(thread_id));
+
+                let mut machine = TriggerStateMachine::new(trigger);
+                while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                    if msg.message == WM_INPUT {
+                        if let Some(event) =
+                            decode_raw_keyboard(msg.lParam as HRAWINPUT, trigger, machine.is_down())
+                        {
+                            handle_trigger_event(&mut machine, &app, &state, event);
+                        }
+                    }
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                unsafe { DestroyWindow(hwnd) };
+            })
+            .map_err(|error| format!("spawn raw trigger thread: {error}"))?;
+
+        let thread_id = ready_rx
+            .recv()
+            .map_err(|_| "raw trigger thread exited unexpectedly".to_string())??;
+        Ok(ActiveListener {
+            trigger,
+            stop: Box::new(move || {
+                unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) };
+                let _ = handle.join();
+            }),
+        })
+    }
+
+    fn decode_raw_keyboard(
+        hraw: HRAWINPUT,
+        trigger: NativeTrigger,
+        trigger_down: bool,
+    ) -> Option<TriggerEvent> {
+        let mut size: u32 = size_of::<RAWINPUT>() as u32;
+        let header_size = size_of::<RAWINPUTHEADER>() as u32;
+        let mut buf = [0u8; size_of::<RAWINPUT>()];
+        let read = unsafe {
+            GetRawInputData(
+                hraw,
+                RID_INPUT,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                header_size,
+            )
+        };
+        if read == u32::MAX || (read as usize) < size_of::<RAWINPUTHEADER>() {
+            return None;
+        }
+        let raw: RAWINPUT = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast()) };
+        // Ignore synthetic SendInput events (such as Sotto's own Ctrl+V paste).
+        if raw.header.hDevice == 0 || raw.header.dwType != RIM_TYPEKEYBOARD {
+            return None;
+        }
+        let kb = unsafe { raw.data.keyboard };
+        classify_win_raw_keyboard(kb.VKey, u32::from(kb.Flags), trigger, trigger_down)
+    }
+
+    struct MouseHookCtx {
+        generation: u64,
+        trigger: NativeTrigger,
+        tx: mpsc::Sender<TriggerEvent>,
+    }
+
+    static MOUSE_CTX: OnceLock<Mutex<Option<MouseHookCtx>>> = OnceLock::new();
+    static MOUSE_GEN: AtomicU64 = AtomicU64::new(1);
+
+    unsafe extern "system" fn mouse_hook_proc(
+        ncode: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if ncode == HC_ACTION as i32 && lparam != 0 {
+            let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            if (info.flags & LLMHF_INJECTED) == 0 {
+                if let Some(lock) = MOUSE_CTX.get() {
+                    if let Ok(guard) = lock.try_lock() {
+                        if let Some(ctx) = guard.as_ref() {
+                            if let Some(event) =
+                                match_mouse_message(wparam as u32, info.mouseData, ctx.trigger)
+                            {
+                                let _ = ctx.tx.send(event);
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        unsafe { CallNextHookEx(0 as HHOOK, ncode, wparam, lparam) }
+    }
+
+    fn match_mouse_message(
+        message: u32,
+        mouse_data: u32,
+        trigger: NativeTrigger,
+    ) -> Option<TriggerEvent> {
+        let xbutton = (mouse_data >> 16) as u16;
+        match (trigger, message) {
+            (NativeTrigger::MouseMiddle, WM_MBUTTONDOWN) => Some(TriggerEvent::Down),
+            (NativeTrigger::MouseMiddle, WM_MBUTTONUP) => Some(TriggerEvent::Up),
+            (NativeTrigger::Mouse4, WM_XBUTTONDOWN) if xbutton == 1 => Some(TriggerEvent::Down),
+            (NativeTrigger::Mouse4, WM_XBUTTONUP) if xbutton == 1 => Some(TriggerEvent::Up),
+            (NativeTrigger::Mouse5, WM_XBUTTONDOWN) if xbutton == 2 => Some(TriggerEvent::Down),
+            (NativeTrigger::Mouse5, WM_XBUTTONUP) if xbutton == 2 => Some(TriggerEvent::Up),
+            _ => None,
+        }
+    }
+
+    fn start_mouse_hook(
+        app: AppHandle,
+        state: AppState,
+        trigger: NativeTrigger,
+    ) -> Result<ActiveListener, String> {
+        let generation = MOUSE_GEN.fetch_add(1, Ordering::Relaxed);
+        let (event_tx, event_rx) = mpsc::channel::<TriggerEvent>();
+
+        let worker = std::thread::Builder::new()
+            .name("sotto-mouse-dispatch".into())
+            .spawn(move || {
+                let mut machine = TriggerStateMachine::new(trigger);
+                while let Ok(event) = event_rx.recv() {
+                    handle_trigger_event(&mut machine, &app, &state, event);
+                }
+            })
+            .map_err(|error| format!("spawn mouse dispatch thread: {error}"))?;
+
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
+        let hook_thread = std::thread::Builder::new()
+            .name("sotto-mouse-hook".into())
+            .spawn(move || {
+                let thread_id = unsafe { GetCurrentThreadId() };
+                let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), 0, 0) };
+                if hook == 0 {
+                    // Dropping event_tx ends the worker cleanly without
+                    // disturbing any previously installed MOUSE_CTX.
+                    let _ = ready_tx.send(Err("SetWindowsHookExW(WH_MOUSE_LL) failed".into()));
+                    return;
+                }
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                // Ensure the thread message queue exists before signalling
+                // readiness so an immediate PostThreadMessageW(WM_QUIT) is not lost.
+                unsafe { PeekMessageW(&mut msg, 0, 0, 0, PM_NOREMOVE) };
+                let ctx_lock = MOUSE_CTX.get_or_init(|| Mutex::new(None));
+                *crate::mutex_recover::lock(ctx_lock) = Some(MouseHookCtx {
+                    generation,
+                    trigger,
+                    tx: event_tx,
+                });
+                let _ = ready_tx.send(Ok(thread_id));
+                while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                unsafe { UnhookWindowsHookEx(hook) };
+                let mut guard = crate::mutex_recover::lock(ctx_lock);
+                if guard.as_ref().is_some_and(|c| c.generation == generation) {
+                    *guard = None;
+                }
+            })
+            .map_err(|error| format!("spawn mouse hook thread: {error}"))?;
+
+        let thread_id = match ready_rx.recv() {
+            Ok(Ok(id)) => id,
+            Ok(Err(error)) => {
+                let _ = hook_thread.join();
+                let _ = worker.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = hook_thread.join();
+                let _ = worker.join();
+                return Err("mouse hook thread exited unexpectedly".into());
+            }
+        };
+
+        Ok(ActiveListener {
+            trigger,
+            stop: Box::new(move || {
+                unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) };
+                let _ = hook_thread.join();
+                let _ = worker.join();
+            }),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// macOS backend: CGEventTap (listen-only for right modifiers, active for mouse)
+// ---------------------------------------------------------------------------
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    type CFMachPortRef = *mut c_void;
+    type CFRunLoopSourceRef = *mut c_void;
+    type CFRunLoopObserverRef = *mut c_void;
+    type CFRunLoopRef = *mut c_void;
+    type CFStringRef = *const c_void;
+    type CGEventTapProxy = *mut c_void;
+    type CGEventRef = *mut c_void;
+    type CGEventType = u32;
+    type CGEventMask = u64;
+    type CGEventFlags = u64;
+
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
+
+    const K_CG_EVENT_LEFT_MOUSE_DOWN: CGEventType = 1;
+    const K_CG_EVENT_RIGHT_MOUSE_DOWN: CGEventType = 3;
+    const K_CG_EVENT_KEY_DOWN: CGEventType = 10;
+    const K_CG_EVENT_FLAGS_CHANGED: CGEventType = 12;
+    const K_CG_EVENT_OTHER_MOUSE_DOWN: CGEventType = 25;
+    const K_CG_EVENT_OTHER_MOUSE_UP: CGEventType = 26;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: CGEventType = 0xFFFFFFFE;
+    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: CGEventType = 0xFFFFFFFF;
+
+    const K_CG_MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
+    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+
+    const K_CF_RUN_LOOP_ENTRY: usize = 1 << 0;
+    const K_CF_RUN_LOOP_BEFORE_WAITING: usize = 1 << 5;
+
+    type CGEventTapCallBack = unsafe extern "C" fn(
+        proxy: CGEventTapProxy,
+        event_type: CGEventType,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef;
+
+    type CFRunLoopObserverCallBack =
+        unsafe extern "C" fn(observer: CFRunLoopObserverRef, activity: usize, info: *mut c_void);
+
+    #[repr(C)]
+    struct CFRunLoopObserverContext {
+        version: isize,
+        info: *mut c_void,
+        retain: *const c_void,
+        release: *const c_void,
+        copy_description: *const c_void,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: CGEventMask,
+            callback: CGEventTapCallBack,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+        fn CGEventGetFlags(event: CGEventRef) -> CGEventFlags;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopCommonModes: CFStringRef;
+        fn CFMachPortCreateRunLoopSource(
+            allocator: *const c_void,
+            port: CFMachPortRef,
+            order: isize,
+        ) -> CFRunLoopSourceRef;
+        fn CFRunLoopObserverCreate(
+            allocator: *const c_void,
+            activities: usize,
+            repeats: u8,
+            order: isize,
+            callout: CFRunLoopObserverCallBack,
+            context: *mut CFRunLoopObserverContext,
+        ) -> CFRunLoopObserverRef;
+        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+        fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+        fn CFRunLoopAddObserver(
+            rl: CFRunLoopRef,
+            observer: CFRunLoopObserverRef,
+            mode: CFStringRef,
+        );
+        fn CFRunLoopRemoveObserver(
+            rl: CFRunLoopRef,
+            observer: CFRunLoopObserverRef,
+            mode: CFStringRef,
+        );
+        fn CFRunLoopRun();
+        fn CFRunLoopStop(rl: CFRunLoopRef);
+        fn CFRunLoopWakeUp(rl: CFRunLoopRef);
+        fn CFRetain(cf: *const c_void) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe extern "C" fn stop_observer_callback(
+        _observer: CFRunLoopObserverRef,
+        _activity: usize,
+        info: *mut c_void,
+    ) {
+        if !info.is_null() {
+            let stop_flag = unsafe { &*(info as *const AtomicBool) };
+            if stop_flag.load(Ordering::Acquire) {
+                unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+            }
+        }
+    }
+
+    struct TapContext {
+        trigger: NativeTrigger,
+        tap: CFMachPortRef,
+        tx: mpsc::Sender<TriggerEvent>,
+    }
+
+    unsafe extern "C" fn tap_callback(
+        _proxy: CGEventTapProxy,
+        event_type: CGEventType,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef {
+        if user_info.is_null() {
+            return event;
+        }
+        let ctx = unsafe { &*(user_info as *const TapContext) };
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
+            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
+        {
+            if !ctx.tap.is_null() {
+                unsafe { CGEventTapEnable(ctx.tap, true) };
+            }
+            return event;
+        }
+        if ctx.trigger.is_mouse() {
+            let expected_button = match ctx.trigger {
+                NativeTrigger::MouseMiddle => 2,
+                NativeTrigger::Mouse4 => 3,
+                NativeTrigger::Mouse5 => 4,
+                _ => -1,
+            };
+            if event_type == K_CG_EVENT_OTHER_MOUSE_DOWN || event_type == K_CG_EVENT_OTHER_MOUSE_UP
+            {
+                let button =
+                    unsafe { CGEventGetIntegerValueField(event, K_CG_MOUSE_EVENT_BUTTON_NUMBER) };
+                if button == expected_button {
+                    let trigger_event = if event_type == K_CG_EVENT_OTHER_MOUSE_DOWN {
+                        TriggerEvent::Down
+                    } else {
+                        TriggerEvent::Up
+                    };
+                    let _ = ctx.tx.send(trigger_event);
+                    // Swallow bound extra mouse button so Back/Forward does not fire.
+                    return std::ptr::null_mut();
+                }
+            }
+            return event;
+        }
+
+        if event_type == K_CG_EVENT_FLAGS_CHANGED {
+            let keycode =
+                unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+            let flags = unsafe { CGEventGetFlags(event) };
+            if let Some(trigger_event) = classify_mac_flags_changed(keycode, flags, ctx.trigger) {
+                let _ = ctx.tx.send(trigger_event);
+            }
+        } else if matches!(
+            event_type,
+            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_LEFT_MOUSE_DOWN | K_CG_EVENT_RIGHT_MOUSE_DOWN
+        ) {
+            let _ = ctx.tx.send(TriggerEvent::OtherInput);
+        }
+        event
+    }
+
+    pub(super) fn start(
+        app: AppHandle,
+        state: AppState,
+        trigger: NativeTrigger,
+    ) -> Result<ActiveListener, String> {
+        if !crate::accessibility::is_accessibility_granted() {
+            crate::accessibility::emit_accessibility_error(&app);
+            return Err(crate::ui_text::t(
+                "Для правых модификаторов и кнопок мыши разрешите Sotto доступ в настройках универсального доступа macOS.",
+            ));
+        }
+
+        let (event_tx, event_rx) = mpsc::channel::<TriggerEvent>();
+        let worker = std::thread::Builder::new()
+            .name("sotto-trigger-dispatch".into())
+            .spawn(move || {
+                let mut machine = TriggerStateMachine::new(trigger);
+                while let Ok(event) = event_rx.recv() {
+                    handle_trigger_event(&mut machine, &app, &state, event);
+                }
+            })
+            .map_err(|error| format!("spawn trigger dispatch thread: {error}"))?;
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_flag_thread = Arc::clone(&stop_flag);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<usize, String>>(1);
+        let tap_thread = std::thread::Builder::new()
+            .name("sotto-cgevent-tap".into())
+            .spawn(move || {
+                let mask: CGEventMask = if trigger.is_mouse() {
+                    (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN) | (1u64 << K_CG_EVENT_OTHER_MOUSE_UP)
+                } else {
+                    (1u64 << K_CG_EVENT_FLAGS_CHANGED)
+                        | (1u64 << K_CG_EVENT_KEY_DOWN)
+                        | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+                        | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
+                };
+                let options = if trigger.is_mouse() {
+                    K_CG_EVENT_TAP_OPTION_DEFAULT
+                } else {
+                    K_CG_EVENT_TAP_OPTION_LISTEN_ONLY
+                };
+                let mut ctx = Box::new(TapContext {
+                    trigger,
+                    tap: std::ptr::null_mut(),
+                    tx: event_tx,
+                });
+                let ctx_ptr: *mut TapContext = &mut *ctx;
+                let tap = unsafe {
+                    CGEventTapCreate(
+                        K_CG_HID_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        options,
+                        mask,
+                        tap_callback,
+                        ctx_ptr.cast(),
+                    )
+                };
+                if tap.is_null() {
+                    let _ = ready_tx.send(Err(crate::ui_text::t(
+                        "Не удалось создать обработчик событий macOS. Проверьте разрешения в Универсальном доступе.",
+                    )));
+                    return;
+                }
+                ctx.tap = tap;
+                let source = unsafe { CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0) };
+                if source.is_null() {
+                    unsafe { CFRelease(tap) };
+                    let _ = ready_tx.send(Err("CFMachPortCreateRunLoopSource failed".into()));
+                    return;
+                }
+                let mut obs_ctx = CFRunLoopObserverContext {
+                    version: 0,
+                    info: Arc::as_ptr(&stop_flag_thread) as *mut c_void,
+                    retain: std::ptr::null(),
+                    release: std::ptr::null(),
+                    copy_description: std::ptr::null(),
+                };
+                let observer = unsafe {
+                    CFRunLoopObserverCreate(
+                        std::ptr::null(),
+                        K_CF_RUN_LOOP_ENTRY | K_CF_RUN_LOOP_BEFORE_WAITING,
+                        1,
+                        0,
+                        stop_observer_callback,
+                        &mut obs_ctx,
+                    )
+                };
+                if observer.is_null() {
+                    unsafe {
+                        CFRelease(source);
+                        CFRelease(tap);
+                    }
+                    let _ = ready_tx.send(Err("CFRunLoopObserverCreate failed".into()));
+                    return;
+                }
+                let run_loop = unsafe { CFRunLoopGetCurrent() };
+                unsafe {
+                    // Retain the run loop for the caller's stop closure so
+                    // CFRunLoopStop/WakeUp stays valid even if this thread exits first.
+                    CFRetain(run_loop);
+                    CFRunLoopAddSource(run_loop, source, kCFRunLoopCommonModes);
+                    CFRunLoopAddObserver(run_loop, observer, kCFRunLoopCommonModes);
+                    CGEventTapEnable(tap, true);
+                }
+                let _ = ready_tx.send(Ok(run_loop as usize));
+                if !stop_flag_thread.load(Ordering::Acquire) {
+                    unsafe { CFRunLoopRun() };
+                }
+                unsafe {
+                    CGEventTapEnable(tap, false);
+                    CFRunLoopRemoveObserver(run_loop, observer, kCFRunLoopCommonModes);
+                    CFRunLoopRemoveSource(run_loop, source, kCFRunLoopCommonModes);
+                    CFRelease(observer);
+                    CFRelease(source);
+                    CFRelease(tap);
+                }
+                drop(ctx);
+                drop(stop_flag_thread);
+            })
+            .map_err(|error| format!("spawn CGEventTap thread: {error}"))?;
+
+        let run_loop_addr = match ready_rx.recv() {
+            Ok(Ok(addr)) => addr,
+            Ok(Err(error)) => {
+                let _ = tap_thread.join();
+                let _ = worker.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = tap_thread.join();
+                let _ = worker.join();
+                return Err("CGEventTap thread exited unexpectedly".into());
+            }
+        };
+
+        Ok(ActiveListener {
+            trigger,
+            stop: Box::new(move || {
+                stop_flag.store(true, Ordering::Release);
+                unsafe {
+                    CFRunLoopStop(run_loop_addr as CFRunLoopRef);
+                    CFRunLoopWakeUp(run_loop_addr as CFRunLoopRef);
+                }
+                let _ = tap_thread.join();
+                unsafe { CFRelease(run_loop_addr as *const c_void) };
+                let _ = worker.join();
+            }),
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod platform {
+    use super::*;
+
+    pub(super) fn start(
+        _app: AppHandle,
+        _state: AppState,
+        trigger: NativeTrigger,
+    ) -> Result<ActiveListener, String> {
+        Err(unsupported_message(trigger))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_modifier_toggle_fires_on_clean_tap_and_cancels_on_chord() {
+        let mut sm = TriggerStateMachine::new(NativeTrigger::RightCtrl);
+        // Clean tap
+        assert_eq!(sm.handle(TriggerEvent::Down, true), None);
+        // Auto-repeat while held does nothing
+        assert_eq!(sm.handle(TriggerEvent::Down, true), None);
+        assert_eq!(
+            sm.handle(TriggerEvent::Up, true),
+            Some(TriggerAction::Toggle)
+        );
+        // Duplicate up does nothing
+        assert_eq!(sm.handle(TriggerEvent::Up, true), None);
+
+        // Chord (RightCtrl + another key) cancels tap
+        assert_eq!(sm.handle(TriggerEvent::Down, true), None);
+        assert_eq!(sm.handle(TriggerEvent::OtherInput, true), None);
+        assert_eq!(sm.handle(TriggerEvent::Up, true), None);
+    }
+
+    #[test]
+    fn right_modifier_push_to_talk_starts_on_down_and_stops_on_up() {
+        let mut sm = TriggerStateMachine::new(NativeTrigger::RightAlt);
+        assert_eq!(
+            sm.handle(TriggerEvent::Down, false),
+            Some(TriggerAction::Start)
+        );
+        assert_eq!(sm.handle(TriggerEvent::Down, false), None);
+        assert_eq!(
+            sm.handle(TriggerEvent::Up, false),
+            Some(TriggerAction::Stop)
+        );
+        assert_eq!(sm.handle(TriggerEvent::Up, false), None);
+    }
+
+    #[test]
+    fn mouse_buttons_toggle_on_down_and_ignore_other_input() {
+        let mut sm = TriggerStateMachine::new(NativeTrigger::Mouse4);
+        assert_eq!(
+            sm.handle(TriggerEvent::Down, true),
+            Some(TriggerAction::Toggle)
+        );
+        assert_eq!(sm.handle(TriggerEvent::OtherInput, true), None);
+        assert_eq!(sm.handle(TriggerEvent::Up, true), None);
+
+        assert_eq!(
+            sm.handle(TriggerEvent::Down, false),
+            Some(TriggerAction::Start)
+        );
+        assert_eq!(
+            sm.handle(TriggerEvent::Up, false),
+            Some(TriggerAction::Stop)
+        );
+    }
+
+    #[test]
+    fn parses_right_modifiers_and_extra_mouse_buttons_only() {
+        for (raw, expected) in [
+            ("rctrl", NativeTrigger::RightCtrl),
+            ("rightctrl", NativeTrigger::RightCtrl),
+            ("ralt", NativeTrigger::RightAlt),
+            ("roption", NativeTrigger::RightAlt),
+            ("rcmd", NativeTrigger::RightCmd),
+            ("mousemiddle", NativeTrigger::MouseMiddle),
+            ("mouse4", NativeTrigger::Mouse4),
+            ("mouse5", NativeTrigger::Mouse5),
+        ] {
+            assert_eq!(NativeTrigger::parse(raw), Some(expected), "{raw}");
+        }
+        for rejected in [
+            "ctrl",
+            "lctrl",
+            "alt",
+            "lalt",
+            "shift",
+            "lshift",
+            "cmd",
+            "mouseleft",
+            "mouseright",
+        ] {
+            assert_eq!(NativeTrigger::parse(rejected), None, "{rejected}");
+        }
+    }
+
+    #[test]
+    fn mac_flags_changed_uses_right_device_mask_and_marks_other_modifiers() {
+        // LeftCmd already held while RightCmd presses and releases: RightCmd
+        // must still produce Up instead of sticking down on generic Command mask.
+        let both_cmds = MAC_FLAG_COMMAND | MAC_DEVICE_LCMD | MAC_DEVICE_RCMD;
+        let only_left_cmd = MAC_FLAG_COMMAND | MAC_DEVICE_LCMD;
+        assert_eq!(
+            classify_mac_flags_changed(MAC_KEYCODE_RIGHT_CMD, both_cmds, NativeTrigger::RightCmd),
+            Some(TriggerEvent::Down)
+        );
+        assert_eq!(
+            classify_mac_flags_changed(
+                MAC_KEYCODE_RIGHT_CMD,
+                only_left_cmd,
+                NativeTrigger::RightCmd
+            ),
+            Some(TriggerEvent::Up)
+        );
+        // Virtual keyboard without device-specific low bits falls back to generic mask.
+        assert_eq!(
+            classify_mac_flags_changed(
+                MAC_KEYCODE_RIGHT_CTRL,
+                MAC_FLAG_CONTROL,
+                NativeTrigger::RightCtrl
+            ),
+            Some(TriggerEvent::Down)
+        );
+        assert_eq!(
+            classify_mac_flags_changed(MAC_KEYCODE_RIGHT_CTRL, 0, NativeTrigger::RightCtrl),
+            Some(TriggerEvent::Up)
+        );
+        // Another modifier (e.g. Shift keycode 56) emits OtherInput to cancel toggle chords.
+        assert_eq!(
+            classify_mac_flags_changed(56, 1 << 17, NativeTrigger::RightCtrl),
+            Some(TriggerEvent::OtherInput)
+        );
+    }
+
+    #[test]
+    fn win_raw_keyboard_ignores_altgr_synthetic_ctrl_repeat_while_right_alt_held() {
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_MENU, WIN_RI_KEY_E0, NativeTrigger::RightAlt, false),
+            Some(TriggerEvent::Down)
+        );
+        // Synthetic non-E0 VK_CONTROL auto-repeat during AltGr hold must not cancel toggle.
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_CONTROL, 0, NativeTrigger::RightAlt, true),
+            None
+        );
+        // Real non-modifier key (e.g. 'A' = 0x41) still cancels toggle as OtherInput.
+        assert_eq!(
+            classify_win_raw_keyboard(0x41, 0, NativeTrigger::RightAlt, true),
+            Some(TriggerEvent::OtherInput)
+        );
+        assert_eq!(
+            classify_win_raw_keyboard(
+                WIN_VK_MENU,
+                WIN_RI_KEY_E0 | WIN_RI_KEY_BREAK,
+                NativeTrigger::RightAlt,
+                true
+            ),
+            Some(TriggerEvent::Up)
+        );
+    }
+}

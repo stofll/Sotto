@@ -16,6 +16,7 @@ const config: ConfigResult = {
     remove_parasites: true, remove_duplicates: true, collapse_phrase_loops: true,
     normalize_ellipsis: false, correct_spelling: true,
     normalize_russian_numbers: false, normalize_dimensions: false, normalize_formulas: false,
+    voice_punctuation: false,
     punctuation_mode: 'automatic',
     split_sentences: true,
     split_paragraphs: true,

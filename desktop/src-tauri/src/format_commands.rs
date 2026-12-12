@@ -119,9 +119,12 @@ pub async fn preview_format(
 ) -> Result<crate::formatter::PreviewFormatResult, String> {
     let patch = resolve_patch(patch);
     let merged = load_config_apply_patch(&app, &patch)?;
-    tauri::async_runtime::spawn_blocking(move || crate::formatter::preview_format(&text, &merged))
-        .await
-        .map_err(|_| "Formatting worker failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let effective = config::with_effective_language(&merged);
+        crate::formatter::preview_format(&text, &effective)
+    })
+    .await
+    .map_err(|_| "Formatting worker failed".to_string())?
 }
 
 /// Preview just the replacement-rule pass with a temporary patch.

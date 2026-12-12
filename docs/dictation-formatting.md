@@ -32,6 +32,7 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | `размерами тридцать пять на тридцать пять миллиметров` | `размерами 35 х 35 мм` |
 | `восемь на восемь на три миллиметра` | `8 х 8 х 3 мм` |
 | `размеры корпуса: 18 на 7, на 4 см` | `размеры корпуса: 18 х 7 х 4 см` |
+| `47, на 35 мм` / `47 на 35, мм` | `47 х 35 мм` |
 | `8,8 на 3,5 мм` | `8,8 х 3,5 мм` |
 | `8 на8 мм` | `8 х 8 мм` |
 | `размеры восемь на восемь` | `размеры 8 х 8` |
@@ -42,7 +43,7 @@ This is a strict grammar, not a general language model. Unsupported case forms, 
 | `размер 0 запятая007 на 2 мм` | `размер 0,007 х 2 мм` |
 | `умножить восемь на восемь` with only dimensions enabled | unchanged |
 
-A recognizer comma before the third `на` is accepted in explicit size phrases with a single length unit after the final axis. Four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases retain their original structure. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
+Recognizer pause commas between axes or immediately before a final length unit (`47, на 35 мм`, `47 на 35, мм`, `47 на, 35 мм`) are accepted when a single length unit ends the chain. Comparative deltas such as `узел 5, на 2 мм меньше`, ranges such as `от 2 до 5, на 2 мм`, four axes, mixed units, a missing final unit after an intermediate unit, negative dimensions and unsupported numeric phrases retain their original structure. If general number conversion is also enabled, independently valid numerical values can still become digits while their original separators and units remain.
 
 `8,8 мм` denotes a decimal, and slash notation such as `8/8 мм` can denote a fraction. Sotto preserves these written values, including when a preceding word mentions a size. Inspect the raw recognition text in history when a dimension or fractional digit is missing.
 
@@ -81,7 +82,9 @@ The **Punctuation** selector is separate from sentence capitalization. It remove
 
 Both removal modes preserve decimal separators, times and ratios, numeric ranges and signs, common abbreviation periods and initials, hyphens within words, apostrophes within names or contractions, and brackets that may carry mathematical grouping. Backtick code, links, email addresses, paths and dotted technical names stay protected. These protections are conservative; the setting is not a parser for every notation or programming language.
 
-Punctuation cleanup preserves existing line breaks within the text, including breaks immediately before punctuation. Automatic sentence splitting, automatic paragraph grouping and the final-period step do not run in a removal mode, so they cannot put sentence breaks back. The casing control becomes **Aa / aa**, affecting the beginning of the text. It does not lowercase every capital inside the recognition result: a capital after a removed pause can also be a proper name. Returning to **Automatic** restores the previously selected final-period preference.
+Punctuation cleanup preserves existing line breaks within the text, including breaks immediately before punctuation. Automatic sentence splitting, automatic paragraph grouping and the final-period step do not run in a removal mode, so they cannot put sentence breaks back. The casing control becomes **Aa / aa**. In **aa** mode, ordinary Russian words after a removed sentence break are also lowercased using the bundled dictionary, while Russian proper names, acronyms, initials, mixed-case terms and Latin words keep their case. Returning to **Automatic** restores the previously selected final-period preference.
+
+Under **Cleanup**, the opt-in **Voice command «точка»** switch (off by default, active for Russian and Auto) turns a standalone spoken «точка» into a literal period and capitalizes the following word even when punctuation removal is active. Common phrases such as «болевая точка», «точка зрения» and «точка фиксации» stay unchanged.
 
 An input made entirely of removable punctuation deliberately becomes empty, including in dictation and file transcription. Switching **Cleanup** off disables these new automatic options, while dictionary correction and explicitly enabled replacements retain their existing independent behavior.
 

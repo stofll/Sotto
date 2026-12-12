@@ -195,7 +195,12 @@ fn removal_modes_have_an_independent_casing_choice_and_allow_empty_output() {
         "capitalize_sentences": false,
         "final_punctuation": true
     }});
-    assert_pipeline(&config, "Размеры: 8,8 мм. Готово!", "размеры 8,8 мм Готово");
+    assert_pipeline(&config, "Размеры: 8,8 мм. Готово!", "размеры 8,8 мм готово");
+    assert_pipeline(
+        &config,
+        "Очаг в левой доле. Следующей проблемой является отек. Москва и МРТ и FLAIR.",
+        "очаг в левой доле следующей проблемой является отек Москва и МРТ и FLAIR",
+    );
     assert_pipeline(&config, ".,?!…", "");
     config["text_formatting"]["enabled"] = json!(false);
     assert_pipeline(
@@ -435,4 +440,183 @@ fn dimension_formats_a_pause_before_an_explicit_third_axis() {
     ] {
         assert_pipeline(&config, input, expected);
     }
+}
+
+#[test]
+fn voice_tochka_inserts_period_and_capitalizes_even_in_no_punctuation_chat_mode() {
+    let config = json!({"language": "ru", "text_formatting": {
+        "punctuation_mode": "none",
+        "capitalize_sentences": false,
+        "voice_punctuation": true
+    }});
+    for (input, expected) in [
+        (
+            "очаг в лобной доле точка следующей проблемой является отек",
+            "очаг в лобной доле. Следующей проблемой является отек",
+        ),
+        (
+            "это моя точка зрения точка следующий вывод",
+            "это моя точка зрения. Следующий вывод",
+        ),
+        ("пальпируется болевая точка", "пальпируется болевая точка"),
+        ("исследование завершено точка", "исследование завершено."),
+    ] {
+        // Explicit spoken punctuation is not idempotent under `punctuation_mode: "none"`,
+        // just like replacement rules that emit punctuation after local removal.
+        assert_eq!(
+            format_with_config_value(&config, input),
+            expected,
+            "{input}"
+        );
+        assert_eq!(
+            format_transcription_with_config_value(&config, input),
+            expected,
+            "{input}"
+        );
+        assert_eq!(
+            preview_format(input, &config).unwrap().formatted,
+            expected,
+            "{input}"
+        );
+    }
+
+    // Even when automatic punctuation already ended the raw text with a period
+    // and `final_punctuation` is false, an explicit spoken «точка» keeps its period.
+    let auto_no_dot = json!({"language": "ru", "text_formatting": {
+        "punctuation_mode": "automatic",
+        "capitalize_sentences": true,
+        "final_punctuation": false,
+        "voice_punctuation": true
+    }});
+    assert_eq!(
+        format_with_config_value(&auto_no_dot, "Исследование завершено, точка."),
+        "Исследование завершено."
+    );
+    assert_eq!(
+        format_with_config_value(&auto_no_dot, "Исследование завершено."),
+        "Исследование завершено"
+    );
+}
+
+#[test]
+fn multi_variant_rules_and_multiline_templates_preserve_layout() {
+    let template = "ПРОТОКОЛ МРТ\n\n  Область: головной мозг.\n\nЗаключение:\n  Без очагов";
+    let config = json!({
+        "language": "ru",
+        "text_formatting": {
+            "normalize_dimensions": true,
+            "normalize_russian_numbers": true,
+            "capitalize_sentences": true,
+            "final_punctuation": true
+        },
+        "replacement_rules": [
+            {
+                "id": "flair",
+                "find": "флэр | флейр | флеир",
+                "replace": "FLAIR",
+                "match": "word"
+            },
+            {
+                "id": "proto1",
+                "find": "протокол номер один | первый протокол",
+                "replace": template,
+                "match": "word",
+                "kind": "template"
+            }
+        ]
+    });
+    assert_pipeline(
+        &config,
+        "очаг на флейр и флэр и флеир размерами 47, на 35 мм",
+        "Очаг на FLAIR и FLAIR и FLAIR размерами 47 х 35 мм.",
+    );
+    assert_eq!(
+        format_with_config_value(&config, "протокол номер один"),
+        template
+    );
+    assert_eq!(
+        format_with_config_value(&config, "первый протокол"),
+        template
+    );
+    assert_eq!(
+        format_transcription_with_config_value(&config, "протокол номер один"),
+        template
+    );
+}
+
+#[test]
+fn deletion_rule_with_commas_and_multiline_template_preserves_spans_without_panic() {
+    let template = "Область осмотра (`FLAIR`):\n  - без очагов\n  - контуры ровные";
+    let config = json!({
+        "language": "ru",
+        "text_formatting": {
+            "capitalize_sentences": true,
+            "final_punctuation": true
+        },
+        "replacement_rules": [
+            {
+                "id": "del",
+                "find": "да",
+                "replace": "",
+                "match": "word"
+            },
+            {
+                "id": "tpl",
+                "find": "протокол",
+                "replace": template,
+                "match": "word",
+                "kind": "template"
+            }
+        ]
+    });
+    let expected = format!("Пожалуйста, {template}");
+    assert_eq!(
+        format_with_config_value(&config, "да, пожалуйста, протокол"),
+        expected
+    );
+    assert_eq!(
+        format_transcription_with_config_value(&config, "да, пожалуйста, протокол"),
+        expected
+    );
+    assert_eq!(
+        preview_format("да, пожалуйста, протокол", &config)
+            .unwrap()
+            .formatted,
+        expected
+    );
+}
+
+#[test]
+fn large_rule_list_preserves_chaining_and_protection() {
+    let mut rules: Vec<Value> = (0..1500)
+        .map(|i| {
+            json!({
+                "id": format!("r{i}"),
+                "find": format!("термин{i}"),
+                "replace": format!("TERM_{i}"),
+                "match": "word"
+            })
+        })
+        .collect();
+    rules.push(json!({
+        "id": "chain1",
+        "find": "альфа | аляфа",
+        "replace": "бета",
+        "match": "word"
+    }));
+    rules.push(json!({
+        "id": "chain2",
+        "find": "бета",
+        "replace": "ГАММА",
+        "match": "word"
+    }));
+    let config = json!({
+        "language": "ru",
+        "replacement_rules": rules
+    });
+    assert_pipeline(
+        &config,
+        "проверка аляфа и термин1234",
+        "Проверка ГАММА и TERM_1234.",
+    );
 }

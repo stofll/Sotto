@@ -1703,7 +1703,8 @@ pub fn run() {
             if startup_config.as_ref().is_some_and(|config| {
                 let formatting = text_formatting_config(config);
                 formatting.enabled
-                    && ((formatting.correct_spelling && speech_language(Some(config)) == "ru")
+                    && ((formatting.correct_spelling
+                        && crate::config::effective_language(config.as_value()) == "ru")
                         || !formatting.effective_custom_words().is_empty())
             }) {
                 // Prepare the local lexicon off the UI thread before the first
@@ -1986,6 +1987,22 @@ pub(crate) enum DictationDelivery {
     Ready(crate::whisper::InferenceResult),
 }
 
+/// Single-character CTC noise emitted on silence when VAD detected no speech
+/// frames at all (`speech_seconds == None`). Real short words («да», «нет»,
+/// «ок») have at least two alphanumeric characters, and any recording where VAD
+/// detected speech keeps even a single character.
+fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
+    if inference.speech_seconds.is_some() || inference.audio_seconds <= 0.0 {
+        return false;
+    }
+    inference
+        .text
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .count()
+        <= 1
+}
+
 /// The gate in front of dictation delivery.
 ///
 /// A skipped file session stays a file session even when a cancel flag shares
@@ -2008,6 +2025,9 @@ pub(crate) fn dictation_delivery(
         Completion::Cancelled => DictationDelivery::Cancelled,
         Completion::Empty => DictationDelivery::Empty,
         Completion::Failed(message) => DictationDelivery::Failed(message),
+        Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
+            DictationDelivery::Empty
+        }
         Completion::Transcribed(inference) => DictationDelivery::Ready(inference),
     }
 }
@@ -2217,7 +2237,8 @@ pub(crate) async fn post_process_transcription(
             // but starts after configuration loading and input preparation.
             let started = std::time::Instant::now();
             let (formatted, counts) = tauri::async_runtime::spawn_blocking(move || {
-                crate::formatter::format_transcription_with_counts(config.as_value(), &text)
+                let effective = crate::config::with_effective_language(config.as_value());
+                crate::formatter::format_transcription_with_counts(&effective, &text)
             })
             .await
             .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
@@ -2563,6 +2584,36 @@ mod completion_tests {
             Completion::Transcribed(result) => assert_eq!(result.text, "привет"),
             other => panic!("expected Transcribed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn single_char_without_vad_speech_is_treated_as_empty_dictation() {
+        for noise in ["о", "О.", "у", "м", "t", "..."] {
+            assert!(
+                matches!(
+                    dictation_delivery(false, true, false, Ok(inference(noise))),
+                    DictationDelivery::Empty
+                ),
+                "expected Empty for silence noise {noise:?}"
+            );
+        }
+        // Short real words survive even if VAD missed quiet speech.
+        for word in ["да", "нет", "ок"] {
+            assert!(
+                matches!(
+                    dictation_delivery(false, true, false, Ok(inference(word))),
+                    DictationDelivery::Ready(_)
+                ),
+                "expected Ready for short word {word:?}"
+            );
+        }
+        // A single character with detected speech is kept.
+        let mut spoken = inference("о");
+        spoken.speech_seconds = Some(0.35);
+        assert!(matches!(
+            dictation_delivery(false, true, false, Ok(spoken)),
+            DictationDelivery::Ready(_)
+        ));
     }
 
     /// The engine's message travels to the overlay verbatim: the overlay has its

@@ -110,6 +110,58 @@ fn hotkey_from(config: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
 
+/// Speech language actually in force when `language` has not been saved yet.
+///
+/// Mirrors the Settings picker (`LanguageSection.tsx`) and onboarding: an
+/// explicit non-empty `language` always wins; otherwise fall back to the
+/// selected model's first language if it cannot serve Russian, then to `"en"`
+/// when the interface is English, and `"ru"` by default.
+pub fn effective_language(config: &Value) -> String {
+    if let Some(lang) = config
+        .get("language")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return lang.to_string();
+    }
+    let preferred = if config.get("ui_language").and_then(Value::as_str) == Some("en") {
+        "en"
+    } else {
+        "ru"
+    };
+    if let Some(model) = config.get("model").and_then(Value::as_str) {
+        if let Some(languages) = crate::model::model_languages(model) {
+            if !languages.contains(&preferred) {
+                if let Some(first) = languages.first() {
+                    return (*first).to_string();
+                }
+            }
+        }
+    }
+    preferred.to_string()
+}
+
+/// Return a config view guaranteed to carry an explicit `language` for local
+/// formatting steps, without mutating configs that already specify one.
+pub fn with_effective_language(config: &Value) -> std::borrow::Cow<'_, Value> {
+    if config
+        .get("language")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return std::borrow::Cow::Borrowed(config);
+    }
+    let mut owned = config.clone();
+    if let Some(obj) = owned.as_object_mut() {
+        obj.insert(
+            "language".to_string(),
+            Value::String(effective_language(config)),
+        );
+    }
+    std::borrow::Cow::Owned(owned)
+}
+
 /// Accept old numeric indexes as well as persistent device names.
 pub fn microphone_selection(value: Option<Value>) -> Option<String> {
     match value {
@@ -1885,6 +1937,37 @@ mod tests {
         assert_eq!(
             crate::overlay_preferences::OverlayPreferences::from_config(&reset).size,
             "m"
+        );
+    }
+
+    #[test]
+    fn effective_language_resolves_fresh_install_defaults_and_preserves_explicit_choice() {
+        assert_eq!(effective_language(&json!({})), "ru");
+        assert_eq!(effective_language(&json!({"model": "gigaam-v4"})), "ru");
+        assert_eq!(
+            effective_language(&json!({"ui_language": "en", "model": "gigaam-v4"})),
+            "en"
+        );
+        assert_eq!(effective_language(&json!({"model": "small.en"})), "en");
+        assert_eq!(
+            effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),
+            "ru"
+        );
+        assert_eq!(
+            effective_language(&json!({"ui_language": "en", "language": "ru"})),
+            "ru"
+        );
+        assert_eq!(effective_language(&json!({"language": "auto"})), "auto");
+
+        let fresh = json!({
+            "model": "gigaam-v4",
+            "text_formatting": { "normalize_dimensions": true }
+        });
+        let resolved = with_effective_language(&fresh);
+        assert_eq!(resolved["language"], "ru");
+        assert_eq!(
+            crate::formatter::format_with_config_value(&resolved, "на площади 47 на 35 мм"),
+            "На площади 47 х 35 мм."
         );
     }
 }

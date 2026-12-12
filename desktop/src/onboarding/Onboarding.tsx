@@ -213,7 +213,16 @@ export default function Onboarding(props: OnboardingProps) {
     // and the configuration the write returns after it resolves.
     setBanner(true);
     const downloadStarted = startedDownload.current || downloading;
-    const saved = await save({ onboarding_completed: true, onboarding_replay: false });
+    const defaultSpeechLanguage = locale === "en" ? "en" : "ru";
+    const chosenLanguages = chosen?.languages;
+    const initialLanguage = chosenLanguages?.length && !chosenLanguages.includes(defaultSpeechLanguage)
+      ? chosenLanguages[0]
+      : defaultSpeechLanguage;
+    const saved = await save({
+      onboarding_completed: true,
+      onboarding_replay: false,
+      ...(config.language ? {} : { language: initialLanguage }),
+    });
     if (!saved) { setBanner(false); return; }
     if (skipped) {
       trackUiEvent({ type: "onboarding_skipped", step, is_replay: isReplay });

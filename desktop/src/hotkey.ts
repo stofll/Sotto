@@ -7,6 +7,19 @@ export function isMacOS(): boolean {
   return typeof navigator !== "undefined" && /Mac/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
 }
 
+export function isLinux(): boolean {
+  if (import.meta.env.TAURI_ENV_PLATFORM) {
+    return import.meta.env.TAURI_ENV_PLATFORM === "linux";
+  }
+  return typeof navigator !== "undefined"
+    && /Linux/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`)
+    && !/Android/i.test(navigator.userAgent ?? "");
+}
+
+export function supportsNativeTriggers(linux = isLinux()): boolean {
+  return !linux;
+}
+
 export function defaultHotkey(macos = isMacOS()): string {
   return macos ? "cmd+shift+space" : "ctrl+shift+space";
 }
@@ -19,6 +32,32 @@ const MOD_ALIASES: Record<string, string> = { control: "ctrl", super: "cmd", win
 
 export function isHotkeyModifier(token: string): boolean {
   return MODIFIERS.has(token);
+}
+
+/** Map a physical right-side modifier event to its standalone native trigger token. */
+export function standaloneRightModifierToken(
+  e: Pick<KeyboardEvent, "code">,
+  macos = isMacOS(),
+  nativeSupported = supportsNativeTriggers(),
+): string | null {
+  if (!nativeSupported) return null;
+  if (e.code === "ControlRight") return "rctrl";
+  if (e.code === "AltRight") return "ralt";
+  if (macos && e.code === "MetaRight") return "rcmd";
+  return null;
+}
+
+/** Map an extra mouse button (`mousedown.button`) to its native trigger token. */
+export function mouseTriggerToken(button: number, nativeSupported = supportsNativeTriggers()): string | null {
+  if (!nativeSupported) return null;
+  if (button === 1) return "mousemiddle";
+  if (button === 3) return "mouse4";
+  if (button === 4) return "mouse5";
+  return null;
+}
+
+export function isNativeTrigger(hotkey: string): boolean {
+  return /^(rctrl|rightctrl|rightcontrol|controlright|ralt|rightalt|roption|rightoption|altright|rcmd|rightcmd|rightcommand|rightmeta|rightsuper|metaright|mousemiddle|middleclick|mouse3|mouse4|mouseback|xbutton1|mouse5|mouseforward|xbutton2)$/i.test(hotkey.trim());
 }
 
 function splitCombo(keys: Iterable<string>, canonical: boolean): string {
@@ -51,9 +90,16 @@ export function canonicalHotkeyCombo(combo: string): string {
 /** Key caps for showing a shortcut to the user. */
 export function hotkeyParts(hotkey?: string, macos = isMacOS()): string[] {
   const superLabel = macos ? "Cmd" : "Win";
+  const rightAltLabel = macos ? "Right Option" : "Right Alt";
   const labels: Record<string, string> = {
     ctrl: "Ctrl", control: "Ctrl", shift: "Shift", alt: "Alt",
     win: "Win", cmd: superLabel, super: superLabel,
+    rctrl: "Right Ctrl", rightctrl: "Right Ctrl", rightcontrol: "Right Ctrl", controlright: "Right Ctrl",
+    ralt: rightAltLabel, rightalt: rightAltLabel, roption: rightAltLabel, rightoption: rightAltLabel, altright: rightAltLabel,
+    rcmd: "Right Cmd", rightcmd: "Right Cmd", rightcommand: "Right Cmd", rightmeta: "Right Cmd", rightsuper: "Right Cmd", metaright: "Right Cmd",
+    mousemiddle: "Mouse Middle", middleclick: "Mouse Middle", mouse3: "Mouse Middle",
+    mouse4: "Mouse 4", mouseback: "Mouse 4", xbutton1: "Mouse 4",
+    mouse5: "Mouse 5", mouseforward: "Mouse 5", xbutton2: "Mouse 5",
     space: "Space", enter: "Enter", esc: "Esc", tab: "Tab",
   };
   return (hotkey || defaultHotkey(macos)).split("+").map((part) => labels[part.trim().toLowerCase()] ?? part.trim().toUpperCase()).filter(Boolean);

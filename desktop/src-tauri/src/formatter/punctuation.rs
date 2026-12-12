@@ -23,6 +23,31 @@ static NUMERIC_NOTATION: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) struct PunctuationFilter {
     pub enabled: bool,
     pub mode: PunctuationMode,
+    pub lowercase_after_breaks: bool,
+}
+
+fn should_lowercase_after_break(text: &str, offset: usize) -> bool {
+    let tail = &text[offset..];
+    let mut chars = tail.chars();
+    let Some(first) = chars.next().filter(|c| c.is_uppercase()) else {
+        return false;
+    };
+    let word_len = tail
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphabetic() || matches!(c, '-' | '\'' | '’')))
+        .map_or(tail.len(), |(i, _)| i);
+    let word = &tail[..word_len];
+    let rest = &word[first.len_utf8()..];
+    // Preserve abbreviations, mixed-case identifiers, initials, and English "I".
+    if word == "I"
+        || (rest.is_empty() && tail[word_len..].starts_with('.'))
+        || rest.chars().any(|c| c.is_uppercase() || c.is_numeric())
+    {
+        return false;
+    }
+    // Lowercase only Cyrillic words confirmed as ordinary dictionary entries so
+    // proper names («Москва», «Анна», «Иванов») and Latin brands stay capitalized.
+    crate::spelling::is_lowercase_russian_word(word)
 }
 
 impl FormatStep for PunctuationFilter {
@@ -56,6 +81,7 @@ impl FormatStep for PunctuationFilter {
             return text.to_owned();
         }
         let mut result = String::with_capacity(text.len());
+        let mut after_removed_break = false;
         for (offset, ch) in text.char_indices() {
             let before = &text[..offset];
             let after = &text[offset + ch.len_utf8()..];
@@ -79,8 +105,27 @@ impl FormatStep for PunctuationFilter {
                 _ => false,
             };
             if remove {
+                if matches!(ch, '.' | '!' | '?' | '…') {
+                    after_removed_break = true;
+                }
                 result.push(' ');
+            } else if is_line_break(ch) {
+                after_removed_break = false;
+                result.push(ch);
+            } else if after_removed_break && ch.is_alphanumeric() {
+                if self.lowercase_after_breaks && should_lowercase_after_break(text, offset) {
+                    result.extend(ch.to_lowercase());
+                } else {
+                    result.push(ch);
+                }
+                after_removed_break = false;
             } else {
+                if after_removed_break
+                    && !ch.is_whitespace()
+                    && !matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘' | '"')
+                {
+                    after_removed_break = false;
+                }
                 result.push(ch);
             }
         }
@@ -172,6 +217,7 @@ impl OutputPunctuation {
         let filtered = PunctuationFilter {
             enabled: true,
             mode: self.mode,
+            lowercase_after_breaks: self.lowercase_start,
         }
         .apply(text);
         if self.lowercase_start {
@@ -190,6 +236,7 @@ mod tests {
         PunctuationFilter {
             enabled: true,
             mode,
+            lowercase_after_breaks: false,
         }
         .apply(text)
     }
@@ -287,7 +334,8 @@ mod tests {
         assert_eq!(
             PunctuationFilter {
                 enabled: false,
-                mode: PunctuationMode::None
+                mode: PunctuationMode::None,
+                lowercase_after_breaks: false,
             }
             .apply(input),
             input
@@ -307,7 +355,13 @@ mod tests {
         };
         assert_eq!(
             OutputPunctuation::from_config(&config).apply("Размеры: 8,8 мм. Готово!"),
-            "размеры 8,8 мм Готово"
+            "размеры 8,8 мм готово"
+        );
+        assert_eq!(
+            OutputPunctuation::from_config(&config).apply(
+                "Очаг в левой доле. Следующей проблемой является отек. Москва и МРТ и FLAIR."
+            ),
+            "очаг в левой доле следующей проблемой является отек Москва и МРТ и FLAIR"
         );
         let disabled = super::super::TextFormattingConfig {
             enabled: false,

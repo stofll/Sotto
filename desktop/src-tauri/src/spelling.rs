@@ -31,6 +31,17 @@ pub(crate) fn known_russian_word(word: &str) -> bool {
     !word.is_empty() && word.chars().all(russian_letter) && RUSSIAN.check(&word.to_lowercase())
 }
 
+/// True when the lowercased Russian word (including hyphenated adverbs like
+/// «во-первых») is an ordinary dictionary entry, excluding capitalized proper
+/// nouns such as «Москва» or «Анна».
+pub(crate) fn is_lowercase_russian_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.chars().all(|c| russian_letter(c) || c == '-')
+        && !word.starts_with('-')
+        && !word.ends_with('-')
+        && RUSSIAN.check(&word.to_lowercase())
+}
+
 fn reviewed_correction(word: &str, before: &str, after: &str) -> Option<&'static str> {
     match word {
         "ширене" => Some("ширине"),

@@ -1,4 +1,4 @@
-import type { ReplacementRule } from "../bridge/types";
+import type { ReplacementKind, ReplacementRule } from "../bridge/types";
 
 export function newReplacementRuleId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -6,8 +6,26 @@ export function newReplacementRuleId(): string {
     : `rule-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-export function makeReplacementRule(find = "", replace = ""): ReplacementRule {
-  return { id: newReplacementRuleId(), find, replace, enabled: true, match: "word", case_sensitive: false, preserve_case: false, usage_count: 0 };
+export function makeReplacementRule(find = "", replace = "", kind?: ReplacementKind): ReplacementRule {
+  return {
+    id: newReplacementRuleId(),
+    find,
+    replace,
+    enabled: true,
+    match: "word",
+    case_sensitive: false,
+    preserve_case: false,
+    usage_count: 0,
+    ...(kind === "template" ? { kind: "template" } : {}),
+  };
+}
+
+export function isTemplateRule(rule: Pick<ReplacementRule, "kind" | "replace">): boolean {
+  return rule.kind === "template" || rule.replace.includes("\n");
+}
+
+export function splitReplacementVariants(find: string): string[] {
+  return find.split("|").map((part) => part.trim());
 }
 
 /** Keep the editor's existing collision semantics for search text and mode. */

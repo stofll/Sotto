@@ -4,11 +4,24 @@ import { Segmented } from "../../components/Shell";
 import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";
 import { t } from "../../i18n";
-import { canonicalHotkeyCombo, DEFAULT_HOTKEY, dependsOnNumLock, formatHotkeyCombo, isHotkeyModifier, normalizeHotkeyKey } from "../../hotkey";
+import {
+  canonicalHotkeyCombo,
+  DEFAULT_HOTKEY,
+  dependsOnNumLock,
+  formatHotkeyCombo,
+  hotkeyParts,
+  isHotkeyModifier,
+  isMacOS,
+  isNativeTrigger,
+  mouseTriggerToken,
+  normalizeHotkeyKey,
+  standaloneRightModifierToken,
+  supportsNativeTriggers,
+} from "../../hotkey";
 import type { ConfigChanged } from "./controls";
 
 function hotkeyLabel(hotkey: string | undefined, fallback: string) {
-  return (hotkey || fallback).split("+").map((part) => part.trim()).filter(Boolean);
+  return hotkeyParts(hotkey || fallback);
 }
 
 export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChanged }: {
@@ -21,6 +34,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
   const [recording, setRecording] = useState(false);
   const [pressedKeys, setPressedKeys] = useState<Set<string>>(new Set());
   const pressedRef = useRef<Set<string>>(new Set());
+  const pendingRightModRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -43,6 +57,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
 
   function cancelRecording() {
     pressedRef.current = new Set();
+    pendingRightModRef.current = null;
     setPressedKeys(new Set());
     setRecording(false);
   }
@@ -110,14 +125,31 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
       // Ignore OS key auto-repeat: the combo is captured once, on the initial
       // press of the non-modifier key, using whatever modifiers are held.
       if (e.repeat) return;
+      const nativeAllowed = supportsNativeTriggers();
+      // On Windows AltGr keyboard layouts, pressing physical Right Alt emits
+      // ControlLeft followed by AltRight with key === "AltGraph". Treat that
+      // pair as a standalone Right Alt trigger instead of a ctrl+alt chord.
+      const isAltGraph = nativeAllowed
+        && e.code === "AltRight"
+        && e.key === "AltGraph"
+        && pressedRef.current.size === 1
+        && pressedRef.current.has("ctrl");
+      if (isAltGraph) {
+        pressedRef.current.delete("ctrl");
+      }
+      const rightMod = nativeAllowed && pressedRef.current.size === 0
+        ? standaloneRightModifierToken(e)
+        : null;
+      pendingRightModRef.current = rightMod;
       // Add the newly pressed key first so sequential modifier presses keep
       // their exact order; event modifier flags only fill in keys that were
       // already held before capture started.
       pressedRef.current.add(token);
-      if (e.ctrlKey) pressedRef.current.add("ctrl");
+      if (e.ctrlKey && !isAltGraph) pressedRef.current.add("ctrl");
       if (e.altKey) pressedRef.current.add("alt");
       if (e.shiftKey) pressedRef.current.add("shift");
       if (e.metaKey) pressedRef.current.add("cmd");
+      if (pressedRef.current.size > 1) pendingRightModRef.current = null;
       setPressedKeys(new Set(pressedRef.current));
       // A non-modifier is the "main" key — snapshot the current chord and
       // commit immediately. This avoids races between an idle timer and
@@ -125,11 +157,22 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
       if (hasNonModifier(pressedRef.current)) {
         const combo = formatHotkeyCombo(pressedRef.current);
         pressedRef.current = new Set();
+        pendingRightModRef.current = null;
         setRecording(false);
         void commit(combo);
       }
     }
     function onKeyUp(e: KeyboardEvent) {
+      const pendingRight = pendingRightModRef.current;
+      if (pendingRight && standaloneRightModifierToken(e) === pendingRight && pressedRef.current.size <= 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        pressedRef.current = new Set();
+        pendingRightModRef.current = null;
+        setRecording(false);
+        void commit(pendingRight);
+        return;
+      }
       const token = normalizeHotkeyKey(e);
       if (!token) return;
       // Don't stopPropagation on keyup — let release events through.
@@ -138,11 +181,31 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
         setPressedKeys(new Set(pressedRef.current));
       }
     }
+    function onMouseDown(e: MouseEvent) {
+      const trigger = mouseTriggerToken(e.button);
+      if (!trigger) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pressedRef.current = new Set();
+      pendingRightModRef.current = null;
+      setRecording(false);
+      void commit(trigger);
+    }
+    function onAuxClick(e: MouseEvent) {
+      if (mouseTriggerToken(e.button)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("auxclick", onAuxClick, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("auxclick", onAuxClick, true);
     };
     // Capture only while armed; the synchronous saving ref also rejects a
     // second chord before React has removed these listeners.
@@ -184,7 +247,11 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
         </div>
         {recording && (
           <div className="hotkey-record-chip" role="status" aria-live="polite">
-            <span className="hotkey-record-chip__hint">{t("Нажмите комбинацию")}</span>
+            <span className="hotkey-record-chip__hint">
+              {supportsNativeTriggers()
+                ? t("Нажмите комбинацию, правый модификатор или кнопку мыши")
+                : t("Нажмите комбинацию…")}
+            </span>
             <span className="hotkey-record-chip__keys">
               {pressedKeys.size === 0 ? (
                 <span className="kbd hotkey-record-chip__placeholder">…</span>
@@ -226,6 +293,9 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
       </div>
       {import.meta.env.TAURI_ENV_PLATFORM === "windows" && dependsOnNumLock(shown) && (
         <p className="hotkey-display__note">{t("Срабатывает при включённом NumLock")}</p>
+      )}
+      {isMacOS() && isNativeTrigger(shown) && (
+        <p className="hotkey-display__note">{t("Требует разрешения в «Универсальном доступе» macOS")}</p>
       )}
     </>
   );

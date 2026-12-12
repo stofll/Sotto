@@ -971,3 +971,81 @@ def test_audio_recordings_are_opt_in_with_a_keep_limit(app, page):
     page.wait_for_function(
         "() => window.__sottoTest.calls.some(x => x.command === 'open_recordings_folder')"
     )
+
+
+def test_hotkey_capture_records_right_modifier_and_mouse_triggers(app, page):
+    ui = app(config={"ui_accent": "#e68a3d"})
+    ui.queue(
+        "validate_hotkey",
+        {"result": None},
+        {"result": None},
+        {"result": None},
+        {"result": None},
+    )
+
+    # Standalone Right Ctrl commits on clean key-up.
+    page.get_by_role("button", name="Изменить", exact=True).click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    page.keyboard.down("ControlLeft")
+    page.keyboard.up("ControlLeft")
+    # Left Ctrl alone must not commit a shortcut; capture stays active.
+    assert ui.state()["config"]["hotkey"] == "Ctrl+Shift+Space"
+    page.keyboard.down("ControlRight")
+    page.keyboard.up("ControlRight")
+    ui.saved("hotkey", "rctrl")
+
+    # Right Alt commits on clean key-up.
+    page.get_by_role("button", name="Изменить", exact=True).click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    page.keyboard.down("AltRight")
+    page.keyboard.up("AltRight")
+    ui.saved("hotkey", "ralt")
+
+    # Right Ctrl held with a regular key still records a normal chord.
+    page.get_by_role("button", name="Изменить", exact=True).click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    page.keyboard.down("ControlRight")
+    page.keyboard.press("KeyK")
+    page.keyboard.up("ControlRight")
+    ui.saved("hotkey", "ctrl+k")
+
+    # Extra mouse button (Mouse 4, DOM button 3) commits immediately on mousedown.
+    page.get_by_role("button", name="Изменить", exact=True).click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    page.evaluate(
+        "window.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true }))"
+    )
+    ui.saved("hotkey", "mouse4")
+
+    # Windows AltGr layout emits ControlLeft + AltRight (key='AltGraph');
+    # capture must treat it as standalone ralt instead of ctrl+alt.
+    ui.queue("validate_hotkey", {"result": None})
+    page.get_by_role("button", name="Изменить", exact=True).click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    page.evaluate(
+        """() => {
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', code: 'ControlLeft', ctrlKey: true, bubbles: true, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'AltGraph', code: 'AltRight', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control', code: 'ControlLeft', altKey: true, bubbles: true, cancelable: true }));
+            window.dispatchEvent(new KeyboardEvent('keyup', { key: 'AltGraph', code: 'AltRight', bubbles: true, cancelable: true }));
+        }"""
+    )
+    ui.saved("hotkey", "ralt")
+
+
+def test_single_language_model_fallback_matches_backend_when_language_unset(app, page):
+    app(
+        config={"ui_language": "en", "model": "gigaam", "language": None},
+        models=[
+            {
+                "id": "gigaam",
+                "label": "GigaAM RU",
+                "size": "240 MB",
+                "downloaded": True,
+                "selected": True,
+                "languages": ["ru"],
+            }
+        ],
+    )
+    picker = page.locator(".custom-select--language")
+    expect(picker).to_contain_text("Russian")

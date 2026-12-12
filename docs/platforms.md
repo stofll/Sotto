@@ -22,6 +22,7 @@ Platform-specific prerequisites, permissions, and the commands contributors shou
 - Whisper is the portable local engine; GPU acceleration depends on the build target and available native toolchain.
 - Sound cues play only on Windows. On macOS the settings are saved, but no cue is heard yet.
 - Microphone capture, global shortcuts, clipboard access, and accessibility behavior are platform-specific. Report a problem with OS version, hardware, app version, and exact reproduction steps.
+- Standalone right-side modifiers (`Right Ctrl`, `Right Alt`/`Right Option`, and `Right Cmd` on macOS) and extra mouse buttons (`Middle`, `Mouse 4`, `Mouse 5`) are supported on Windows and macOS, and are not supported on Linux. Windows uses Raw Input for right-side modifiers and a low-level mouse hook when an extra mouse button is bound; macOS uses `CGEventTap` and requires Accessibility permission.
 
 ## Trying the Linux packages
 

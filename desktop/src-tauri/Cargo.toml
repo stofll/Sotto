@@ -96,6 +96,7 @@ windows-sys = { version = "0.52", features = [
     "Win32_UI_WindowsAndMessaging",
     # SetWindowSubclass / DefSubclassProc for the overlay's non-client guard.
     "Win32_UI_Shell",
+    "Win32_UI_Input",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

@@ -7,6 +7,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+mod native_trigger;
+pub use native_trigger::NativeTrigger;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedBinding {
+    Shortcut(HotkeySpec),
+    Native(NativeTrigger),
+}
+
+/// Parse either a standard shortcut chord/standalone key or a native trigger
+/// (right-side modifier or extra mouse button, without modifiers).
+pub fn parse_binding(hotkey: &str) -> Result<ParsedBinding, String> {
+    let trimmed = hotkey.trim();
+    if trimmed.is_empty() {
+        return Err("empty hotkey".into());
+    }
+    if !trimmed.contains('+') {
+        if let Some(trigger) = NativeTrigger::parse(&trimmed.to_lowercase()) {
+            return Ok(ParsedBinding::Native(trigger));
+        }
+    }
+    parse(hotkey).map(ParsedBinding::Shortcut)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub ctrl: bool,
@@ -241,25 +265,61 @@ fn to_shortcut(spec: &HotkeySpec) -> Result<Shortcut, String> {
 /// The closure captures `state.clone()` (cheap — every field is
 /// `Arc`-backed), so a press reaches the engine thread directly.
 pub fn register(app: &AppHandle, state: &AppState, hotkey: &str) -> Result<(), String> {
-    let spec = parse(hotkey)?;
-    let shortcut = to_shortcut(&spec)?;
-    let state_for_handler = state.clone();
-    // The handler needs its own AppHandle to emit recording-started/stopped
-    // and hotkey-error events; the plugin's `_app` argument is not one.
-    let app_for_handler = app.clone();
-    app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _sc, event| {
-            handle_shortcut_event(app_for_handler.clone(), state_for_handler.clone(), event);
-        })
-        .map_err(|e| format!("register failed: {e}"))
+    match parse_binding(hotkey)? {
+        ParsedBinding::Native(trigger) => native_trigger::install(app, state, trigger),
+        ParsedBinding::Shortcut(spec) => {
+            let shortcut = to_shortcut(&spec)?;
+            let state_for_handler = state.clone();
+            // The handler needs its own AppHandle to emit recording-started/stopped
+            // and hotkey-error events; the plugin's `_app` argument is not one.
+            let app_for_handler = app.clone();
+            app.global_shortcut()
+                .on_shortcut(shortcut, move |_app, _sc, event| {
+                    handle_shortcut_event(
+                        app_for_handler.clone(),
+                        state_for_handler.clone(),
+                        event,
+                    );
+                })
+                .map_err(|e| format!("register failed: {e}"))
+        }
+    }
 }
 
 pub fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
-    let spec = parse(hotkey)?;
-    let shortcut = to_shortcut(&spec)?;
-    app.global_shortcut()
-        .unregister(shortcut)
-        .map_err(|e| format!("unregister failed: {e}"))
+    match parse_binding(hotkey)? {
+        ParsedBinding::Native(trigger) => {
+            if native_trigger::active_trigger() == Some(trigger) {
+                native_trigger::uninstall();
+            }
+            Ok(())
+        }
+        ParsedBinding::Shortcut(spec) => {
+            let shortcut = to_shortcut(&spec)?;
+            app.global_shortcut()
+                .unregister(shortcut)
+                .map_err(|e| format!("unregister failed: {e}"))
+        }
+    }
+}
+
+fn binding_is_registered(app: &AppHandle, binding: &ParsedBinding) -> bool {
+    match binding {
+        ParsedBinding::Native(trigger) => native_trigger::active_trigger() == Some(*trigger),
+        ParsedBinding::Shortcut(spec) => {
+            to_shortcut(spec).is_ok_and(|shortcut| app.global_shortcut().is_registered(shortcut))
+        }
+    }
+}
+
+fn same_binding(a: &ParsedBinding, b: &ParsedBinding) -> bool {
+    match (a, b) {
+        (ParsedBinding::Native(x), ParsedBinding::Native(y)) => x == y,
+        (ParsedBinding::Shortcut(x), ParsedBinding::Shortcut(y)) => to_shortcut(x)
+            .ok()
+            .is_some_and(|sx| to_shortcut(y).ok() == Some(sx)),
+        _ => false,
+    }
 }
 
 /// Swap a global shortcut binding: register `new`, then release `old`.
@@ -274,23 +334,29 @@ pub fn unregister(app: &AppHandle, hotkey: &str) -> Result<(), String> {
 ///
 /// Re-selecting a shortcut already owned by this application is a no-op.
 pub fn re_register(app: &AppHandle, state: &AppState, old: &str, new: &str) -> Result<(), String> {
-    let new_shortcut = to_shortcut(&parse(new)?)?;
+    let new_binding = parse_binding(new)?;
+    if let ParsedBinding::Shortcut(ref spec) = new_binding {
+        let _ = to_shortcut(spec)?;
+    }
     // Modifier order, case and aliases can spell the same native shortcut.
     // An invalid/unregistered old setting must not prevent repairing it.
-    let old_shortcut = parse(old).and_then(|spec| to_shortcut(&spec)).ok();
-    if old_shortcut == Some(new_shortcut) && app.global_shortcut().is_registered(new_shortcut) {
+    let old_binding = parse_binding(old).ok();
+    if old_binding
+        .as_ref()
+        .is_some_and(|old_b| same_binding(old_b, &new_binding))
+        && binding_is_registered(app, &new_binding)
+    {
         return Ok(());
     }
     register(app, state, new)?;
-    if old_shortcut
-        .filter(|shortcut| *shortcut != new_shortcut)
-        .is_some_and(|shortcut| app.global_shortcut().is_registered(shortcut))
-    {
-        if let Err(error) = unregister(app, old) {
-            return match unregister(app, new) {
-                Ok(()) => Err(error),
-                Err(rollback) => Err(format!("{error}; release new shortcut: {rollback}")),
-            };
+    if let Some(old_b) = old_binding.filter(|old_b| !same_binding(old_b, &new_binding)) {
+        if binding_is_registered(app, &old_b) {
+            if let Err(error) = unregister(app, old) {
+                return match unregister(app, new) {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(format!("{error}; release new shortcut: {rollback}")),
+                };
+            }
         }
     }
     Ok(())
@@ -305,11 +371,8 @@ pub(crate) fn re_register_with_rollback(
     old: &str,
     new: &str,
 ) -> Result<BindingRollback, String> {
-    let registered = |text| {
-        parse(text)
-            .and_then(|spec| to_shortcut(&spec))
-            .is_ok_and(|shortcut| app.global_shortcut().is_registered(shortcut))
-    };
+    let registered =
+        |text| parse_binding(text).is_ok_and(|binding| binding_is_registered(app, &binding));
     let had_old = registered(old);
     let had_new = registered(new);
     re_register(app, state, old, new)?;
@@ -455,17 +518,27 @@ fn hotkey_do_stop(app: &AppHandle, state: &AppState) {
 /// `Ok(())` for a valid string.
 #[tauri::command]
 pub(crate) fn validate_hotkey(hotkey: String) -> Result<(), String> {
-    let spec = parse(&hotkey)?;
-    // Windows turns Shift+numpad digit into a navigation key: with Num Lock
-    // on it also releases Shift first, with it off the digit never arrives.
-    // Only new choices are refused, so an already saved binding can still be
-    // parsed, released and replaced.
-    if cfg!(windows) && spec.mods.shift && is_num_lock_key(&spec.key) {
-        return Err(format!(
-            "Windows never delivers Shift with a numpad digit, got: {hotkey:?}"
-        ));
+    match parse_binding(&hotkey)? {
+        ParsedBinding::Native(trigger) => {
+            if !trigger.supported_on_current_platform() {
+                return Err(native_trigger::unsupported_message(trigger));
+            }
+            Ok(())
+        }
+        ParsedBinding::Shortcut(spec) => {
+            let _ = to_shortcut(&spec)?;
+            // Windows turns Shift+numpad digit into a navigation key: with Num Lock
+            // on it also releases Shift first, with it off the digit never arrives.
+            // Only new choices are refused, so an already saved binding can still be
+            // parsed, released and replaced.
+            if cfg!(windows) && spec.mods.shift && is_num_lock_key(&spec.key) {
+                return Err(format!(
+                    "Windows never delivers Shift with a numpad digit, got: {hotkey:?}"
+                ));
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -853,6 +926,43 @@ mod tests {
     fn parse_produces_spec_for_known_combinations() {
         for combo in ["ctrl+shift+space", "alt+q", "super+f1"] {
             assert!(parse(combo).is_ok(), "should parse {combo}");
+        }
+    }
+
+    #[test]
+    fn parse_binding_accepts_right_modifiers_and_extra_mouse_buttons() {
+        for (raw, expected) in [
+            ("rctrl", NativeTrigger::RightCtrl),
+            ("ralt", NativeTrigger::RightAlt),
+            ("roption", NativeTrigger::RightAlt),
+            ("rcmd", NativeTrigger::RightCmd),
+            ("mousemiddle", NativeTrigger::MouseMiddle),
+            ("mouse4", NativeTrigger::Mouse4),
+            ("mouse5", NativeTrigger::Mouse5),
+        ] {
+            assert_eq!(parse_binding(raw).unwrap(), ParsedBinding::Native(expected));
+            assert_eq!(
+                validate_hotkey(raw.to_string()).is_ok(),
+                expected.supported_on_current_platform(),
+                "{raw}"
+            );
+        }
+        for rejected in [
+            "ctrl",
+            "lctrl",
+            "lalt",
+            "shift",
+            "lshift",
+            "cmd",
+            "mouseleft",
+            "mouseright",
+            "ctrl+mouse4",
+            "alt+rctrl",
+        ] {
+            assert!(
+                validate_hotkey(rejected.to_string()).is_err(),
+                "{rejected} must be rejected"
+            );
         }
     }
 }

@@ -605,7 +605,6 @@ export const en: Record<string, string | string[]> = {
   "Диктовка. Пойдёт ли текст в LLM, решает режим обработки на вкладке «ИИ».":
     "Dictation. Whether the text goes through the LLM is decided by the processing mode on the AI tab.",
   "Текущие команды": "Current shortcuts",
-  "Нажмите комбинацию": "Press a key combination",
   "Нажмите комбинацию…": "Press a key combination…",
   "Изменить": "Change",
   "Записать": "Record",
@@ -1425,6 +1424,7 @@ export const en: Record<string, string | string[]> = {
   "Создать копию": "Create copy",
   "Загрузка…": "Loading…",
   "Не удалось открыть историю.": "Could not open history.",
+  "Не удалось открыть страницу.": "Could not open page.",
   "Если перезагрузка не помогла, полностью закройте Sotto и запустите снова.": "If reloading does not help, quit Sotto completely and start it again.",
   "Перезагрузить": "Reload",
   "Повторить": "Retry",
@@ -1602,4 +1602,40 @@ export const en: Record<string, string | string[]> = {
   "Не удалось открыть импорт правил. Черновик остался в редакторе; закройте окно импорта, сохраните или экспортируйте правила и перезапустите Sotto.": "Could not open the rule importer. Your draft remains in the editor; close the import dialog, save or export your rules, and restart Sotto.",
   "Правила замен изменились в другом окне. Экспортируйте несохранённые правила и откройте страницу «Текст» заново.": "Replacement rules changed in another window. Export your unsaved rules and reopen the Text page.",
   "UTF-8. TXT до 2 МиБ, один термин в строке. JSON до 16 МиБ, набор версии 1.": "UTF-8. TXT up to 2 MiB, one term per line. Version 1 JSON up to 16 MiB.",
+  "Голосовая команда «точка»": "Spoken “точка” period command",
+  "при русском языке: «точка» ставит точку и начинает следующее предложение с заглавной, даже без автопунктуации":
+    "for Russian dictation: saying “точка” inserts a period and capitalizes the next sentence, even without automatic punctuation",
+  "Пустой вариант поиска около «|».": "Empty search variant next to “|”.",
+  "В поле поиска есть повторяющиеся варианты.": "The search field contains duplicate variants.",
+  "Поле kind: допустимы rule и template.": "The kind field accepts rule or template.",
+  "Нет шаблонов": "No templates",
+  "Добавьте фразу-триггер и многострочный текст — переносы строк, пустые строки и отступы сохранятся при вставке.":
+    "Add a trigger phrase and multiline text — line breaks, blank lines and indentation are preserved on paste.",
+  "Правила": "Rules",
+  "Шаблон": "Template",
+  "Добавить шаблон": "Add template",
+  "Найти шаблон": "Find a template",
+  "Шаблоны не найдены": "No templates found",
+  "Удалить все правила": "Delete all rules",
+  "Удалить все правила и шаблоны ({p0})? Это действие нельзя отменить.":
+    "Delete all rules and templates ({p0})? This cannot be undone.",
+  "Удалить выбранные ({p0})": "Delete selected ({p0})",
+  "Удалить выбранные правила ({p0})? Это действие нельзя отменить.":
+    "Delete the selected rules ({p0})? This cannot be undone.",
+  "Выбрать на странице": "Select page",
+  "Выбрать найденные ({p0})": "Select matching ({p0})",
+  "Снять выбор": "Clear selection",
+  "Выбрать правило": "Select rule",
+  "Выбрать правило «{p0}»": "Select rule “{p0}”",
+  "Несколько вариантов поиска можно перечислить через «|» (например: флэр | флейр | флеир).":
+    "Separate multiple search variants with “|” (for example: flair | flaire).",
+  "фраза-триггер (варианты через |)": "trigger phrase (variants with |)",
+  "Многострочный текст шаблона (переносы строк и отступы сохраняются)":
+    "Multiline template text (line breaks and indentation are preserved)",
+  "текст шаблона": "template text",
+  "строка|строки|строк": "line|lines",
+  "Нажмите комбинацию, правый модификатор или кнопку мыши":
+    "Press a shortcut, right modifier, or mouse button",
+  "Требует разрешения в «Универсальном доступе» macOS":
+    "Requires macOS Accessibility permission",
 };

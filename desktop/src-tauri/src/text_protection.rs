@@ -148,11 +148,24 @@ fn protect_token(part: &str, offset: usize, spans: &mut Vec<Range<usize>>) {
 /// damages a marker, discard that step's output instead of losing protected data.
 pub(crate) fn apply(
     text: &str,
-    mut spans: Vec<Range<usize>>,
+    spans: Vec<Range<usize>>,
     transform: impl FnOnce(&str) -> String,
 ) -> String {
+    apply_tracking(text, spans, Vec::new(), transform).0
+}
+
+/// Like [`apply`], but also returns the updated byte ranges of `tracked` spans
+/// after `transform` runs. Every non-empty range in `tracked` is protected
+/// alongside `spans`, so its exact bytes survive untouched at its new offset.
+pub(crate) fn apply_tracking(
+    text: &str,
+    mut spans: Vec<Range<usize>>,
+    tracked: Vec<Range<usize>>,
+    transform: impl FnOnce(&str) -> String,
+) -> (String, Vec<Range<usize>>) {
+    spans.extend(tracked.iter().cloned());
     if spans.is_empty() {
-        return transform(text);
+        return (transform(text), tracked);
     }
     spans.sort_unstable_by_key(|span| span.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
@@ -162,6 +175,9 @@ pub(crate) fn apply(
         } else {
             merged.push(span);
         }
+    }
+    if merged.is_empty() {
+        return (transform(text), tracked);
     }
     let mut prefix = "\u{e000}SOTTO_PROTECTED_".to_string();
     while text.contains(&prefix) {
@@ -178,17 +194,41 @@ pub(crate) fn apply(
         cursor = span.end;
     }
     masked.push_str(&text[cursor..]);
-    let mut result = transform(&masked);
-    if originals
-        .iter()
-        .any(|(marker, _)| result.matches(marker).count() != 1)
-    {
-        return text.to_string();
+    let result = transform(&masked);
+    let mut placements = Vec::with_capacity(originals.len());
+    for (idx, (marker, _)) in originals.iter().enumerate() {
+        if result.matches(marker).count() != 1 {
+            return (text.to_string(), tracked);
+        }
+        let pos = result.find(marker).expect("checked single occurrence");
+        placements.push((pos, idx));
     }
-    for (marker, original) in originals {
-        result = result.replacen(&marker, original, 1);
+    placements.sort_unstable_by_key(|(pos, _)| *pos);
+    let mut restored = String::with_capacity(result.len());
+    let mut new_merged_starts = vec![0usize; merged.len()];
+    let mut pos_cursor = 0;
+    for (pos, idx) in placements {
+        restored.push_str(&result[pos_cursor..pos]);
+        new_merged_starts[idx] = restored.len();
+        let (marker, original) = &originals[idx];
+        restored.push_str(original);
+        pos_cursor = pos + marker.len();
     }
-    result
+    restored.push_str(&result[pos_cursor..]);
+
+    let updated_tracked = tracked
+        .into_iter()
+        .filter(|span| !span.is_empty())
+        .filter_map(|span| {
+            let idx = merged
+                .iter()
+                .position(|m| m.start <= span.start && span.end <= m.end)?;
+            let rel = span.start - merged[idx].start;
+            let new_start = new_merged_starts[idx] + rel;
+            Some(new_start..(new_start + (span.end - span.start)))
+        })
+        .collect();
+    (restored, updated_tracked)
 }
 
 #[cfg(test)]
