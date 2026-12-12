@@ -14,6 +14,7 @@
 ; ASCII-only: non-ASCII appears in comments alone and never reaches the binary.
 
 !include "${__FILEDIR__}\setup-options.nsh"
+!include "${__FILEDIR__}\cli.nsh"
 
 ; The publisher the application was released under before the rename: before the
 ; identifier changed to com.sotto.app it was derived from com.shepot.app.
@@ -39,6 +40,7 @@ Var OldInstallDir
 !macro NSIS_HOOK_POSTINSTALL
   SetOutPath "$INSTDIR"
   CopyFiles /SILENT "$INSTDIR\sherpa-native\*.dll" "$INSTDIR"
+  !insertmacro SottoInstallCli
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

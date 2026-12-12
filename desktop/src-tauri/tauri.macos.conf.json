@@ -1,5 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBundleCommand": "node ../scripts/build-cli.mjs --bundle"
+  },
   "app": {
     "windows": [
       {
@@ -22,6 +25,7 @@
       "signingIdentity": "-",
       "frameworks": [".tauri-native/gigaam/libsotto-gigaam-runtime.dylib"],
       "files": {
+        "Helpers/sotto": ".tauri-native/cli/sotto",
         "Resources/GIGAAM-RUNTIME-LICENSE.txt": ".tauri-native/gigaam/GIGAAM-RUNTIME-LICENSE.txt"
       }
     }

@@ -4522,6 +4522,24 @@ dependencies = [
  "whisper-rs",
  "windows 0.61.3",
  "windows-sys 0.52.0",
+ "winreg 0.55.0",
+]
+
+[[package]]
+name = "sottoctl"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs 6.0.0",
+ "log",
+ "objc2-foundation",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "spellbook",
+ "tempfile",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

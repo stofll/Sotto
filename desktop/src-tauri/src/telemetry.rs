@@ -1201,27 +1201,7 @@ fn external_model_wire(value: Option<&str>, fallback: &'static str) -> Option<St
         return None;
     }
     let lower = value.to_ascii_lowercase();
-    if lower.starts_with("sk-")
-        || lower.starts_with("rk-")
-        || lower.starts_with("pk-")
-        || lower.starts_with("gsk_")
-        || lower.starts_with("csk-")
-        || lower.starts_with("xai-")
-        || lower.starts_with("aiza")
-        || lower.starts_with("api-")
-        || lower.contains("api_key")
-        || lower.starts_with("key_")
-        || lower.starts_with("secret_")
-        || lower.starts_with("bearer")
-        || lower.starts_with("token_")
-        || lower.starts_with("eyj")
-        || lower.contains("://")
-        || lower.starts_with('/')
-        || lower.starts_with('\\')
-        || lower.as_bytes().get(1) == Some(&b':')
-        || lower.contains("../")
-        || lower.contains("/..")
-    {
+    if crate::redaction::suspicious_model(&lower) {
         return Some(fallback.to_string());
     }
     let mut normalized = String::with_capacity(lower.len());

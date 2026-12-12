@@ -23,11 +23,13 @@ Run the Rust checks from the repository root:
 ```bash
 cd desktop/src-tauri
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
 Build the frontend before Cargo checks: Tauri reads `desktop/dist`. On Windows, prepare the verified Sherpa runtime before direct Cargo commands using the steps in [Development](development.md) and [Rust CI](../.github/workflows/rust-ci.yml); plain Cargo does not run the bundling hook. Use CPU defaults unless testing the appropriate platform's GPU feature.
+
+The [`sotto` CLI](cli.md) uses the internal Cargo target `sottoctl` to avoid overwriting the desktop executable on case-insensitive filesystems. Run `cargo test --locked -p sottoctl` for its integration tests with synthetic profiles and temporary databases. From `desktop/`, `pnpm build:cli` stages the public executable in a separate `bin` folder. PR CI runs that executable with `--version` on all three platforms.
 
 CI runs formatting once on Linux and Clippy on Linux, Windows, and macOS so platform-specific code is also linted. The CI workflow is authoritative for the operating-system matrix. Run relevant checks locally before a pull request; CI repeats them on clean runners. Local success does not replace CI, and CI does not replace native verification.
 
@@ -49,7 +51,13 @@ On Windows, run these release tests from Git Bash or put Git for Windows' `bin` 
 
 Validate workflow edits with `actionlint`. A local pass cannot verify GitHub repository permissions, the release App’s bypass permission, or signed artifact publication; those require a real Prepare Release run after the workflow is merged.
 
-For Windows packaging changes, run `node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs` on Windows. These use temporary fixtures to verify ZIP cleanup and native preparation order, cache recovery and failure handling; they do not build or install a signed application. Also run `node scripts/test-nsis-bundle.mjs` on Windows: it compiles the production NSIS template with the pinned bundler around an inert executable, then checks shortcut options and silent update arguments using temporary files without application registration or launch. Run `node --test scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks.
+For Windows packaging changes, run `node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs` on Windows. Temporary fixtures verify the portable ZIP, native preparation order, cache recovery and failure handling.
+
+Also run `node scripts/test-nsis-bundle.mjs` on Windows. It compiles the production NSIS template with and without an explicit target and checks CLI registration retries, relocation, ownership conflicts and removal. A temporary INI file and a stand-in executable let it exercise these cases, shortcut options and silent update arguments without registering Sotto or changing the user's `PATH`.
+
+On macOS, PR CI builds a debug app, checks its nested signature and runs the bundled CLI. Unix tests exercise link creation in temporary directories. See [release checks](RELEASE.md#bundled-command-line) for manual verification on test accounts.
+
+Run `node --test scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks.
 
 ## Prepared speech and real models
 

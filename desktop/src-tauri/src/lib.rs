@@ -50,6 +50,8 @@ mod history;
 mod hotkey;
 pub mod http_client;
 mod late_answer;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_cli;
 pub mod mic_test;
 pub mod model;
 pub mod model_download;
@@ -62,10 +64,12 @@ mod overlay_preferences;
 mod paste_target;
 mod portable;
 mod recordings;
+mod redaction;
 mod release_notes;
 pub mod secret_store;
 pub mod sherpa;
 mod sounds;
+mod speech_language;
 mod spelling;
 pub mod state;
 mod stats;
@@ -1571,6 +1575,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(crate::window_state::handle)
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            crate::macos_cli::on_launch();
             if let Err(error) = crate::config::initialize_onboarding(app.handle()) {
                 log::warn!("first-run initialization failed: {error}");
             }
@@ -1860,11 +1866,11 @@ pub fn run() {
             recordings::recordings_size,
             debug::logs_size,
             debug::clear_logs,
-            dictionaries::dictionary_presets,
-            dictionaries::parasite_sets,
-            dictionaries::term_matching,
-            dictionaries::check_dictionary_text,
-            dictionaries::analyze_dictionary,
+            format_commands::dictionary_presets,
+            format_commands::parasite_sets,
+            format_commands::term_matching,
+            format_commands::check_dictionary_text,
+            format_commands::analyze_dictionary,
             telemetry::track_ui_event,
         ])
         .build(tauri::generate_context!())

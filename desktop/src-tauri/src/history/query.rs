@@ -1,11 +1,20 @@
 //! History storage queries and retention. Independent of windows and native APIs.
 
 use rusqlite::{
-    functions::FunctionFlags, params_from_iter, types::Value as SqlValue, Connection,
+    functions::FunctionFlags, params_from_iter, types::Value as SqlValue, Connection, OpenFlags,
     OptionalExtension,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// A read-only connection beside the shared writer. Under WAL its read
+/// transactions see a consistent snapshot without waiting for the writer.
+pub(crate) fn open_reader(path: &std::path::Path) -> Result<Connection, rusqlite::Error> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
 
 /// Config key: how many days of history to keep. `0` means "no age limit".
 const CONFIG_RETENTION_DAYS: &str = "history_retention_days";
@@ -241,11 +250,11 @@ pub fn list_history_page_from(
     Ok(result)
 }
 
-fn list_history_page_in_snapshot(
+/// Resolve inside the same read transaction as the subsequent SELECT.
+pub(crate) fn retained_filter(
     conn: &Connection,
     policy: RetentionPolicy,
-    query: &HistoryQuery,
-) -> Result<HistoryPageResult, rusqlite::Error> {
+) -> Result<(&'static str, Vec<SqlValue>), rusqlite::Error> {
     let cutoff = if policy.max_age_seconds > 0 {
         unix_now()? - policy.max_age_seconds as f64
     } else {
@@ -269,6 +278,15 @@ fn list_history_page_in_snapshot(
         SqlValue::Real(floor),
         SqlValue::Integer(floor_id),
     ];
+    Ok((base, base_params))
+}
+
+fn list_history_page_in_snapshot(
+    conn: &Connection,
+    policy: RetentionPolicy,
+    query: &HistoryQuery,
+) -> Result<HistoryPageResult, rusqlite::Error> {
+    let (base, base_params) = retained_filter(conn, policy)?;
     let total_count: u64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM history WHERE {base}"),
         params_from_iter(base_params.iter()),

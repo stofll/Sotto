@@ -19,6 +19,7 @@
     "setup:check": "node check-bundle-size.mjs --setup",
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:cli": "node ../scripts/build-cli.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "lint": "eslint .",

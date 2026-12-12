@@ -1,13 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+#[path = "windows/cli_path.rs"]
+mod cli_path;
+
 fn main() {
-    // Run by the uninstaller when the user chooses to delete the app data.
+    // Installer operations must complete without initializing the desktop runtime.
     #[cfg(windows)]
-    if std::env::args_os()
+    match std::env::args_os()
         .nth(1)
-        .is_some_and(|arg| arg == "--purge-user-data")
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
     {
-        std::process::exit(sotto_lib::purge_user_data());
+        Some("--purge-user-data") => std::process::exit(sotto_lib::purge_user_data()),
+        Some("--register-cli-path") => std::process::exit(cli_path::update(true)),
+        Some("--unregister-cli-path") => std::process::exit(cli_path::update(false)),
+        _ => {}
     }
     sotto_lib::run();
 }

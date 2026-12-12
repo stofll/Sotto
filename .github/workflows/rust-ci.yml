@@ -381,12 +381,29 @@ jobs:
         if: needs.changes.outputs.app != 'false'
         continue-on-error: ${{ github.event_name == 'push' }}
         working-directory: desktop/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build
         if: needs.changes.outputs.app != 'false'
         working-directory: desktop/src-tauri
         run: cargo build --locked --verbose
+
+      - name: Build and run the standalone CLI
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        working-directory: desktop
+        shell: bash
+        run: |
+          pnpm build:cli
+          ./src-tauri/target/debug/bin/sotto --version
+
+      - name: Verify the CLI in the macOS app
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          pnpm exec tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          app=src-tauri/target/debug/bundle/macos/Sotto.app
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/Helpers/sotto" --version
 
       - name: Verify compiled Whisper CPU baseline
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
@@ -400,14 +417,14 @@ jobs:
       - name: Test
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
-        run: cargo test --locked --verbose
+        run: cargo test --locked --workspace --verbose
 
       # Include dev-dependencies in the shared cache without running tests or
       # downloading speech models again after the PR has passed.
       - name: Build test dependencies for shared cache
         if: needs.changes.outputs.app != 'false' && github.event_name == 'push'
         working-directory: desktop/src-tauri
-        run: cargo test --locked --no-run
+        run: cargo test --locked --workspace --no-run
 
       - name: Check embedded macOS native runtime
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'

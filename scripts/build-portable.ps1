@@ -20,6 +20,8 @@ if ([IO.Path]::GetDirectoryName($staging) -ne $tempRoot) {
 New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     Copy-Item -LiteralPath $executable -Destination $staging
+    $bin = New-Item -ItemType Directory -Path (Join-Path $staging 'bin')
+    Copy-Item -LiteralPath (Join-Path $binaryRoot 'bin/sotto.exe') -Destination $bin.FullName
     Get-ChildItem -LiteralPath $binaryRoot -Filter '*.dll' -File | Copy-Item -Destination $staging
     Copy-Item -LiteralPath (Join-Path $binaryRoot 'GIGAAM-RUNTIME-LICENSE.txt') -Destination $staging
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../desktop/src-tauri/resources/spelling/README_ru_RU.txt') -Destination (Join-Path $staging 'RUSSIAN-DICTIONARY-LICENSE.txt')
@@ -27,6 +29,7 @@ try {
     Set-Content -LiteralPath (Join-Path $staging 'README.txt') -Encoding UTF8 -Value @"
 Sotto portable for Windows x64
 Extract this ZIP to a writable folder and run Sotto.exe.
+Run .\bin\sotto.exe --help for the optional console commands. This ZIP leaves PATH unchanged.
 Microsoft Edge WebView2 Runtime is required.
 Settings, models, history and logs are stored in the adjacent data folder.
 API keys use Windows Credential Manager and do not move to another computer.
