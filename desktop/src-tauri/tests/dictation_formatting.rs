@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use sotto_lib::formatter::{
-    format_transcription_with_config_value, format_with_config_value, preview_format,
+    apply_replacement_rules, format_transcription_with_config_value, format_with_config_value,
+    preview_format,
 };
 
 fn assert_pipeline(config: &Value, input: &str, expected: &str) {
@@ -512,12 +513,14 @@ fn multi_variant_rules_and_multiline_templates_preserve_layout() {
         "replacement_rules": [
             {
                 "id": "flair",
+                "split_variants": true,
                 "find": "флэр | флейр | флеир",
                 "replace": "FLAIR",
                 "match": "word"
             },
             {
                 "id": "proto1",
+                "split_variants": true,
                 "find": "протокол номер один | первый протокол",
                 "replace": template,
                 "match": "word",
@@ -600,6 +603,7 @@ fn large_rule_list_preserves_chaining_and_protection() {
         .collect();
     rules.push(json!({
         "id": "chain1",
+        "split_variants": true,
         "find": "альфа | аляфа",
         "replace": "бета",
         "match": "word"
@@ -725,6 +729,34 @@ fn spoken_periods_respect_closers_and_sentence_boundaries() {
 }
 
 #[test]
+fn legacy_pipes_are_literal_until_variants_are_enabled() {
+    for mode in ["word", "phrase"] {
+        let mut cfg = json!({"replacement_rules":[{"find":"a|b","match":mode,"replace":"X"}]});
+        assert_pipeline(&cfg, "a b a|b", "A b X.");
+        cfg["replacement_rules"][0]["split_variants"] = json!(true);
+        assert_pipeline(&cfg, "a b", "X X.");
+    }
+    let cfg = json!({"replacements": {"a|b": "X"}});
+    assert_eq!(
+        apply_replacement_rules("a b a|b", Some(&cfg), false).0,
+        "a b X"
+    );
+}
+
+#[test]
+fn template_case_and_execution_order_follow_the_saved_editor_settings() {
+    let mut cfg = json!({"replacement_rules":[
+        {"find":"alpha","replace":"BETA"},
+        {"find":"beta | gamma","split_variants":true,"replace":"Head\n  Body","preserve_case":true}
+    ]});
+    assert_eq!(format_with_config_value(&cfg, "alpha"), "HEAD\n  BODY");
+    cfg["replacement_rules"][1]["preserve_case"] = json!(false);
+    assert_eq!(format_with_config_value(&cfg, "alpha"), "Head\n  Body");
+    cfg["replacement_rules"].as_array_mut().unwrap().reverse();
+    assert_eq!(format_with_config_value(&cfg, "alpha"), "BETA.");
+}
+
+#[test]
 fn legacy_contains_keeps_literal_pipe() {
     let cfg = json!({"replacement_rules":[{"id":"literal","find":"a|b","match":"contains","replace":"X"}]});
     assert_eq!(format_with_config_value(&cfg, "ab a|b"), "Ab X.");
@@ -812,5 +844,164 @@ fn dimensions_do_not_lose_axes_across_pause_and_formula_settings() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn punctuation_policy_preserves_delivery_fallback_for_removed_fillers() {
+    for mode in ["none", "no_sentence_breaks", "automatic"] {
+        let config = json!({"language":"en","text_formatting":{
+            "remove_fillers":true, "punctuation_mode":mode
+        }});
+        assert_eq!(
+            format_transcription_with_config_value(&config, "umm"),
+            "umm",
+            "{mode}"
+        );
+        assert_eq!(format_with_config_value(&config, "umm"), "");
+    }
+    let config = json!({"language":"ru","text_formatting":{
+        "remove_fillers":true, "voice_punctuation":true
+    }});
+    assert_eq!(
+        format_transcription_with_config_value(&config, "эээ"),
+        "эээ"
+    );
+}
+
+#[test]
+fn spoken_period_before_appended_text_does_not_override_its_ending() {
+    let mut config = json!({"language":"ru","text_formatting":{"voice_punctuation":true},
+        "replacement_rules":[{"id":"suffix","find":"$","match":"regex","replace":" Проверено"}]
+    });
+    assert_eq!(
+        format_transcription_with_config_value(&config, "готово точка"),
+        "Готово. Проверено."
+    );
+    config["text_formatting"]["final_punctuation"] = json!(false);
+    config["replacement_rules"][0]["replace"] = json!(" Проверено.");
+    assert_eq!(
+        format_transcription_with_config_value(&config, "готово точка"),
+        "Готово. Проверено"
+    );
+}
+
+#[test]
+fn spoken_period_overrides_preceding_recognizer_marks() {
+    let config = json!({"language":"ru","text_formatting":{"voice_punctuation":true}});
+    for mark in ["?", "!", "…", "...", "?!"] {
+        assert_pipeline(
+            &config,
+            &format!("готово{mark} точка следующий раздел"),
+            "Готово. Следующий раздел.",
+        );
+    }
+}
+
+#[test]
+fn removed_sentence_marks_lowercase_across_closers() {
+    let config = json!({"language":"ru","text_formatting":{
+        "punctuation_mode":"no_sentence_breaks","capitalize_sentences":false
+    }});
+    assert_pipeline(
+        &config,
+        "«Готово.» Следующей задачей проверим",
+        "«готово» следующей задачей проверим",
+    );
+    assert_pipeline(&config, "(Готово!) Потом Москва", "(готово) потом Москва");
+}
+
+#[test]
+fn paused_unit_does_not_turn_a_comparison_into_a_dimension() {
+    let config = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    for input in [
+        "Узел 5, на 2 мм, меньше.",
+        "Узел 5 на 2 мм, меньше.",
+        "Участок 12, на 3 см, шире.",
+    ] {
+        assert_pipeline(&config, input, input);
+    }
+}
+
+#[test]
+fn unpaused_dimensions_before_temporal_adverbs_still_convert() {
+    let config = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    assert_pipeline(
+        &config,
+        "Размер 5 на 8 мм уже записан.",
+        "Размер 5 х 8 мм уже записан.",
+    );
+}
+
+#[test]
+fn paused_unit_does_not_split_a_mixed_dimension_chain() {
+    let config = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    for input in [
+        "8 на 8, мм, на 8 см.",
+        "8 на 8 мм, на 8 см.",
+        "8 на 8, мм, на, 8 см.",
+        "8 на 8, мм, х 8 см.",
+        "8 на 8, мм, х 8 на 4 см.",
+    ] {
+        assert_pipeline(&config, input, input);
+    }
+}
+
+#[test]
+fn dimensions_and_offsets_keep_their_distinct_meanings() {
+    let config = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    for input in [
+        "Поставили метку 47, на 35 мм от края.",
+        "Установили датчик 5, на 2 мм справа от метки.",
+        "Длина 5 на 2 мм меньше прежней.",
+        "Датчик 5 на 2 мм левее метки.",
+        "Выставили датчик 35, на 7 мм приподняли корпус.",
+    ] {
+        assert_pipeline(&config, input, input);
+    }
+    for (input, expected) in [
+        ("Размеры 5 на 8 мм справа.", "Размеры 5 х 8 мм справа."),
+        ("Образец 5 x 8 мм меньше.", "Образец 5 х 8 мм меньше."),
+        (
+            "Размер узла 5, на 8 мм, справа.",
+            "Размер узла 5 х 8 мм, справа.",
+        ),
+    ] {
+        assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn single_line_templates_preserve_their_own_paragraph_layout() {
+    let template = ["Первое", "Второе", "Третье"]
+        .map(|word| format!("{word} {}.", "описание ".repeat(18).trim_end()))
+        .join(" ");
+    let config = json!({"language":"ru","text_formatting":{"split_paragraphs":true},
+        "replacement_rules":[{"id":"block","find":"образец","kind":"template","replace":template}]
+    });
+    // A second pass over plain output no longer has the template's provenance.
+    for prefix in ["", "Вступление "] {
+        let input = format!("{prefix}образец");
+        let expected = format!("{prefix}{template}");
+        assert_eq!(format_with_config_value(&config, &input), expected);
+        assert_eq!(
+            format_transcription_with_config_value(&config, &input),
+            expected
+        );
+        assert_eq!(preview_format(&input, &config).unwrap().formatted, expected);
+    }
+}
+
+#[test]
+fn removing_breaks_keeps_capitalized_names_with_common_noun_spellings() {
+    for mode in ["none", "no_sentence_breaks"] {
+        let config = json!({"language":"ru","text_formatting":{
+            "punctuation_mode":mode,"capitalize_sentences":false,"correct_spelling":false
+        }});
+        assert_pipeline(
+            &config,
+            "Москва ждёт. Вера пришла. Лев ответил. Надежда уехала. Орёл рядом. Потом обсудим.",
+            "Москва ждёт Вера пришла Лев ответил Надежда уехала Орёл рядом потом обсудим",
+        );
     }
 }

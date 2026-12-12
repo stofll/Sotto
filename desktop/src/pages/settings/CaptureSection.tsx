@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "../../bridge";
+import { invoke, on } from "../../bridge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Segmented } from "../../components/Shell";
 import { Icon } from "../../components/Icon";
@@ -83,9 +83,14 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
   }, [hotkey, locale]);
 
   const mouseGesture = useRef<AbortController | null>(null);
-  useEffect(() => () => mouseGesture.current?.abort(), []);
+  const capture = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    mouseGesture.current?.abort();
+    capture.current?.abort();
+  }, []);
 
   function cancelRecording() {
+    capture.current?.abort();
     pressedRef.current = new Set();
     pendingRightModRef.current = null;
     setPressedKeys(new Set());
@@ -120,12 +125,35 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
     }
   }
 
-  function startRecording() {
-    if (savingRef.current) return;
+  async function startRecording() {
+    if (savingRef.current || capture.current) return;
     setError(null);
-    pressedRef.current = new Set();
-    setPressedKeys(new Set());
-    setRecording(true);
+    const controller = new AbortController();
+    capture.current = controller;
+    const { signal } = controller;
+    window.addEventListener("blur", cancelRecording, { signal });
+    window.addEventListener("pagehide", cancelRecording, { signal });
+    signal.addEventListener("abort", () => {
+      capture.current = null;
+      void invoke("set_hotkey_capture", { active: false }).catch((e: Error) => setError(e.message));
+    }, { once: true });
+    try {
+      // Windows can route the existing registered shortcut exclusively to the app.
+      if (!isMacOS() && supportsNativeTriggers()) {
+        const stop = await on("captured-current-shortcut", () => {
+          if (!signal.aborted) void commit(hotkey || fallback);
+        });
+        if (signal.aborted) return stop();
+        signal.addEventListener("abort", stop, { once: true });
+      }
+      // Wait until the OS hooks pass the bound mouse button through to the webview.
+      await invoke("set_hotkey_capture", { active: true });
+      if (!signal.aborted) setRecording(true);
+    } catch (e) {
+      if (signal.aborted) return;
+      controller.abort();
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }
 
   // Global key listeners are only attached while `recording` is true. We rely
@@ -277,7 +305,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
                 <Icon name="check" size={12}/>{t("Применить")} </button>
               <button className="btn btn--ghost" type="button" disabled={saving} onClick={startRecording} aria-pressed={recording}>
                 <Icon name="key" size={12}/>{t("Записать")} </button>
-              <button className="btn btn--ghost" type="button" disabled={saving} onClick={() => setEditing(false)}>{t("Отмена")}</button>
+              <button className="btn btn--ghost" type="button" disabled={saving} onClick={() => { cancelRecording(); setEditing(false); }}>{t("Отмена")}</button>
             </>
           )}
           {recording && (

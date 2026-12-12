@@ -26,7 +26,7 @@ pub(super) struct PunctuationFilter {
     pub lowercase_after_breaks: bool,
 }
 
-fn should_lowercase_after_break(text: &str, offset: usize) -> bool {
+pub(super) fn should_lowercase_after_break(text: &str, offset: usize) -> bool {
     let tail = &text[offset..];
     let mut chars = tail.chars();
     let Some(first) = chars.next().filter(|c| c.is_uppercase()) else {
@@ -124,7 +124,8 @@ impl FormatStep for PunctuationFilter {
             } else {
                 if after_removed_break
                     && !ch.is_whitespace()
-                    && !matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘' | '"' | '\'')
+                    && !super::SENTENCE_CLOSERS.contains(&ch)
+                    && !matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘')
                 {
                     after_removed_break = false;
                 }
@@ -223,7 +224,11 @@ impl OutputPunctuation {
         }
         .apply(text);
         if self.lowercase_start {
-            super::ChatStartLowercaser { enabled: true }.apply(&filtered)
+            super::ChatStartLowercaser {
+                enabled: true,
+                removing_breaks: true,
+            }
+            .apply(&filtered)
         } else {
             filtered
         }

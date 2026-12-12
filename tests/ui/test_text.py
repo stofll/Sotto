@@ -924,7 +924,8 @@ def test_replacements_tabs_templates_bulk_delete_and_top_save(app, page):
     expect(save_btn).to_be_in_viewport()
     save_btn.click()
     page.wait_for_function(
-        "window.__sottoTest.state.config.replacement_rules.length === 2"
+        "window.__sottoTest.state.config.replacement_rules.length === 2 && "
+        "window.__sottoTest.state.config.replacement_rules[1].split_variants"
     )
     expect(save_btn).to_have_count(0)
 
@@ -969,6 +970,43 @@ def test_replacements_tabs_templates_bulk_delete_and_top_save(app, page):
     page.get_by_role("button", name="Сохранить", exact=True).click()
     page.wait_for_function(
         "window.__sottoTest.state.config.replacement_rules.length === 0"
+    )
+
+
+@pytest.mark.parametrize("theme,locale", [("light", "ru"), ("dark", "en")])
+def test_shared_order_and_template_options(app, page, theme, locale):
+    ru = locale == "ru"
+    ui = app(config={
+        "theme": theme,
+        "ui_language": locale,
+        "replacement_rules": [
+            {"id": "tpl", "find": "beta|gamma", "replace": "Head\n  Body", "preserve_case": True},
+            {"id": "rule", "find": "alpha", "replace": "beta"},
+        ],
+    })
+    ui.nav("text")
+    page.get_by_role("button", name=re.compile("^Замены" if ru else "^Replacements")).click()
+    page.get_by_role("button", name=re.compile("^Шаблоны" if ru else "^Templates")).click()
+    page.get_by_role("button", name="Действия с правилом" if ru else "Rule actions").click()
+    page.get_by_role("menuitem", name="Параметры" if ru else "Options").click()
+    preserve = page.get_by_role("checkbox", name="Регистр" if ru else "Case", exact=True)
+    expect(preserve).to_be_checked()
+    preserve.uncheck()
+    variants = page.get_by_role("checkbox", name="Варианты через |" if ru else "Split on |")
+    expect(variants).not_to_be_checked()
+    variants.check()
+    page.get_by_role("button", name="Порядок" if ru else "Order", exact=True).click()
+    up = page.get_by_role("button", name="Поднять «alpha»" if ru else "Move “alpha” up")
+    up.focus()
+    page.keyboard.press("Enter")
+    expect(up).to_be_disabled()
+    page.get_by_role("button", name="Сохранить" if ru else "Save", exact=True).click()
+    page.wait_for_function(
+        """() => {
+            const [rule, template] = window.__sottoTest.state.config.replacement_rules;
+            return rule.id === "rule" && template.id === "tpl"
+                && template.split_variants && !template.preserve_case;
+        }"""
     )
 
 

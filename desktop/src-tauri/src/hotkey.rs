@@ -3,26 +3,38 @@
 //! The parser takes strings like `"ctrl+shift+a"` and produces a `HotkeySpec`
 //! that downstream code can hand to `tauri-plugin-global-shortcut`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 mod native_trigger;
 pub(crate) use native_trigger::uninstall as uninstall_native_trigger;
 pub use native_trigger::NativeTrigger;
 
+// Keep ownership of the saved shortcut while the webview records a replacement.
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub(crate) fn set_hotkey_capture(active: bool) {
+    CAPTURING.store(active, Ordering::Release);
+}
+
+fn capturing() -> bool {
+    CAPTURING.load(Ordering::Acquire)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn restore_native_trigger(app: &AppHandle, state: &AppState) -> Result<(), String> {
     // Serialize with hotkey changes so an old config cannot replace a new binding.
     crate::config::read_locked(&crate::config::config_path(app)?, |config| {
-        if native_trigger::active_trigger().is_some() {
-            return Ok(());
-        }
         let Some(key) = config.get_string("hotkey") else {
             return Ok(());
         };
         match parse_binding(&key) {
-            Ok(ParsedBinding::Native(trigger)) => native_trigger::install(app, state, trigger),
+            Ok(ParsedBinding::Native(trigger)) => {
+                // A previously granted event tap may have become invalid on revocation.
+                native_trigger::replace_listener(app, state, trigger, true)
+            }
             _ => Ok(()),
         }
     })?
@@ -357,17 +369,20 @@ pub fn register(app: &AppHandle, state: &AppState, hotkey: &str) -> Result<(), S
         ParsedBinding::Native(trigger) => native_trigger::install(app, state, trigger),
         ParsedBinding::Shortcut(spec) => {
             let shortcut = to_shortcut(&spec)?;
-            let state_for_handler = state.clone();
-            // The handler needs its own AppHandle to emit recording-started/stopped
-            // and hotkey-error events; the plugin's `_app` argument is not one.
-            let app_for_handler = app.clone();
+            let state_for_stop = state.clone();
+            let app_for_stop = app.clone();
+            let press = Mutex::new(ShortcutPress::new(move |id| {
+                if let Err(message) =
+                    crate::dictation::stop_if_current(&app_for_stop, &state_for_stop, id)
+                {
+                    let _ = app_for_stop.emit("hotkey-error", message);
+                }
+            }));
+            let state = state.clone();
             app.global_shortcut()
-                .on_shortcut(shortcut, move |_app, _sc, event| {
-                    handle_shortcut_event(
-                        app_for_handler.clone(),
-                        state_for_handler.clone(),
-                        event,
-                    );
+                .on_shortcut(shortcut, move |app, _sc, event| {
+                    let mut press = crate::mutex_recover::lock(&press);
+                    handle_shortcut_event(app, &state, event, &mut press);
                 })
                 .map_err(|e| format!("register failed: {e}"))
         }
@@ -481,104 +496,88 @@ pub(crate) fn re_register_with_rollback(
     }))
 }
 
-/// Handle a global-shortcut event.
-///
-/// Behaviour depends on the `recording_mode` config key:
-/// - `"toggle"` (default): `Pressed` toggles recording on/off; `Released` is ignored.
-/// - `"push_to_talk"`: `Pressed` starts recording, `Released` stops.
-///
-/// The default MUST match the frontend, which treats a missing
-/// `recording_mode` as `"toggle"` (`SettingsPage.tsx`: `?? "toggle"` and
-/// `value === "push_to_talk" ? … : "toggle"`). Because the UI shows toggle
-/// as pre-selected on a fresh/partial config, the user never explicitly
-/// saves the key — so if the backend defaulted to push-to-talk instead, the
-/// app would silently run push-to-talk while the UI claimed toggle (a single
-/// tap then captured only a few ms of audio → empty transcription).
-///
-/// Debounce window for OS key auto-repeat. A second `Pressed` that lands
-/// within this window of the previous one (while the key is still believed
-/// held) is treated as auto-repeat and ignored. The time bound is also what
-/// makes a *dropped* `Released` self-healing: `key_held` alone would stay set
-/// forever and brick the toggle, but after this long the next press is honoured
-/// as a fresh leading edge regardless of the stuck flag.
-const AUTO_REPEAT_DEBOUNCE_MS: u64 = 500;
-
-/// Monotonic millisecond clock for the auto-repeat debounce. Lazily anchored to
-/// the first press so the value can live in a plain `AtomicU64`.
-fn monotonic_now_ms() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64
+/// Each registration owns its hold until release or successful unregistration.
+/// A replacement may be active before the old callback is dropped.
+struct ShortcutPress<F: FnMut(u64)> {
+    last: Option<Instant>,
+    session: Option<u64>,
+    captured: bool,
+    stop: F,
 }
 
-/// Timestamp (via [`monotonic_now_ms`]) of the last `Pressed` we saw, used
-/// together with `key_held` to distinguish auto-repeat from a real re-press.
-static LAST_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+impl<F: FnMut(u64)> ShortcutPress<F> {
+    fn new(stop: F) -> Self {
+        Self {
+            last: None,
+            session: None,
+            captured: false,
+            stop,
+        }
+    }
 
-fn handle_shortcut_event(app: AppHandle, state: AppState, event: ShortcutEvent) {
-    // Read recording_mode from config to determine toggle vs push-to-talk.
-    // Read the current setting on each event so mode changes take effect
-    // without a separate cache synchronization path in AppState.
-    // Toggle is the default: only an explicit `"push_to_talk"` selects
-    // push-to-talk. Absent key, unreadable config, or any other value all
-    // fall through to toggle so the runtime behaviour matches the UI.
-    // Called only once an event is acted on: auto-repeat arrives tens of
-    // times a second on the main thread.
-    let is_toggle = || {
-        crate::config::Config::load(&app)
-            .ok()
-            .and_then(|c| c.get_string("recording_mode"))
-            .is_none_or(|m| m != "push_to_talk")
-    };
+    fn capture(&mut self, now: Instant) -> bool {
+        let first = self.last.replace(now).is_none();
+        self.captured = true;
+        first
+    }
 
+    fn press(&mut self, now: Instant, live: u64, start: impl FnOnce() -> Option<u64>) {
+        // Windows sends repeated presses. Recover from a lost release after
+        // a quiet interval, but never replace a live push-to-talk session.
+        let previous = self.last.replace(now);
+        // The first repeat after a captured chord can arrive after the editor closes.
+        let debounce_ms = if self.captured { 2000 } else { 500 };
+        if self.session == Some(live)
+            || previous.is_some_and(|last| now.duration_since(last).as_millis() < debounce_ms)
+        {
+            return;
+        }
+        self.captured = false;
+        self.session = start();
+    }
+
+    fn release(&mut self) {
+        self.last = None;
+        self.captured = false;
+        if let Some(id) = self.session.take() {
+            (self.stop)(id);
+        }
+    }
+}
+
+impl<F: FnMut(u64)> Drop for ShortcutPress<F> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn handle_shortcut_event(
+    app: &AppHandle,
+    state: &AppState,
+    event: ShortcutEvent,
+    press: &mut ShortcutPress<impl FnMut(u64)>,
+) {
     match event.state() {
-        ShortcutState::Pressed => {
-            // Debounce OS key auto-repeat. Windows fires repeated `Pressed`
-            // events while the combo is physically held; we only act on the
-            // leading edge (up→down transition). Without this guard, toggle
-            // mode flips start→stop within tens of milliseconds and the
-            // recording is too short to transcribe (whisper-empty).
-            //
-            // We treat a press as auto-repeat only when the key is STILL
-            // believed held (`key_held` was already true) AND the previous
-            // press was recent. Relying on `key_held` alone was fragile: it is
-            // cleared only on `Released`, so a single dropped `Released` event
-            // (focus steal, out-of-order modifier release, hook glitch) would
-            // wedge the flag true forever and brick the hotkey until restart.
-            // The time bound self-heals that: a genuine re-press after
-            // `AUTO_REPEAT_DEBOUNCE_MS` is honoured even if `key_held` is stuck.
-            let now = monotonic_now_ms();
-            let was_held = state.key_held.swap(true, Ordering::AcqRel);
-            let last = LAST_PRESS_MS.swap(now, Ordering::AcqRel);
-            if was_held && now.saturating_sub(last) < AUTO_REPEAT_DEBOUNCE_MS {
-                return;
-            }
-            if is_toggle() {
-                // Toggle mode: use toggle_armed atomic instead of
-                // recorder.is_recording() to avoid TOCTOU races with
-                // rapid hotkey events on Windows.
-                if state.toggle_armed.load(Ordering::Acquire) {
-                    // Second toggle press → stop.
-                    state.toggle_armed.store(false, Ordering::Release);
-                    hotkey_do_stop(&app, &state);
-                } else {
-                    // First toggle press → start.
-                    state.toggle_armed.store(true, Ordering::Release);
-                    hotkey_do_start(&app, &state);
-                }
-            } else {
-                // Push-to-talk: press starts recording.
-                hotkey_do_start(&app, &state);
+        ShortcutState::Released => press.release(),
+        ShortcutState::Pressed if capturing() => {
+            if press.capture(Instant::now()) && cfg!(windows) {
+                let _ = app.emit_to("main", "captured-current-shortcut", ());
             }
         }
-        ShortcutState::Released => {
-            // Physical key up: clear the debounce flag so the next real
-            // press is recognised as a leading edge.
-            state.key_held.store(false, Ordering::Release);
-            if !is_toggle() {
-                // Push-to-talk: release stops recording.
-                hotkey_do_stop(&app, &state);
-            }
-            // Toggle mode: release is ignored (the second press stops).
+        ShortcutState::Pressed => {
+            press.press(
+                Instant::now(),
+                state.current_session_id.load(Ordering::Acquire),
+                || {
+                    if state.toggle_armed.swap(false, Ordering::AcqRel) {
+                        hotkey_do_stop(app, state);
+                        return None;
+                    }
+                    // Dictation snapshots the mode and arms toggle before returning.
+                    hotkey_do_start(app, state)
+                        .filter(|_| !state.toggle_armed.load(Ordering::Acquire))
+                },
+            );
         }
     }
 }
@@ -634,6 +633,52 @@ pub(crate) fn validate_hotkey(hotkey: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebinding_or_releasing_finishes_only_the_push_to_talk_session_once() {
+        let now = Instant::now();
+        for release in [true, false] {
+            let mut stopped = Vec::new();
+            {
+                let mut key = ShortcutPress::new(|id| stopped.push(id));
+                key.press(now, 0, || Some(41));
+                // A long hold or a mode change cannot turn a repeat into a toggle.
+                key.press(now + std::time::Duration::from_secs(2), 41, || {
+                    panic!("repeat")
+                });
+                if release {
+                    key.release();
+                    key.release();
+                }
+                // Unregistering drops the handler, even if no release ever arrived.
+            }
+            assert_eq!(stopped, [41]);
+        }
+    }
+
+    #[test]
+    fn shortcut_capture_reports_once_and_suppresses_repeats_after_the_editor_closes() {
+        let now = Instant::now();
+        let mut key = ShortcutPress::new(|_| panic!("wrong session"));
+        assert!(key.capture(now));
+        assert!(!key.capture(now));
+        key.press(now + std::time::Duration::from_secs(1), 0, || {
+            panic!("repeat")
+        });
+        key.release();
+        assert!(key.capture(now));
+    }
+
+    #[test]
+    fn toggle_or_refused_start_never_stops_a_different_session() {
+        let now = Instant::now();
+        let mut key = ShortcutPress::new(|_| panic!("wrong session"));
+        key.press(now, 9, || None);
+        key.press(now, 9, || panic!("repeat"));
+        key.release();
+        key.press(now, 0, || None);
+        key.release();
+    }
 
     #[cfg(windows)]
     #[test]

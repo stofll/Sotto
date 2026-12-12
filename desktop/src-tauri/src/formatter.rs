@@ -401,6 +401,7 @@ pub struct ReplacementRule {
     pub match_: ReplacementMatchMode,
     pub case_sensitive: bool,
     pub preserve_case: bool,
+    pub split_variants: bool,
     pub usage_count: u64,
     #[serde(default, skip_serializing_if = "ReplacementKind::is_rule")]
     pub kind: ReplacementKind,
@@ -428,6 +429,8 @@ impl<'de> serde::de::Deserialize<'de> for ReplacementRule {
             #[serde(default)]
             preserve_case: bool,
             #[serde(default)]
+            split_variants: bool,
+            #[serde(default)]
             usage_count: u64,
             #[serde(default)]
             kind: ReplacementKind,
@@ -446,6 +449,7 @@ impl<'de> serde::de::Deserialize<'de> for ReplacementRule {
             match_: raw.match_.unwrap_or(ReplacementMatchMode::Word),
             case_sensitive: raw.case_sensitive,
             preserve_case: raw.preserve_case,
+            split_variants: raw.split_variants,
             usage_count: raw.usage_count,
             kind: raw.kind,
         })
@@ -505,6 +509,10 @@ impl ReplacementRule {
                 .get("preserve_case")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            split_variants: obj
+                .get("split_variants")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             usage_count: obj.get("usage_count").and_then(Value::as_u64).unwrap_or(0),
             kind,
         })
@@ -555,6 +563,7 @@ pub fn normalize_replacement_rules(source: Option<&Value>) -> Vec<ReplacementRul
                         match_: ReplacementMatchMode::Word,
                         case_sensitive: false,
                         preserve_case: false,
+                        split_variants: false,
                         usage_count: 0,
                         kind: ReplacementKind::Rule,
                     });
@@ -583,9 +592,18 @@ pub struct ReplacementRuleMatch {
     pub count: u64,
 }
 
-/// Split a word or phrase `find` field into `|`-delimited search variants.
-fn split_replacement_variants(find: &str) -> Vec<&str> {
-    find.split('|').map(str::trim).collect()
+/// Older rules stored pipes as literal text, even in word and phrase modes.
+fn replacement_variants(rule: &ReplacementRule) -> Vec<&str> {
+    if rule.split_variants
+        && matches!(
+            rule.match_,
+            ReplacementMatchMode::Word | ReplacementMatchMode::Phrase
+        )
+    {
+        rule.find.split('|').map(str::trim).collect()
+    } else {
+        vec![rule.find.trim()]
+    }
 }
 
 fn replacement_pattern(rule: &ReplacementRule) -> String {
@@ -595,7 +613,7 @@ fn replacement_pattern(rule: &ReplacementRule) -> String {
     if rule.match_ == ReplacementMatchMode::Contains {
         return regex::escape(&rule.find);
     }
-    let mut variants: Vec<&str> = split_replacement_variants(&rule.find)
+    let mut variants: Vec<&str> = replacement_variants(rule)
         .into_iter()
         .filter(|variant| !variant.is_empty())
         .collect();
@@ -657,7 +675,7 @@ pub fn validate_replacement_rules(
                 rule.match_,
                 ReplacementMatchMode::Word | ReplacementMatchMode::Phrase
             ) {
-                let variants = split_replacement_variants(&rule.find);
+                let variants = replacement_variants(&rule);
                 if variants.iter().any(|variant| variant.is_empty()) {
                     Some(crate::ui_text::t("Пустой вариант поиска около «|»."))
                 } else {
@@ -732,12 +750,10 @@ fn compile_replacements(rules: Vec<ReplacementRule>) -> Vec<CompiledReplacement>
             if rule.find.is_empty() {
                 return None;
             }
-            if matches!(
-                rule.match_,
-                ReplacementMatchMode::Word | ReplacementMatchMode::Phrase
-            ) && split_replacement_variants(&rule.find)
-                .iter()
-                .all(|variant| variant.is_empty())
+            if rule.split_variants
+                && replacement_variants(&rule)
+                    .iter()
+                    .all(|variant| variant.is_empty())
             {
                 return None;
             }
@@ -780,7 +796,8 @@ pub fn apply_replacement_rules(
     }
     let compiled = compile_replacements(normalize_replacement_rules(source));
     let pattern_set = compile_replacement_set(&compiled);
-    let (text, stats, _, _) = apply_compiled_replacements(text, &compiled, pattern_set.as_ref());
+    let (text, stats, _, _) =
+        apply_compiled_replacements(text, &compiled, pattern_set.as_ref(), &mut None);
     (text, stats)
 }
 
@@ -788,6 +805,7 @@ fn apply_one_replacement(
     current: &str,
     compiled: &CompiledReplacement,
     template_spans: &mut Vec<std::ops::Range<usize>>,
+    voice_period: &mut Option<usize>,
 ) -> (String, u64, bool) {
     let CompiledReplacement { rule, pattern, .. } = compiled;
     let preserve_case = rule.preserve_case;
@@ -828,6 +846,14 @@ fn apply_one_replacement(
     }
     out.push_str(&current[last_end..]);
 
+    // A later rule can append prose or replace the spoken period itself.
+    // Track that exact byte through edits so another dot cannot inherit its role.
+    if let Some(period) = *voice_period {
+        if let Some(&(_, end, _, new_end)) = edits.iter().rev().find(|edit| edit.0 <= period) {
+            *voice_period = period.checked_sub(end).map(|offset| new_end + offset);
+        }
+    }
+
     if !template_spans.is_empty() {
         let mut updated = Vec::with_capacity(template_spans.len());
         for span in template_spans.drain(..) {
@@ -864,6 +890,7 @@ fn apply_compiled_replacements(
     text: &str,
     rules: &[CompiledReplacement],
     pattern_set: Option<&RegexSet>,
+    voice_period: &mut Option<usize>,
 ) -> (String, ReplacementStats, bool, Vec<std::ops::Range<usize>>) {
     if text.is_empty() {
         return (
@@ -893,7 +920,7 @@ fn apply_compiled_replacements(
             };
             let compiled = &rules[next_idx];
             let (new_string, count, removed) =
-                apply_one_replacement(&current, compiled, &mut template_spans);
+                apply_one_replacement(&current, compiled, &mut template_spans, voice_period);
             removed_text |= removed;
             current = new_string;
             if count > 0 {
@@ -910,7 +937,7 @@ fn apply_compiled_replacements(
     } else {
         for compiled in rules {
             let (new_string, count, removed) =
-                apply_one_replacement(&current, compiled, &mut template_spans);
+                apply_one_replacement(&current, compiled, &mut template_spans, voice_period);
             removed_text |= removed;
             current = new_string;
             if count > 0 {
@@ -3264,12 +3291,27 @@ impl ContextReplacements {
         &self,
         text: &str,
         counts: Option<&FormatCounts>,
+        explicit_voice_period: &mut bool,
     ) -> (String, Vec<std::ops::Range<usize>>) {
         if !self.enabled || self.rules.is_empty() {
             return (text.to_string(), Vec::new());
         }
-        let (text, stats, removed_text, template_spans) =
-            apply_compiled_replacements(text, &self.rules, self.pattern_set.as_ref());
+        let mut voice_period = if *explicit_voice_period {
+            text.rfind('.')
+        } else {
+            None
+        };
+        let (text, stats, removed_text, template_spans) = apply_compiled_replacements(
+            text,
+            &self.rules,
+            self.pattern_set.as_ref(),
+            &mut voice_period,
+        );
+        *explicit_voice_period = voice_period.is_some_and(|offset| {
+            text[offset + 1..]
+                .chars()
+                .all(|ch| ch.is_whitespace() || SENTENCE_CLOSERS.contains(&ch))
+        });
         if stats.total > 0 {
             if let Some(counts) = counts {
                 counts
@@ -3313,7 +3355,7 @@ impl FormatStep for ContextReplacements {
         _matches: Option<&Mutex<Vec<DictionaryMatch>>>,
         counts: Option<&FormatCounts>,
     ) -> String {
-        self.apply_with_template_spans(text, counts).0
+        self.apply_with_template_spans(text, counts, &mut false).0
     }
     fn enabled(&self) -> bool {
         self.enabled
@@ -3324,6 +3366,7 @@ impl FormatStep for ContextReplacements {
 }
 
 struct ChatStartLowercaser {
+    removing_breaks: bool,
     enabled: bool,
 }
 
@@ -3339,6 +3382,12 @@ impl FormatStep for ChatStartLowercaser {
             return text.to_string();
         };
         let rest = &text[start + first.len_utf8()..];
+        if self.removing_breaks
+            && matches!(first, 'А'..='Я' | 'Ё')
+            && !punctuation::should_lowercase_after_break(text, start)
+        {
+            return text.to_string();
+        }
         // Keep English “I”, acronyms and mixed-case terms such as GitHub.
         if !first.is_uppercase()
             || (first == 'I' && !rest.starts_with(char::is_alphabetic))
@@ -3779,6 +3828,7 @@ impl Formatter {
             Box::new(SpaceNormalizer::new(clean)),
             // Let the dictionary and explicit replacements supply their own casing.
             Box::new(ChatStartLowercaser {
+                removing_breaks: !automatic_punctuation,
                 enabled: clean
                     && !fmt.capitalize_sentences
                     && (!fmt.final_punctuation || !automatic_punctuation),
@@ -3885,7 +3935,7 @@ impl Formatter {
 
         let mut explicit_voice_period = false;
         let filter = self.punctuation.enabled().then_some(&self.punctuation);
-        if filter.is_some() || self.voice_punctuation.enabled() {
+        if !current.trim().is_empty() && (filter.is_some() || self.voice_punctuation.enabled()) {
             let mut spans = filter.map_or_else(
                 || self.voice_punctuation.protected_spans(&current),
                 |step| step.protected_spans(&current),
@@ -3904,9 +3954,11 @@ impl Formatter {
         let mut template_spans = Vec::new();
         if self.replacements.enabled() {
             let had_text = !current.trim().is_empty();
-            let (next, spans) = self
-                .replacements
-                .apply_with_template_spans(&current, counts);
+            let (next, spans) = self.replacements.apply_with_template_spans(
+                &current,
+                counts,
+                &mut explicit_voice_period,
+            );
             current = next;
             template_spans = spans;
             if had_text && current.trim().is_empty() {
@@ -3939,7 +3991,7 @@ impl Formatter {
         if restore_accidental_empty && current.trim().is_empty() {
             text.trim().to_string()
         } else if self.split_paragraphs {
-            paragraphs::split(&current)
+            paragraphs::split(&current, template_spans)
         } else {
             current
         }
@@ -4131,6 +4183,7 @@ fn word_rule(find: &str, replace: &str) -> ReplacementRule {
         match_: ReplacementMatchMode::Word,
         case_sensitive: false,
         preserve_case: false,
+        split_variants: false,
         usage_count: 0,
         kind: ReplacementKind::Rule,
     }

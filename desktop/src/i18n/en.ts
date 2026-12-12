@@ -1253,6 +1253,10 @@ export const en: Record<string, string | string[]> = {
   "{p0} · не привязан к профилю": "{p0} · not bound to a profile",
   "{p0} · общий слот провайдера": "{p0} · shared provider slot",
   "новое": "new",
+  "Порядок": "Order",
+  "Поднять «{p0}»": "Move “{p0}” up",
+  "Опустить «{p0}»": "Move “{p0}” down",
+  "Варианты через |": "Split on |",
   "Поднять": "Move up",
   "Опустить": "Move down",
 

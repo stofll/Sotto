@@ -218,6 +218,12 @@ pub fn handle(window: &tauri::Window, event: &WindowEvent) {
     if window.label() != "main" {
         return;
     }
+    if matches!(
+        event,
+        WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+    ) {
+        crate::hotkey::set_hotkey_capture(false);
+    }
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         let _ = window.hide();

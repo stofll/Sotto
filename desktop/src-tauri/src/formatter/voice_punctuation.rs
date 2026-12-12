@@ -218,9 +218,9 @@ impl VoicePunctuation {
             } else {
                 out.push_str(chunk);
             }
-            if !out.ends_with(['.', '!', '?', '…']) {
-                out.push('.');
-            }
+            // The spoken command overrides punctuation guessed on either side.
+            out.truncate(out.trim_end_matches(['.', '!', '?', '…']).len());
+            out.push('.');
             // Ensure a space after the period when more prose follows on the same line.
             let next_char = after.chars().next();
             if next_char.is_some_and(|c| !c.is_whitespace() && !SENTENCE_CLOSERS.contains(&c)) {

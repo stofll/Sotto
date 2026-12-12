@@ -3410,7 +3410,7 @@
     "category": "replacements",
     "input": "Открыли кубер и кубернетес в кластере.",
     "expected": "Открыли Kubernetes и Kubernetes в кластере.",
-    "config": {"language":"ru","replacement_rules":[{"id":"r1","find":"кубер | кубернетес","replace":"Kubernetes","match":"word","enabled":true}]}
+    "config": {"language":"ru","replacement_rules":[{"id":"r1","split_variants":true,"find":"кубер | кубернетес","replace":"Kubernetes","match":"word","enabled":true}]}
   },
   {
     "id": "replacement-multiline-template",

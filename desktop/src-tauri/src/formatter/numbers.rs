@@ -898,9 +898,12 @@ fn following_dimension_unit(
 
 /// Comparatives and spatial offsets following a length unit indicate a delta
 /// («узел 5, на 2 мм меньше»), not a two-axis dimension.
-fn comparative_follows(text: &str, tokens: &[Token], end: usize) -> bool {
+fn delta_or_offset_follows(text: &str, tokens: &[Token], end: usize, paused: bool) -> bool {
     tokens.get(end).is_some_and(|next| {
-        next_to(text, &tokens[end - 1], next)
+        let gap = &text[tokens[end - 1].span.end..next.span.start];
+        // Without any pause, «уже» can simply mean «already».
+        (horizontal_space(gap) || comma_pause(gap))
+            && (next.word != "уже" || paused || comma_pause(gap))
             && matches!(
                 next.word.as_str(),
                 "больше"
@@ -924,6 +927,13 @@ fn comparative_follows(text: &str, tokens: &[Token], end: usize) -> bool {
                     | "медиальнее"
                     | "краниальнее"
                     | "каудальнее"
+                    | "от"
+                    | "справа"
+                    | "слева"
+                    | "вправо"
+                    | "влево"
+                    | "вверх"
+                    | "вниз"
             )
     })
 }
@@ -1155,11 +1165,9 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     if start >= 2
         && dimension_separator(&tokens[start - 1].word)
         && (axis_starts_after(text, &tokens[start - 1], &tokens[start])
-            || (tokens[start - 1].word == "на"
-                && comma_pause(&text[tokens[start - 1].span.end..tokens[start].span.start])))
+            || comma_pause(&text[tokens[start - 1].span.end..tokens[start].span.start]))
         && (next_to(text, &tokens[start - 2], &tokens[start - 1])
-            || (tokens[start - 1].word == "на"
-                && comma_pause(&text[tokens[start - 2].span.end..tokens[start - 1].span.start])))
+            || comma_pause(&text[tokens[start - 2].span.end..tokens[start - 1].span.start]))
         && (number_word(&tokens[start - 2].word)
             || unit(&tokens[start - 2].word).is_some()
             || fraction_word(&tokens[start - 2].word))
@@ -1173,6 +1181,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut from_to = false;
     let mut first_separator_is_spoken = false;
     let mut comma_pause_in_chain = false;
+    let mut pause_before_first_separator = false;
     let mut last_has_unit;
     loop {
         let end = number_run(text, tokens, cursor, number_word);
@@ -1211,17 +1220,6 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
             .filter(|token| dimension_separator(&token.word))
         {
             let gap = &text[tokens[cursor - 1].span.end..separator.span.start];
-            if values.len() == 3
-                && separator.word == "на"
-                && comma_pause(gap)
-                && tokens.get(cursor + 1).is_some_and(|next| {
-                    number_word(&next.word)
-                        && (axis_starts_after(text, separator, next)
-                            || comma_pause(&text[separator.span.end..next.span.start]))
-                })
-            {
-                return None;
-            }
             if !horizontal_space(gap) {
                 // A pause comma before «на» is accepted only when the chain
                 // ends in a single explicit length unit and is not a delta or
@@ -1233,8 +1231,20 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
                     && !preceded_by_range_preposition(text, tokens, start)
                     && (values.len() == 1 || (values.len() == 2 && first_separator_is_spoken));
                 if !comma_allowed {
+                    // A fourth axis or a paused continuation after a unit
+                    // invalidates the whole chain, including the parsed prefix.
+                    if comma_pause(gap)
+                        && tokens.get(cursor + 1).is_some_and(|next| {
+                            number_word(&next.word)
+                                && (axis_starts_after(text, separator, next)
+                                    || comma_pause(&text[separator.span.end..next.span.start]))
+                        })
+                    {
+                        return None;
+                    }
                     break;
                 }
+                pause_before_first_separator |= values.len() == 1;
                 comma_pause_in_chain = true;
             }
             if values.len() == 3 {
@@ -1272,11 +1282,25 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     } else {
         dimension_cue(text, tokens, start)
     };
+    // A pause can separate two clauses («датчик 35, на 7 мм приподняли…»).
+    let possible_clause = pause_before_first_separator
+        && start > 0
+        && !matches!(
+            tokens[start - 1].word.as_str(),
+            "площадь" | "площади" | "площадью"
+        )
+        && tokens
+            .get(cursor)
+            .is_some_and(|next| next_to(text, &tokens[cursor - 1], next));
+    let ambiguous_pair = last_has_unit
+        && first_separator_is_spoken
+        && values.len() == 2
+        && !dimension_cue_with_descriptor(text, tokens, start)
+        && (possible_clause || delta_or_offset_follows(text, tokens, cursor, comma_pause_in_chain));
     if values.len() < 2
+        || ambiguous_pair
         || (from_to && (values.len() == 2 || !size_cue))
-        || (comma_pause_in_chain && (!last_has_unit
-            || preceded_by_range_preposition(text, tokens, start)
-            || comparative_follows(text, tokens, cursor)))
+        || (comma_pause_in_chain && (!last_has_unit || preceded_by_range_preposition(text, tokens, start)))
         || (common_unit.is_some() && !last_has_unit)
         // A joined token needs an explicit length unit in the same chain.
         || (common_unit.is_none() && (has_joined_axis || !size_cue))

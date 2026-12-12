@@ -260,6 +260,7 @@ export interface ReplacementRule {
   match: ReplacementMatchMode;
   case_sensitive: boolean;
   preserve_case: boolean;
+  split_variants?: boolean;
   usage_count: number;
   kind?: ReplacementKind;
 }

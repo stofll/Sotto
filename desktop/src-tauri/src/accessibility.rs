@@ -49,6 +49,7 @@ pub fn is_accessibility_granted() -> bool {
 /// Linux.
 #[cfg(target_os = "macos")]
 pub fn emit_accessibility_error(app: &AppHandle) {
+    defer_native_trigger();
     let _ = app.emit(
         "app-error",
         serde_json::json!({
@@ -87,8 +88,13 @@ fn permission_message(exe: Option<&std::path::Path>) -> String {
 static RESTORE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "macos")]
-pub(crate) fn defer_native_trigger() {
+fn defer_native_trigger() {
     RESTORE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn restore_due(pending: &std::sync::atomic::AtomicBool, granted: bool) -> bool {
+    pending.swap(!granted, std::sync::atomic::Ordering::AcqRel) && granted
 }
 
 /// Returns whether the app has macOS Accessibility permission.
@@ -99,9 +105,8 @@ pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> bool {
     let granted = is_accessibility_granted();
     #[cfg(target_os = "macos")]
     {
-        use std::sync::atomic::Ordering;
         use tauri::Manager;
-        if granted && RESTORE_PENDING.swap(false, Ordering::AcqRel) {
+        if restore_due(&RESTORE_PENDING, granted) {
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(message) = crate::hotkey::restore_native_trigger(&_app, &_app.state()) {
                     defer_native_trigger();
@@ -118,6 +123,16 @@ pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn permission_revocation_schedules_a_single_reinstall_when_access_returns() {
+        let pending = std::sync::atomic::AtomicBool::new(false);
+        assert!(!restore_due(&pending, true));
+        assert!(!restore_due(&pending, false));
+        assert!(!restore_due(&pending, false));
+        assert!(restore_due(&pending, true));
+        assert!(!restore_due(&pending, true));
+    }
 
     #[test]
     fn an_installed_bundle_is_named_simply_the_application() {

@@ -199,7 +199,7 @@ export function install(seed: any = {}) {
       case 'preview_sound_cue': case 'preview_output_duck': case 'open_diagnostics_folder':
       case 'open_recordings_folder':
       case 'validate_hotkey': return null;
-      case 'suspend_hotkey': case 'resume_hotkey': case 'cancel_audio_file':
+      case 'set_hotkey_capture': case 'cancel_audio_file':
       case 'track_ui_event': return null;
       default:
         unknown.push(command);

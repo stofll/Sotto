@@ -973,6 +973,38 @@ def test_audio_recordings_are_opt_in_with_a_keep_limit(app, page):
     )
 
 
+def test_capture_accepts_current_shortcut_consumed_by_the_os(app, page, pytestconfig):
+    if pytestconfig.getoption("--ui-build-platform") != "windows":
+        pytest.skip("Only Windows consumes the registered shortcut during capture")
+    ui = app(config={"hotkey": "f8"})
+    page.locator(".hotkey-display__edit").click()
+    page.get_by_role("button", name="Записать", exact=True).click()
+    expect(page.locator(".hotkey-record-chip")).to_be_visible()
+    ui.emit("captured-current-shortcut")
+    expect(page.locator(".hotkey-record-chip")).not_to_be_visible()
+    assert ui.calls("set_hotkey_capture")[-1]["args"] == {"active": False}
+    ui.saved("hotkey", "f8")
+
+
+def test_hotkey_capture_releases_binding_on_cancel_blur_and_save(app, page):
+    ui = app(config={"hotkey": "mouse4"})
+    page.locator(".hotkey-display__edit").click()
+    record = page.get_by_role("button", name="Записать", exact=True)
+    for action in ["cancel", "blur", "save"]:
+        record.click()
+        expect(page.locator(".hotkey-record-chip")).to_be_visible()
+        assert ui.calls("set_hotkey_capture")[-1]["args"] == {"active": True}
+        if action == "cancel":
+            page.keyboard.press("Escape")
+        elif action == "blur":
+            page.evaluate("window.dispatchEvent(new Event('blur'))")
+        else:
+            page.keyboard.press("F8")
+            ui.saved("hotkey", "f8")
+        expect(page.locator(".hotkey-record-chip")).not_to_be_visible()
+        assert ui.calls("set_hotkey_capture")[-1]["args"] == {"active": False}
+
+
 def test_hotkey_capture_records_right_modifier_and_mouse_triggers(
     app, page, pytestconfig
 ):

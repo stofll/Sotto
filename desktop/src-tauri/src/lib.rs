@@ -1791,6 +1791,7 @@ pub fn run() {
             paste_target::paste_target_name,
             external_link::open_url,
             hotkey::validate_hotkey,
+            hotkey::set_hotkey_capture,
             ai::fetch_provider_models,
             model_download::cancel_model_download,
             crate::overlay::set_overlay_presentation,
@@ -1991,20 +1992,31 @@ pub(crate) enum DictationDelivery {
     Ready(crate::whisper::InferenceResult),
 }
 
-/// Single-character CTC noise emitted on silence when VAD detected no speech
-/// frames at all (`speech_seconds == None`). Real short words («да», «нет»,
-/// «ок») have at least two alphanumeric characters, and any recording where VAD
-/// detected speech keeps even a single character.
+/// A missed VAD segment alone cannot distinguish silence from a short word.
+/// Limit suppression to the single-letter artifacts observed on silent CTC input.
 fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
-    if inference.speech_seconds.is_some() || inference.audio_seconds <= 0.0 {
+    if inference.speech_seconds.is_some()
+        || inference.audio_seconds <= 0.0
+        || inference.cloud_stt.is_some()
+    {
         return false;
     }
-    inference
-        .text
-        .chars()
-        .filter(|ch| ch.is_alphanumeric())
-        .count()
-        <= 1
+    let mut chars = inference.text.chars().filter(|ch| ch.is_alphanumeric());
+    // Speech language: known silence artifacts, optionally followed by punctuation.
+    if !matches!(
+        chars.next(),
+        None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
+    ) || chars.next().is_some()
+    {
+        return false;
+    }
+    matches!(
+        inference
+            .model_id
+            .as_deref()
+            .and_then(|id| model::model_engine(id).ok()),
+        Some(model::ModelEngine::SherpaNemoCtc | model::ModelEngine::SherpaOmnilingualCtc)
+    )
 }
 
 /// The gate in front of dictation delivery.
@@ -2591,28 +2603,54 @@ mod completion_tests {
     }
 
     #[test]
-    fn single_char_without_vad_speech_is_treated_as_empty_dictation() {
+    fn short_transcripts_survive_missed_speech_detection() {
+        for id in [
+            "turbo",
+            "gigaam-multilingual-v2",
+            "unknown",
+            "gigaam-v4",
+            "omnilingual-300m",
+        ] {
+            for text in ["1", "I", "Я", "А.", "да", "нет", "ок"] {
+                let mut result = inference(text);
+                result.model_id = Some(id.into());
+                assert!(
+                    matches!(
+                        dictation_delivery(false, true, false, Ok(result)),
+                        DictationDelivery::Ready(_)
+                    ),
+                    "{id}: {text}"
+                );
+            }
+        }
+        assert!(!is_silence_noise_artifact(&inference("t")));
+        let mut cloud = inference("о");
+        cloud.model_id = Some("gigaam-v4".into());
+        cloud.cloud_stt = Some(crate::cloud_stt::CloudSttRoute {
+            provider: crate::cloud_stt::CloudSttProvider::Compatible,
+            service: crate::telemetry::ProviderService::Custom,
+        });
+        assert!(!is_silence_noise_artifact(&cloud));
+    }
+
+    #[test]
+    fn known_ctc_noise_without_vad_speech_is_treated_as_empty_dictation() {
+        let ctc = |text| {
+            let mut result = inference(text);
+            result.model_id = Some("gigaam-v4".into());
+            result
+        };
         for noise in ["о", "О.", "у", "м", "t", "..."] {
             assert!(
                 matches!(
-                    dictation_delivery(false, true, false, Ok(inference(noise))),
+                    dictation_delivery(false, true, false, Ok(ctc(noise))),
                     DictationDelivery::Empty
                 ),
                 "expected Empty for silence noise {noise:?}"
             );
         }
-        // Short real words survive even if VAD missed quiet speech.
-        for word in ["да", "нет", "ок"] {
-            assert!(
-                matches!(
-                    dictation_delivery(false, true, false, Ok(inference(word))),
-                    DictationDelivery::Ready(_)
-                ),
-                "expected Ready for short word {word:?}"
-            );
-        }
         // A single character with detected speech is kept.
-        let mut spoken = inference("о");
+        let mut spoken = ctc("о");
         spoken.speech_seconds = Some(0.35);
         assert!(matches!(
             dictation_delivery(false, true, false, Ok(spoken)),

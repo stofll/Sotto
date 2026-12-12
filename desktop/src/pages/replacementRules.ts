@@ -28,12 +28,14 @@ export function supportsVariants(mode: ReplacementMatchMode): boolean {
   return mode === "word" || mode === "phrase";
 }
 
-export function splitReplacementVariants(find: string, mode: ReplacementMatchMode): string[] {
-  if (!supportsVariants(mode)) return [find];
-  return find.split("|").map((part) => part.trim());
+export function splitReplacementVariants(rule: Pick<ReplacementRule, "find" | "match" | "split_variants">): string[] {
+  if (!rule.split_variants || !supportsVariants(rule.match)) return [rule.find.trim()];
+  return rule.find.split("|").map((part) => part.trim());
 }
 
-/** Keep the editor's existing collision semantics for search text and mode. */
-export function replacementRuleKey(rule: ReplacementRule): string {
-  return `${rule.match}:${rule.find.trim().toLowerCase()}`;
+/** An array key keeps a literal "a|b" distinct from two alternative searches. */
+export function replacementRuleKey(rule: ReplacementRule, exactCase = false): string {
+  const parts = splitReplacementVariants(rule);
+  const variants = exactCase ? parts : parts.map((part) => part.toLowerCase());
+  return JSON.stringify([rule.match, ...variants.sort()]);
 }

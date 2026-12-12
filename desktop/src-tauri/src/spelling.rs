@@ -35,6 +35,13 @@ pub(crate) fn known_russian_word(word: &str) -> bool {
 /// «во-первых») is an ordinary dictionary entry, excluding capitalized proper
 /// nouns such as «Москва» or «Анна».
 pub(crate) fn is_lowercase_russian_word(word: &str) -> bool {
+    // Preserve ambiguous names whose only dictionary entry is a common noun.
+    if matches!(
+        word,
+        "Вера" | "Надежда" | "Любовь" | "Роза" | "Лев" | "Орёл" | "Орел"
+    ) {
+        return false;
+    }
     !word.is_empty()
         && word.chars().all(|c| russian_letter(c) || c == '-')
         && !word.starts_with('-')
