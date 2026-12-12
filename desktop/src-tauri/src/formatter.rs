@@ -583,7 +583,7 @@ pub struct ReplacementRuleMatch {
     pub count: u64,
 }
 
-/// Split a non-regex `find` field into `|`-delimited search variants.
+/// Split a word or phrase `find` field into `|`-delimited search variants.
 fn split_replacement_variants(find: &str) -> Vec<&str> {
     find.split('|').map(str::trim).collect()
 }
@@ -591,6 +591,9 @@ fn split_replacement_variants(find: &str) -> Vec<&str> {
 fn replacement_pattern(rule: &ReplacementRule) -> String {
     if matches!(rule.match_, ReplacementMatchMode::Regex) {
         return rule.find.clone();
+    }
+    if rule.match_ == ReplacementMatchMode::Contains {
+        return regex::escape(&rule.find);
     }
     let mut variants: Vec<&str> = split_replacement_variants(&rule.find)
         .into_iter()
@@ -650,7 +653,10 @@ pub fn validate_replacement_rules(
                 Some(crate::ui_text::t(
                     "У правила должно быть заполнено поле поиска.",
                 ))
-            } else if rule.match_ != ReplacementMatchMode::Regex {
+            } else if matches!(
+                rule.match_,
+                ReplacementMatchMode::Word | ReplacementMatchMode::Phrase
+            ) {
                 let variants = split_replacement_variants(&rule.find);
                 if variants.iter().any(|variant| variant.is_empty()) {
                     Some(crate::ui_text::t("Пустой вариант поиска около «|»."))
@@ -726,10 +732,12 @@ fn compile_replacements(rules: Vec<ReplacementRule>) -> Vec<CompiledReplacement>
             if rule.find.is_empty() {
                 return None;
             }
-            if rule.match_ != ReplacementMatchMode::Regex
-                && split_replacement_variants(&rule.find)
-                    .iter()
-                    .all(|variant| variant.is_empty())
+            if matches!(
+                rule.match_,
+                ReplacementMatchMode::Word | ReplacementMatchMode::Phrase
+            ) && split_replacement_variants(&rule.find)
+                .iter()
+                .all(|variant| variant.is_empty())
             {
                 return None;
             }
@@ -2738,6 +2746,7 @@ impl FormatStep for ParasiteWordsRemover {
 }
 
 pub struct DuplicateWordsRemover {
+    preserve_spoken_period: bool,
     enabled: bool,
     preserve_formulas: bool,
 }
@@ -2745,6 +2754,7 @@ pub struct DuplicateWordsRemover {
 impl DuplicateWordsRemover {
     pub fn new(enabled: bool) -> Self {
         Self {
+            preserve_spoken_period: false,
             enabled,
             preserve_formulas: false,
         }
@@ -2790,7 +2800,7 @@ impl FormatStep for DuplicateWordsRemover {
         let mut previous = String::new();
         while previous != out {
             previous = out.clone();
-            out = dedupe_adjacent_words(&out);
+            out = dedupe_adjacent_words(&out, self.preserve_spoken_period);
         }
         out
     }
@@ -2807,7 +2817,7 @@ impl FormatStep for DuplicateWordsRemover {
 /// whitespace, walk the tokens, and skip the second of any adjacent
 /// duplicate. The original whitespace between the duplicate and the
 /// next token is collapsed.
-fn dedupe_adjacent_words(text: &str) -> String {
+fn dedupe_adjacent_words(text: &str, preserve_spoken_period: bool) -> String {
     // Tokenize while preserving whitespace.
     let mut tokens: Vec<(String, bool)> = Vec::new(); // (text, is_word)
     let mut last = 0;
@@ -2829,6 +2839,7 @@ fn dedupe_adjacent_words(text: &str) -> String {
         if is_word {
             let lowered = tok.to_lowercase();
             if last_word.as_deref() == Some(lowered.as_str())
+                && !(preserve_spoken_period && lowered == "точка")
                 && !matches!(lowered.as_str(), "чуть" | "еле" | "едва")
                 && !matches!(
                     (preceding_word.as_deref(), lowered.as_str()),
@@ -3331,6 +3342,9 @@ impl FormatStep for ChatStartLowercaser {
         // Keep English “I”, acronyms and mixed-case terms such as GitHub.
         if !first.is_uppercase()
             || (first == 'I' && !rest.starts_with(char::is_alphabetic))
+            || rest.strip_prefix('.').is_some_and(|after| {
+                is_sentence_abbreviation(&text[..start + first.len_utf8()], after)
+            })
             || rest
                 .chars()
                 .take_while(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '\'' | '’'))
@@ -3684,6 +3698,7 @@ pub struct FormatterConfig {
 pub struct Formatter {
     split_paragraphs: bool,
     pre_steps: Vec<Box<dyn FormatStep + Send + Sync>>,
+    punctuation: punctuation::PunctuationFilter,
     voice_punctuation: voice_punctuation::VoicePunctuation,
     replacements: ContextReplacements,
     capitalizer: Capitalizer,
@@ -3745,6 +3760,8 @@ impl Formatter {
             )),
             Box::new(DuplicateWordsRemover {
                 enabled: clean && fmt.remove_duplicates,
+                preserve_spoken_period: fmt.voice_punctuation
+                    && matches!(config.language.as_deref(), Some("ru" | "auto")),
                 preserve_formulas,
             }),
             // After the single-word dedupe: with "да да да да" already
@@ -3791,14 +3808,12 @@ impl Formatter {
             Box::new(SentenceSplitter::new(
                 clean && automatic_punctuation && fmt.split_sentences,
             )),
-            // Explicit replacement output can supply punctuation after local
-            // removal. Do not run the replacement pass a second time for AI.
-            Box::new(punctuation::PunctuationFilter {
-                enabled: clean,
-                mode: fmt.punctuation_mode,
-                lowercase_after_breaks: !fmt.capitalize_sentences,
-            }),
         ];
+        let punctuation = punctuation::PunctuationFilter {
+            enabled: clean,
+            mode: fmt.punctuation_mode,
+            lowercase_after_breaks: !fmt.capitalize_sentences,
+        };
         let voice_punctuation = voice_punctuation::VoicePunctuation {
             enabled: clean && fmt.voice_punctuation,
             language: config.language.clone(),
@@ -3812,6 +3827,7 @@ impl Formatter {
         Self {
             split_paragraphs: clean && automatic_punctuation && fmt.split_paragraphs,
             pre_steps,
+            punctuation,
             voice_punctuation,
             replacements,
             capitalizer,
@@ -3868,14 +3884,21 @@ impl Formatter {
         }
 
         let mut explicit_voice_period = false;
-        if self.voice_punctuation.enabled() {
-            let mut spans = self.voice_punctuation.protected_spans(&current);
+        let filter = self.punctuation.enabled().then_some(&self.punctuation);
+        if filter.is_some() || self.voice_punctuation.enabled() {
+            let mut spans = filter.map_or_else(
+                || self.voice_punctuation.protected_spans(&current),
+                |step| step.protected_spans(&current),
+            );
             self.collect_replacement_protection(&current, &mut spans);
             current = crate::text_protection::apply(&current, spans, |s| {
-                let (next, terminal) = self.voice_punctuation.apply_unprotected_with_meta(s);
+                let (next, terminal) = self.voice_punctuation.apply_after_filter(s, filter);
                 explicit_voice_period = terminal;
                 next
             });
+            if current.trim().is_empty() {
+                return String::new();
+            }
         }
 
         let mut template_spans = Vec::new();
@@ -3892,20 +3915,23 @@ impl Formatter {
         }
 
         if self.capitalizer.enabled() {
-            let mut spans = self.capitalizer.protected_spans(&current);
-            spans.extend(template_spans.iter().cloned());
-            current = crate::text_protection::apply(&current, spans, |s| {
-                self.capitalizer.apply_unprotected(s)
-            });
+            let spans = self.capitalizer.protected_spans(&current);
+            (current, template_spans) =
+                crate::text_protection::apply_tracking(&current, spans, template_spans, |s| {
+                    self.capitalizer.apply_unprotected(s)
+                });
         }
 
         if self.finalizer.enabled() {
             let trimmed_len = current.trim_end().len();
-            let ends_with_template = template_spans.iter().any(|span| span.end >= trimmed_len);
-            let keep_spoken_period = explicit_voice_period
-                && !self.finalizer.add_period
-                && current.trim_end().ends_with('.');
-            if !ends_with_template && !keep_spoken_period {
+            let template_end = template_spans.iter().map(|span| span.end).max();
+            if template_end.is_some_and(|end| {
+                current.get(end..trimmed_len) == Some(".")
+                    && (!explicit_voice_period || current[..end].trim_end().ends_with('.'))
+            }) {
+                current.truncate(trimmed_len - 1);
+            } else if !explicit_voice_period && !template_end.is_some_and(|end| end >= trimmed_len)
+            {
                 current = self.finalizer.apply_unprotected(&current);
             }
         }

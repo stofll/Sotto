@@ -120,7 +120,7 @@ export default function Onboarding(props: OnboardingProps) {
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
   // A fresh installation has no speech language yet; the interface language is
   // the best guess of what the user will dictate.
-  const choices = onboardingModels(models, config.language ?? (locale === "en" ? "en" : "ru"), runtime?.os, config.model);
+  const choices = onboardingModels(models, config.language?.trim() || locale, runtime?.os, config.model);
   // The choice shows and counts at once; its write may still be queued when
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);
@@ -213,15 +213,10 @@ export default function Onboarding(props: OnboardingProps) {
     // and the configuration the write returns after it resolves.
     setBanner(true);
     const downloadStarted = startedDownload.current || downloading;
-    const defaultSpeechLanguage = locale === "en" ? "en" : "ru";
-    const chosenLanguages = chosen?.languages;
-    const initialLanguage = chosenLanguages?.length && !chosenLanguages.includes(defaultSpeechLanguage)
-      ? chosenLanguages[0]
-      : defaultSpeechLanguage;
+    // Rust resolves the language under the config lock against the active route.
     const saved = await save({
       onboarding_completed: true,
       onboarding_replay: false,
-      ...(config.language ? {} : { language: initialLanguage }),
     });
     if (!saved) { setBanner(false); return; }
     if (skipped) {
@@ -300,8 +295,8 @@ export default function Onboarding(props: OnboardingProps) {
       <div className="window-banner__copy" role={downloadFailed ? "alert" : "status"} ref={bannerCopy} tabIndex={-1}>
         <strong>{downloading ? t("Скачивается {p0}", { p0: model?.label ?? "" }) : ready ? t("Можно диктовать") : t("Для диктовки нужна модель")}</strong>
         <p>{downloadFailed ? actions.status?.text : downloading
-          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: config.hotkey || DEFAULT_HOTKEY })
-          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: config.hotkey || DEFAULT_HOTKEY })
+          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
+          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
           : t("Скачайте модель в разделе «Модели», затем нажмите горячую клавишу.")}</p>
         {downloading && <progress aria-label={t("Скачивание модели")} max={progress?.total ?? undefined} value={progress?.total && progress.model === model?.id ? progress.downloaded : undefined}/>}
       </div>

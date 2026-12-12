@@ -1,4 +1,4 @@
-import type { ReplacementKind, ReplacementRule } from "../bridge/types";
+import type { ReplacementKind, ReplacementMatchMode, ReplacementRule } from "../bridge/types";
 
 export function newReplacementRuleId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -24,7 +24,12 @@ export function isTemplateRule(rule: Pick<ReplacementRule, "kind" | "replace">):
   return rule.kind === "template" || rule.replace.includes("\n");
 }
 
-export function splitReplacementVariants(find: string): string[] {
+export function supportsVariants(mode: ReplacementMatchMode): boolean {
+  return mode === "word" || mode === "phrase";
+}
+
+export function splitReplacementVariants(find: string, mode: ReplacementMatchMode): string[] {
+  if (!supportsVariants(mode)) return [find];
   return find.split("|").map((part) => part.trim());
 }
 

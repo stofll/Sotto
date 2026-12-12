@@ -4,7 +4,7 @@
 //! and capitalizes the next sentence even when automatic punctuation and
 //! automatic sentence capitalization (`aa`) are off.
 
-use super::{is_line_break, FormatStep};
+use super::{is_line_break, FormatStep, SENTENCE_CLOSERS};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -106,6 +106,9 @@ fn bare_lower(token: &str) -> String {
 }
 
 fn is_noun_collocation(before: &str, after: &str) -> bool {
+    let boundary = |c| is_line_break(c) || matches!(c, '.' | '!' | '?' | '…');
+    let before = before.rsplit(boundary).next().unwrap_or_default();
+    let after = after.split(boundary).next().unwrap_or_default();
     let prev = before.split_whitespace().next_back().map(bare_lower);
     if prev
         .as_deref()
@@ -142,6 +145,22 @@ fn capitalize_leading_word(text: &str) -> String {
     out
 }
 
+fn is_literal(text: &str, matched: regex::Match<'_>) -> bool {
+    let before = &text[..matched.start()];
+    let after = &text[matched.end()..];
+    // Keep «Точка ...» at the start of text/line and lexical collocations.
+    let line_before = before.rsplit(is_line_break).next().unwrap_or("").trim_end();
+    let attached_hyphen = line_before.ends_with('-') || after.starts_with('-');
+    let quoted = line_before.ends_with(['«', '“', '‘', '"', '\'', '(', '[', '{'])
+        && after.starts_with(SENTENCE_CLOSERS);
+    let complement = if matched.as_str().trim_end().ends_with(['.', '!', '?', '…']) {
+        ""
+    } else {
+        after
+    };
+    line_before.is_empty() || attached_hyphen || quoted || is_noun_collocation(before, complement)
+}
+
 pub(super) struct VoicePunctuation {
     pub enabled: bool,
     pub language: Option<String>,
@@ -150,38 +169,51 @@ pub(super) struct VoicePunctuation {
 impl VoicePunctuation {
     /// Apply spoken «точка» rules and report whether an explicit spoken «точка»
     /// produced the terminal period at the end of `text`.
-    pub(super) fn apply_unprotected_with_meta(&self, text: &str) -> (String, bool) {
+    pub(super) fn apply_after_filter(
+        &self,
+        text: &str,
+        filter: Option<&super::punctuation::PunctuationFilter>,
+    ) -> (String, bool) {
+        // The filter changes punctuation and spaces, never the order of whole words.
+        // Classify before it removes quotation marks and sentence boundaries.
+        let filtered = filter.map(|step| step.apply_unprotected(text));
         if !self.enabled() || text.is_empty() {
-            return (text.to_owned(), false);
+            return (filtered.unwrap_or_else(|| text.to_owned()), false);
         }
+        let mut literals =
+            filter.map(|_| SPOKEN_PERIOD.find_iter(text).map(|m| is_literal(text, m)));
+        let text = filtered.as_deref().unwrap_or(text);
         let mut out = String::with_capacity(text.len());
         let mut cursor = 0;
         let mut capitalize_next = false;
         let mut last_was_voice_period = false;
 
-        for caps in SPOKEN_PERIOD.captures_iter(text) {
-            let matched = caps.get(0).unwrap();
-            let before = &text[..matched.start()];
+        for matched in SPOKEN_PERIOD.find_iter(text) {
             let after = &text[matched.end()..];
             let chunk = &text[cursor..matched.start()];
 
-            // Keep «Точка ...» at the start of text/line and lexical collocations.
-            let line_before = before.rsplit(is_line_break).next().unwrap_or("").trim_end();
-            let attached_hyphen = line_before.ends_with('-') || after.starts_with('-');
-            if line_before.is_empty() || attached_hyphen || is_noun_collocation(before, after) {
+            if literals
+                .as_mut()
+                .and_then(Iterator::next)
+                .unwrap_or_else(|| is_literal(text, matched))
+            {
+                let literal = &text[cursor..matched.end()];
                 if capitalize_next {
-                    out.push_str(&capitalize_leading_word(chunk));
+                    out.push_str(&capitalize_leading_word(literal));
                     capitalize_next = false;
                 } else {
-                    out.push_str(chunk);
+                    out.push_str(literal);
                 }
-                out.push_str(matched.as_str());
                 last_was_voice_period = false;
                 cursor = matched.end();
                 continue;
             }
 
-            if capitalize_next {
+            if capitalize_next && chunk.is_empty() && out.ends_with(". ") {
+                // Consecutive commands share one period. A literal «точка зрения»
+                // has already taken the branch above and keeps its leading space.
+                out.pop();
+            } else if capitalize_next {
                 out.push_str(&capitalize_leading_word(chunk));
             } else {
                 out.push_str(chunk);
@@ -191,7 +223,7 @@ impl VoicePunctuation {
             }
             // Ensure a space after the period when more prose follows on the same line.
             let next_char = after.chars().next();
-            if next_char.is_some_and(|c| !c.is_whitespace() && !is_line_break(c)) {
+            if next_char.is_some_and(|c| !c.is_whitespace() && !SENTENCE_CLOSERS.contains(&c)) {
                 out.push(' ');
             }
             capitalize_next = true;
@@ -200,7 +232,16 @@ impl VoicePunctuation {
         }
 
         let tail = &text[cursor..];
-        if !tail.trim().is_empty() {
+        if last_was_voice_period
+            && tail.ends_with('.')
+            && tail[..tail.len() - 1]
+                .chars()
+                .all(|c| SENTENCE_CLOSERS.contains(&c))
+        {
+            out.push_str(&tail[..tail.len() - 1]);
+            return (out, true);
+        }
+        if !tail.trim().trim_end_matches(SENTENCE_CLOSERS).is_empty() {
             last_was_voice_period = false;
         }
         if capitalize_next {
@@ -230,7 +271,7 @@ impl FormatStep for VoicePunctuation {
     }
 
     fn apply_unprotected(&self, text: &str) -> String {
-        self.apply_unprotected_with_meta(text).0
+        self.apply_after_filter(text, None).0
     }
 }
 

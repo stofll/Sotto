@@ -655,3 +655,162 @@ fn spoken_period_overrides_recognizer_marks() {
         assert_pipeline(&config, &format!("всё точка{mark} дальше"), "Всё. Дальше.");
     }
 }
+
+#[test]
+fn repeated_dimensions_with_pauses_keep_every_axis() {
+    let cfg = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    for input in [
+        "размеры тридцать пять, на тридцать пять, на тридцать пять миллиметров",
+        "размеры 35 на, 35 на, 35 мм",
+    ] {
+        assert_pipeline(&cfg, input, "Размеры 35 х 35 х 35 мм.");
+    }
+    assert_pipeline(
+        &cfg,
+        "размеры 8, на 8, на 8, на 8 мм",
+        "Размеры 8, на 8, на 8, на 8 мм.",
+    );
+}
+
+#[test]
+fn masked_initials_and_codes_keep_case() {
+    for mode in ["none", "no_sentence_breaks"] {
+        let cfg = json!({"language":"ru","text_formatting":{"punctuation_mode":mode,"capitalize_sentences":false}});
+        assert_pipeline(
+            &cfg,
+            "Готово. А. С. Пушкин. В. И. Иванов. С4. В12. О2. Том2. Потом.",
+            "готово А. С. Пушкин В. И. Иванов С4 В12 О2 Том2 потом",
+        );
+    }
+}
+
+#[test]
+fn template_ending_distinguishes_spoken_and_recognized_periods() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true},"replacement_rules":[{"id":"proto","find":"протокол номер один","replace":"ПРОТОКОЛ\n  Без очагов","match":"word","kind":"template"}]});
+    for (input, expected) in [
+        ("Протокол номер один.", "ПРОТОКОЛ\n  Без очагов"),
+        ("ȿ протокол номер один", "Ȿ ПРОТОКОЛ\n  Без очагов"),
+        ("протокол номер один точка", "ПРОТОКОЛ\n  Без очагов."),
+        (
+            "протокол номер один. Далее",
+            "ПРОТОКОЛ\n  Без очагов. Далее.",
+        ),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected);
+    }
+}
+
+#[test]
+fn spoken_periods_respect_closers_and_sentence_boundaries() {
+    for final_period in [true, false] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"final_punctuation":final_period}});
+        for (input, expected) in [
+            ("Он сказал «готово точка»", "Он сказал «готово.»"),
+            ("(готово точка)", "(Готово.)"),
+        ] {
+            assert_eq!(format_with_config_value(&cfg, input), expected);
+        }
+    }
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false}});
+    for (input, expected) in [
+        ("слово «точка» в тексте", "слово «точка» в тексте."),
+        (
+            "очаг не выявлен точка\nроста нет",
+            "очаг не выявлен.\nРоста нет.",
+        ),
+        ("готово точка точка зрения", "готово. Точка зрения."),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected);
+    }
+}
+
+#[test]
+fn legacy_contains_keeps_literal_pipe() {
+    let cfg = json!({"replacement_rules":[{"id":"literal","find":"a|b","match":"contains","replace":"X"}]});
+    assert_eq!(format_with_config_value(&cfg, "ab a|b"), "Ab X.");
+}
+
+#[test]
+fn command_context_survives_removal_of_recognizer_punctuation() {
+    for mode in ["no_sentence_breaks", "none"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false,"punctuation_mode":mode}});
+        for (input, expected) in [
+            ("А. С. Пушкин.", "А. С. Пушкин"),
+            (
+                "слово «точка» в тексте",
+                if mode == "none" {
+                    "слово точка в тексте"
+                } else {
+                    "слово «точка» в тексте"
+                },
+            ),
+            (
+                "Готово. 'Потом'",
+                if mode == "none" {
+                    "готово потом"
+                } else {
+                    "готово 'потом'"
+                },
+            ),
+            ("Тут точка. Роста нет", "тут. Роста нет"),
+            ("Одна. Точка. Далее", "одна. Далее"),
+            ("готово точка точка", "готово."),
+        ] {
+            assert_eq!(
+                format_with_config_value(&cfg, input),
+                expected,
+                "{mode}: {input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spoken_periods_never_double_template_or_recognizer_periods() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true},"replacement_rules":[{"id":"proto","find":"протокол","replace":"ПРОТОКОЛ\n  Без очагов.","kind":"template"}]});
+    for (input, expected) in [
+        ("он сказал «готово точка».", "Он сказал «готово.»"),
+        ("протокол точка", "ПРОТОКОЛ\n  Без очагов."),
+        ("готово точка точка", "Готово."),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn fourth_paused_axis_must_not_convert_the_first_three() {
+    let cfg = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    assert_pipeline(
+        &cfg,
+        "размеры 8 на 8 на 8, на 8 мм",
+        "Размеры 8 на 8 на 8, на 8 мм.",
+    );
+}
+
+#[test]
+fn dimensions_do_not_lose_axes_across_pause_and_formula_settings() {
+    let separators = [" на ", ", на ", " на, ", ", на, "];
+    for formulas in [false, true] {
+        let cfg = json!({"language":"ru","text_formatting":{
+            "normalize_dimensions":true,"normalize_formulas":formulas
+        }});
+        for first in separators {
+            for second in separators {
+                let three = format!("Размеры 8{first}8{second}8");
+                assert_eq!(
+                    format_with_config_value(&cfg, &format!("{three} мм.")),
+                    "Размеры 8 х 8 х 8 мм.",
+                    "{three}, formulas={formulas}"
+                );
+                for third in separators {
+                    let four = format!("{three}{third}8 мм.");
+                    assert_eq!(
+                        format_with_config_value(&cfg, &four),
+                        four,
+                        "formulas={formulas}"
+                    );
+                }
+            }
+        }
+    }
+}

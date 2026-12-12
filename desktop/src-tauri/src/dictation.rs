@@ -59,7 +59,7 @@ fn native_call<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(crate::panic_msg)?
 }
 
-pub fn start(app: &AppHandle, state: &AppState) -> Result<(), String> {
+pub fn start(app: &AppHandle, state: &AppState) -> Result<u64, String> {
     let requested = Instant::now();
     if let Some(refusal) = crate::refuse_dictation_start(app, state) {
         return Err(refusal.message);
@@ -113,7 +113,7 @@ pub fn start(app: &AppHandle, state: &AppState) -> Result<(), String> {
         failed(app, state, session_id, &error);
         return Err(error);
     }
-    Ok(())
+    Ok(session_id)
 }
 
 pub fn stop(app: &AppHandle, state: &AppState) -> Result<(), String> {

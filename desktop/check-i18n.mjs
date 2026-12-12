@@ -32,6 +32,7 @@ function walkFiles(dir, out = []) {
 }
 
 const used = new Set();
+const plurals = new Set();
 const bare = [];
 
 for (const file of walkFiles(root)) {
@@ -58,7 +59,10 @@ for (const file of walkFiles(root)) {
       // tPlural(count, ["одна", "две", "пять"]) — the key is joined with |
       if (fn === "tPlural" && second && ts.isArrayLiteralExpression(second)) {
         const forms = second.elements.filter(ts.isStringLiteralLike).map((e) => e.text);
-        if (forms.length === 3) used.add(forms.join("|"));
+        if (forms.length === 3) {
+          used.add(forms.join("|"));
+          plurals.add(forms.join("|"));
+        }
         ts.forEachChild(node, visit);
         return;
       }
@@ -100,7 +104,12 @@ if (staleIndex) console.error("keys.json is stale; run pnpm i18n:keys");
 const enSource = fs.readFileSync("src/i18n/en.ts", "utf8");
 const translated = new Set();
 for (const m of enSource.matchAll(/^\s{2}"((?:[^"\\]|\\.)*)":/gm)) {
-  translated.add(JSON.parse(`"${m[1]}"`));
+  const key = JSON.parse(`"${m[1]}"`);
+  if (plurals.has(key) && !enSource.slice(m.index + m[0].length).trimStart().startsWith("[")) {
+    console.error(`Expected an array of plural forms for ${key}`);
+    continue;
+  }
+  translated.add(key);
 }
 
 const missing = [...used].filter((k) => !translated.has(k)).sort((a, b) => a.localeCompare(b, "ru"));

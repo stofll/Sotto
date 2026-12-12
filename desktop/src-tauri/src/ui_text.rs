@@ -84,7 +84,12 @@ fn system_locale() -> Option<String> {
         });
     // Finder-launched applications may have no POSIX locale environment.
     #[cfg(target_os = "macos")]
-    if locale.is_none() {
+    if locale.as_deref().is_none_or(|tag| {
+        let language = tag.split('.').next().unwrap_or_default();
+        ["C", "POSIX", "UTF-8"]
+            .iter()
+            .any(|name| language.eq_ignore_ascii_case(name))
+    }) {
         return objc2_foundation::NSLocale::preferredLanguages()
             .to_vec()
             .into_iter()

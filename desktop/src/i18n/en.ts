@@ -1639,7 +1639,10 @@ export const en: Record<string, string | string[]> = {
   "Многострочный текст шаблона (переносы строк и отступы сохраняются)":
     "Multiline template text (line breaks and indentation are preserved)",
   "текст шаблона": "template text",
-  "строка|строки|строк": "line|lines",
+  "строка|строки|строк": ["line", "lines"],
+  "Замены и шаблоны": "Replacements and templates",
+  "Удалить шаблон «{p0}»? Это действие нельзя отменить.": "Delete template “{p0}”? This cannot be undone.",
+  "Удалить этот шаблон? Это действие нельзя отменить.": "Delete this template? This cannot be undone.",
   "Нажмите комбинацию, правый модификатор или кнопку мыши":
     "Press a shortcut, right modifier, or mouse button",
   "Требует разрешения в «Универсальном доступе» macOS":

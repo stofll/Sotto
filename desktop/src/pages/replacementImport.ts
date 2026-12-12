@@ -54,7 +54,7 @@ function parseRow(value: unknown, row: number, createId: () => string): Replacem
   const mode = (value.match ?? "word") as ReplacementMatchMode;
   const caseSensitive = (value.case_sensitive ?? false) as boolean;
   if (mode !== "regex") {
-    const variants = splitReplacementVariants(find);
+    const variants = splitReplacementVariants(find, mode);
     if (variants.some((variant) => !variant)) return invalid(t("Пустой вариант поиска около «|»."));
     const seenVariants = new Set<string>();
     for (const variant of variants) {

@@ -187,13 +187,21 @@ def test_failed_step_save_stays_put_and_can_retry(app, page):
 
 
 def test_download_continues_after_skip_and_activates_model(app, page):
-    ui = first_run(app, 1, responses={"download_model": [{"hold": True}]})
+    ui = first_run(
+        app,
+        1,
+        config={"hotkey": "mousemiddle"},
+        responses={"download_model": [{"hold": True}]},
+    )
     page.get_by_role("button", name="Скачать и продолжить", exact=True).click()
     ui.saved("onboarding_step", 2)
     page.get_by_role("button", name="Пропустить введение", exact=True).click()
     ui.saved("onboarding_completed", True)
     expect(page.get_by_test_id("page-settings")).to_be_visible()
     expect(page.get_by_text("Скачивается Whisper turbo", exact=True)).to_be_visible()
+    expect(
+        page.locator(".window-banner", has_text="Скачивается Whisper turbo")
+    ).to_contain_text("Mouse Middle")
     ui.emit(
         "model-download-progress", {"model": "turbo", "downloaded": 50, "total": 100}
     )
@@ -207,6 +215,9 @@ def test_download_continues_after_skip_and_activates_model(app, page):
     ui.settle("download_model", result={"downloaded": True})
     ui.emit("whisper-ready", "turbo")
     expect(page.get_by_text("Можно диктовать", exact=True)).to_be_visible()
+    expect(page.locator(".window-banner", has_text="Можно диктовать")).to_contain_text(
+        "Mouse Middle"
+    )
     assert ui.calls("set_model")[-1]["args"] == {"model": "turbo"}
     assert len(ui.calls("download_model")) == 1
     page.get_by_role("button", name="Закрыть подсказку", exact=True).click()

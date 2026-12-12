@@ -739,7 +739,7 @@ fn idle_unload_after(app: &AppHandle) -> Option<std::time::Duration> {
 /// language: .".
 pub(crate) fn speech_language(config: Option<&crate::config::Config>) -> String {
     config
-        .and_then(|cfg| cfg.get_string("language"))
+        .map(|cfg| crate::config::effective_language(cfg.as_value()))
         .unwrap_or_default()
 }
 
@@ -1146,7 +1146,9 @@ pub(crate) fn build_dictation_command(
             // Configured whisper language (e.g. "ru"); None auto-detects.
             // Without it the engine falls back to whisper.cpp's "en" default
             // and mis-decodes non-English dictation.
-            language: config.and_then(|cfg| cfg.get_string("language")),
+            language: config
+                .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
+                .map(str::to_owned),
             initial_prompt: config.and_then(custom_words_prompt),
             reply,
         }));
@@ -1738,6 +1740,7 @@ pub fn run() {
             match config::load_hotkey(app.handle()) {
                 Ok(hotkey) => {
                     if let Err(e) = hotkey::register(app.handle(), &state, &hotkey) {
+                        log::warn!("Failed to register the saved dictation shortcut: {e}");
                         let _ = app.emit("hotkey-error", e);
                     }
                 }
@@ -1870,6 +1873,7 @@ pub fn run() {
         // the outbox worker loses it rather than delaying the exit.
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
+                hotkey::uninstall_native_trigger();
                 // Quitting from the tray mid-recording skips every stop path.
                 crate::output_volume::restore_before_exit();
                 app_handle

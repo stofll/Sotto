@@ -13,6 +13,10 @@ function current(find: string, replace: string, extra: Partial<ReplacementRule> 
 }
 
 describe("replacement import parsing", () => {
+  it.each(["a||b", "a|a", "|"])("imports literal contains searches like %s", (find) => {
+    expect(parse([{ match: "contains", find, replace: "X" }])[0].rule?.find).toBe(find);
+  });
+
   it("accepts UTF-8 BOM, trims search text and preserves an explicit empty replacement", () => {
     const rows = parseReplacementImport('\uFEFF {"replacement_rules":[{"find":"  убрать  ","replace":""}]}', () => "new");
     expect(rows).toEqual([{ row: 1, find: "убрать", rule: { id: "new", find: "убрать", replace: "", enabled: true, match: "word", case_sensitive: false, preserve_case: false, usage_count: 0 } }]);

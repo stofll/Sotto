@@ -30,6 +30,8 @@ Choose **Shortcut** in Settings or during first launch. Type a shortcut or recor
 
 Sotto protects common editing and application commands. On Windows and Linux this includes Ctrl with C, V, X, Z, Y, A, S, O, N, P, F, T, W or R, plus Alt+Tab and Alt+F4. Windows also protects Ctrl+Shift+Esc and Win+L. On macOS the protected combinations are Cmd with C, V, X, Z, A, S, O, N, P, F, T, W, R, Tab, Q, H, M or Space, plus Cmd+Shift+Z, Cmd+Option+Esc and Cmd+Ctrl+Q.
 
+On macOS, if a saved standalone trigger could not start because Accessibility was off, grant access and return to Sotto. The app retries the saved binding when it detects the permission. Scrolling or pressing another key while holding a right modifier cancels the tap in toggle mode.
+
 You can still assign F1–F24, including F5 and F11, and supported numpad keys. Other applications may lose their usual action while Sotto owns a global shortcut.
 
 Sotto asks for confirmation before taking over a middle or side mouse button. The button then controls dictation instead of opening links, closing tabs or navigating back and forward. On Windows, Right Alt can conflict with AltGr. In push-to-talk mode a standalone right modifier starts recording immediately, even when pressed as part of another shortcut.

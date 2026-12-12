@@ -72,7 +72,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
   // A manually edited or older binding can be refused before the window mounts.
   useEffect(() => {
     setSavedError("");
-    if (!hotkey?.includes("+") || validated.current === hotkey) return;
+    if (!hotkey || validated.current === hotkey) return;
     const combo = canonicalHotkeyCombo(hotkey);
     if (combo === canonicalHotkeyCombo(defaultHotkey(true)) || combo === canonicalHotkeyCombo(defaultHotkey(false))) return;
     let disposed = false;
@@ -81,6 +81,9 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
     });
     return () => { disposed = true; };
   }, [hotkey, locale]);
+
+  const mouseGesture = useRef<AbortController | null>(null);
+  useEffect(() => () => mouseGesture.current?.abort(), []);
 
   function cancelRecording() {
     pressedRef.current = new Set();
@@ -175,7 +178,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
       if (e.shiftKey) pressedRef.current.add("shift");
       if (e.metaKey) pressedRef.current.add("cmd");
       if (pressedRef.current.size > 1) pendingRightModRef.current = null;
-      setPressedKeys(new Set(pressedRef.current));
+      setPressedKeys(new Set(pendingRightModRef.current ? [pendingRightModRef.current] : pressedRef.current));
       // A non-modifier is the "main" key — snapshot the current chord and
       // commit immediately. This avoids races between an idle timer and
       // keyup-driven mutations that caused combos to capture unreliably.
@@ -213,24 +216,31 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
       e.stopPropagation();
       pressedRef.current = new Set();
       pendingRightModRef.current = null;
-      setRecording(false);
-      void commit(trigger);
-    }
-    function onAuxClick(e: MouseEvent) {
-      if (mouseTriggerToken(e.button)) {
-        e.preventDefault();
-        e.stopPropagation();
+      // The confirmation dialog can unmount the recording listeners before release.
+      mouseGesture.current?.abort();
+      const gesture = new AbortController();
+      mouseGesture.current = gesture;
+      const options = { capture: true, signal: gesture.signal };
+      const finish = () => gesture.abort();
+      function suppress(event: MouseEvent) {
+        if (event.button !== e.button) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "auxclick") finish();
       }
+      window.addEventListener("mouseup", suppress, options);
+      window.addEventListener("auxclick", suppress, options);
+      window.addEventListener("mousedown", finish, options);
+      window.addEventListener("blur", finish, { signal: gesture.signal });
+      void commit(trigger);
     }
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("auxclick", onAuxClick, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("auxclick", onAuxClick, true);
     };
     // Capture only while armed; the synchronous saving ref also rejects a
     // second chord before React has removed these listeners.
@@ -288,7 +298,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
               ) : (
                 (() => {
                   const combo = formatHotkeyCombo(pressedKeys);
-                  const parts = combo.split("+");
+                  const parts = hotkeyParts(combo);
                   return parts.map((part, i, arr) => (
                     <span key={`${part}-${i}`} className="hotkey-record-chip__key" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                       <span className="kbd">{part}</span>
@@ -321,7 +331,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
           ><Icon name="pencil" size={13}/></button>
         </Hint>
       </div>
-      {savedError && <p className="hotkey-display__note" role="alert">{savedError}</p>}
+      {savedError && <p className="hotkey-display__note" style={{ color: "var(--err)" }} role="alert">{savedError}</p>}
       {import.meta.env.TAURI_ENV_PLATFORM === "windows" && dependsOnNumLock(shown) && (
         <p className="hotkey-display__note">{t("Срабатывает при включённом NumLock")}</p>
       )}

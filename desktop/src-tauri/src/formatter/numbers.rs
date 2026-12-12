@@ -124,9 +124,16 @@ pub(super) fn repetition_spans(
             }
             if tokens.get(cursor).is_some_and(|separator| {
                 dimension_separator(&separator.word)
-                    && next_to(text, &tokens[cursor - 1], separator)
+                    && (next_to(text, &tokens[cursor - 1], separator)
+                        || (separator.word == "на"
+                            && comma_pause(
+                                &text[tokens[cursor - 1].span.end..separator.span.start],
+                            )))
                     && tokens.get(cursor + 1).is_some_and(|next| {
-                        number_word(&next.word) && axis_starts_after(text, separator, next)
+                        number_word(&next.word)
+                            && (axis_starts_after(text, separator, next)
+                                || (separator.word == "на"
+                                    && comma_pause(&text[separator.span.end..next.span.start])))
                     })
             }) {
                 cursor += 1;
@@ -1204,6 +1211,17 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
             .filter(|token| dimension_separator(&token.word))
         {
             let gap = &text[tokens[cursor - 1].span.end..separator.span.start];
+            if values.len() == 3
+                && separator.word == "на"
+                && comma_pause(gap)
+                && tokens.get(cursor + 1).is_some_and(|next| {
+                    number_word(&next.word)
+                        && (axis_starts_after(text, separator, next)
+                            || comma_pause(&text[separator.span.end..next.span.start]))
+                })
+            {
+                return None;
+            }
             if !horizontal_space(gap) {
                 // A pause comma before «на» is accepted only when the chain
                 // ends in a single explicit length unit and is not a delta or

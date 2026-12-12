@@ -8,7 +8,25 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 mod native_trigger;
+pub(crate) use native_trigger::uninstall as uninstall_native_trigger;
 pub use native_trigger::NativeTrigger;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_native_trigger(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    // Serialize with hotkey changes so an old config cannot replace a new binding.
+    crate::config::read_locked(&crate::config::config_path(app)?, |config| {
+        if native_trigger::active_trigger().is_some() {
+            return Ok(());
+        }
+        let Some(key) = config.get_string("hotkey") else {
+            return Ok(());
+        };
+        match parse_binding(&key) {
+            Ok(ParsedBinding::Native(trigger)) => native_trigger::install(app, state, trigger),
+            _ => Ok(()),
+        }
+    })?
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedBinding {
@@ -566,13 +584,15 @@ fn handle_shortcut_event(app: AppHandle, state: AppState, event: ShortcutEvent) 
 }
 
 /// Submit to the capture lifecycle without waiting on the audio worker.
-fn hotkey_do_start(app: &AppHandle, state: &AppState) {
-    if let Err(message) = crate::dictation::start(app, state) {
-        if !state.recorder.is_recording() {
-            state.toggle_armed.store(false, Ordering::Release);
-        }
-        let _ = app.emit("hotkey-error", message);
-    }
+fn hotkey_do_start(app: &AppHandle, state: &AppState) -> Option<u64> {
+    crate::dictation::start(app, state)
+        .map_err(|message| {
+            if !state.recorder.is_recording() {
+                state.toggle_armed.store(false, Ordering::Release);
+            }
+            let _ = app.emit("hotkey-error", message);
+        })
+        .ok()
 }
 
 fn hotkey_do_stop(app: &AppHandle, state: &AppState) {

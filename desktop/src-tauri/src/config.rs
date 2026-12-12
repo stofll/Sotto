@@ -110,14 +110,17 @@ fn hotkey_from(config: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
 
-/// Keep local formatting in sync with the language shown in Settings.
-pub fn effective_language(config: &Value) -> String {
-    if let Some(lang) = config
+pub(crate) fn explicit_language(config: &Value) -> Option<&str> {
+    config
         .get("language")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
+}
+
+/// Keep local formatting in sync with the language shown in Settings.
+pub fn effective_language(config: &Value) -> String {
+    if let Some(lang) = explicit_language(config) {
         return lang.to_string();
     }
     let preferred = crate::ui_text::interface_language(config);
@@ -142,7 +145,7 @@ pub fn with_effective_language(config: &Value) -> std::borrow::Cow<'_, Value> {
     if config
         .get("language")
         .and_then(Value::as_str)
-        .is_some_and(|value| !value.trim().is_empty())
+        .is_some_and(|value| !value.is_empty() && value.trim() == value)
     {
         return std::borrow::Cow::Borrowed(config);
     }
@@ -550,13 +553,7 @@ fn validate_speech_route(candidate: &Value) -> Result<(), String> {
     let Some(languages) = crate::model::model_languages(model) else {
         return Ok(());
     };
-    // The language is not stored next to the model — take the first from its
-    // list: that is exactly the one the settings will switch to on their own.
-    let language = candidate
-        .get("language")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| languages.first().copied().unwrap_or("auto"));
-    if crate::model::model_supports_language(model, language) {
+    if crate::model::model_supports_language(model, &effective_language(candidate)) {
         return Ok(());
     }
     Err(crate::model::language_unsupported_message(languages))
@@ -598,6 +595,13 @@ fn persist_patch(
     }
     let mut candidate = current.clone();
     candidate.apply_merge_patch(patch)?;
+    // The model being downloaded during onboarding may not be the active route yet.
+    if patch["onboarding_completed"] == true {
+        candidate.set(
+            "language",
+            Value::String(effective_language(candidate.as_value())),
+        )?;
+    }
     if let Some(legacy) = patch
         .get("replacements")
         .filter(|_| replacement_baseline.is_some())
@@ -703,9 +707,7 @@ fn save_config_locked(
         {
             return Ok(());
         }
-        let language = candidate
-            .get_string("language")
-            .unwrap_or_else(|| "ru".to_string());
+        let language = effective_language(candidate.as_value());
         let loaded_model = crate::mutex_recover::lock(&state.engine_current_model).clone();
         match loaded_model.as_deref() {
             Some(model) if !crate::model::model_supports_language(model, &language) => {
@@ -1931,6 +1933,43 @@ mod tests {
         assert_eq!(
             crate::overlay_preferences::OverlayPreferences::from_config(&reset).size,
             "m"
+        );
+    }
+
+    #[test]
+    fn explicit_language_preserves_auto_and_leaves_an_unset_recognizer_unset() {
+        assert_eq!(
+            explicit_language(&json!({"language":" auto "})),
+            Some("auto")
+        );
+        assert_eq!(explicit_language(&json!({"language":" en "})), Some("en"));
+        assert_eq!(explicit_language(&json!({"language":" "})), None);
+        assert_eq!(explicit_language(&json!({"ui_language":"ru"})), None);
+    }
+
+    #[test]
+    fn completing_onboarding_uses_active_route_even_during_another_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for (mode, expected) in [("local", "en"), ("cloud", "ru")] {
+            let config = json!({"model":"small.en","onboarding_model":"turbo","ui_language":"ru","language":"  ","ai_processing":{"pipeline_mode":mode}});
+            fs::write(&path, config.to_string()).unwrap();
+            let saved = with_locked_config(&path, |current, path| {
+                persist_patch(
+                    current,
+                    path,
+                    &json!({"onboarding_completed":true}),
+                    None,
+                    |_| Ok(()),
+                    |_, _| unreachable!(),
+                )
+            })
+            .unwrap();
+            assert_eq!(saved.as_value()["language"], expected);
+        }
+        assert_eq!(
+            with_effective_language(&json!({"language":" ru "}))["language"],
+            "ru"
         );
     }
 

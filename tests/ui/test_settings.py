@@ -994,6 +994,7 @@ def test_hotkey_capture_records_right_modifier_and_mouse_triggers(
     # Left Ctrl alone must not commit a shortcut; capture stays active.
     assert ui.state()["config"]["hotkey"] == "Ctrl+Shift+Space"
     page.keyboard.down("ControlRight")
+    expect(page.locator(".hotkey-record-chip__key")).to_have_text("Right Ctrl")
     page.keyboard.up("ControlRight")
     ui.saved("hotkey", "rctrl")
 
@@ -1024,6 +1025,11 @@ def test_hotkey_capture_records_right_modifier_and_mouse_triggers(
     )
     dialog = page.get_by_role("alertdialog")
     expect(dialog).to_contain_text("назад")
+    for event in ["mouseup", "auxclick"]:
+        assert not page.evaluate(
+            "type => window.dispatchEvent(new MouseEvent(type, { button: 3, cancelable: true }))",
+            event,
+        )
     dialog.get_by_role("button", name="Назначить").click()
     ui.saved("hotkey", "mouse4")
 
@@ -1126,17 +1132,21 @@ def test_modifier_hotkey_warns_when_switching_to_hold(app, page):
     ui.saved("recording_mode", "push_to_talk")
 
 
-def test_hotkey_refused_at_startup_can_be_replaced(app, page, pytestconfig):
+@pytest.mark.parametrize("single", [False, True])
+def test_hotkey_refused_at_startup_can_be_replaced(app, page, pytestconfig, single):
     key = (
         "cmd+c"
         if pytestconfig.getoption("--ui-build-platform") == "macos"
         else "ctrl+c"
     )
+    if single:
+        key = "lctrl"
+    count = 2 if pytestconfig.getoption("--ui-mode") == "dev" else 1
     ui = app(
         config={"hotkey": key},
-        responses={"validate_hotkey": [{"error": "Reserved for copy"}]},
+        responses={"validate_hotkey": [{"error": "Invalid shortcut"}] * count},
     )
-    expect(page.get_by_role("alert")).to_contain_text("Reserved for copy")
+    expect(page.get_by_role("alert")).to_contain_text("Invalid shortcut")
     assert not any(
         "hotkey" in call["args"]["patch"] for call in ui.calls("save_config")
     )

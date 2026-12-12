@@ -83,12 +83,35 @@ fn permission_message(exe: Option<&std::path::Path>) -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+static RESTORE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn defer_native_trigger() {
+    RESTORE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
 /// Returns whether the app has macOS Accessibility permission.
 /// The frontend calls this after the user follows the deep-link to
 /// System Settings to see if the permission was granted.
 #[tauri::command]
-pub(crate) fn check_accessibility() -> bool {
-    is_accessibility_granted()
+pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> bool {
+    let granted = is_accessibility_granted();
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::Ordering;
+        use tauri::Manager;
+        if granted && RESTORE_PENDING.swap(false, Ordering::AcqRel) {
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(message) = crate::hotkey::restore_native_trigger(&_app, &_app.state()) {
+                    defer_native_trigger();
+                    log::warn!("Failed to restore native shortcut: {message}");
+                    let _ = _app.emit("hotkey-error", message);
+                }
+            });
+        }
+    }
+    granted
 }
 
 #[cfg(test)]

@@ -34,12 +34,14 @@ fn should_lowercase_after_break(text: &str, offset: usize) -> bool {
     };
     let word_len = tail
         .char_indices()
-        .find(|(_, c)| !(c.is_alphabetic() || matches!(c, '-' | '\'' | '’')))
+        .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '-' | '\'' | '’')))
         .map_or(tail.len(), |(i, _)| i);
-    let word = &tail[..word_len];
+    let word = tail[..word_len].trim_end_matches(['\'', '’']);
     let rest = &word[first.len_utf8()..];
     // Preserve abbreviations, mixed-case identifiers, initials, and English "I".
     if word == "I"
+        // Both abbreviation dots and adjacent digits may already be masked.
+        || tail[word_len..].starts_with('\u{e000}')
         || (rest.is_empty() && tail[word_len..].starts_with('.'))
         || rest.chars().any(|c| c.is_uppercase() || c.is_numeric())
     {
@@ -122,7 +124,7 @@ impl FormatStep for PunctuationFilter {
             } else {
                 if after_removed_break
                     && !ch.is_whitespace()
-                    && !matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘' | '"')
+                    && !matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘' | '"' | '\'')
                 {
                     after_removed_break = false;
                 }
@@ -362,6 +364,11 @@ mod tests {
                 "Очаг в левой доле. Следующей проблемой является отек. Москва и МРТ и FLAIR."
             ),
             "очаг в левой доле следующей проблемой является отек Москва и МРТ и FLAIR"
+        );
+        assert_eq!(
+            OutputPunctuation::from_config(&config)
+                .apply("Готово. А. С. Пушкин. С4. В12. О2. Том2."),
+            "готово А. С. Пушкин С4 В12 О2 Том2"
         );
         let disabled = super::super::TextFormattingConfig {
             enabled: false,

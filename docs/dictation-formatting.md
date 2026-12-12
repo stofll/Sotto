@@ -84,7 +84,7 @@ Both removal modes preserve decimal separators, times and ratios, numeric ranges
 
 Punctuation cleanup preserves existing line breaks within the text, including breaks immediately before punctuation. Automatic sentence splitting, automatic paragraph grouping and the final-period step do not run in a removal mode, so they cannot put sentence breaks back. The casing control becomes **Aa / aa**. In **aa** mode, ordinary Russian words after a removed sentence break are also lowercased using the bundled dictionary, while Russian proper names, acronyms, initials, mixed-case terms and Latin words keep their case. Returning to **Automatic** restores the previously selected final-period preference.
 
-Under **Cleanup**, the opt-in **Voice command «точка»** switch (off by default, active for Russian and Auto) turns a standalone spoken «точка» into a literal period and capitalizes the following word even when punctuation removal is active. Common phrases such as «болевая точка», «точка зрения» and «точка фиксации» stay unchanged.
+Under **Cleanup**, the opt-in **Spoken “точка” period command** switch (off by default, active for Russian and Auto) turns a standalone spoken «точка» into a literal period and capitalizes the following word even when punctuation removal is active. Common phrases such as «болевая точка», «точка зрения» and «точка фиксации» stay unchanged.
 
 An input made entirely of removable punctuation deliberately becomes empty, including in dictation and file transcription. Switching **Cleanup** off disables these new automatic options, while dictionary correction and explicitly enabled replacements retain their existing independent behavior.
 
