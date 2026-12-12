@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBundleCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File prepare-native-libs.ps1"
+    "beforeBundleCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File prepare-native-libs.ps1 && node ../scripts/build-cli.mjs --bundle"
   },
   "bundle": {
     "resources": {

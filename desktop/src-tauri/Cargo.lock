@@ -4522,6 +4522,7 @@ dependencies = [
  "whisper-rs",
  "windows 0.61.3",
  "windows-sys 0.52.0",
+ "winreg 0.55.0",
 ]
 
 [[package]]

@@ -89,6 +89,7 @@ criterion = { version = "0.5", default-features = false, features = ["cargo_benc
 tokio = { version = "1", features = ["test-util", "macros", "rt"] }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.55"
 # Windows uses shared Sherpa libraries packaged by the NSIS hook. `shared`
 # rather than the crate's default `static`: the prebuilt Windows static archive
 # is built with /MT, while rustc-msvc links the dynamic CRT, and mixing the two

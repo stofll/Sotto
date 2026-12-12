@@ -2,9 +2,37 @@
 
 `sotto` is a local console tool for reviewing saved dictations and testing dictionary changes. It runs without opening the desktop app, loading a speech model, sending telemetry or contacting a provider. Agents can follow the [repository skill](../skills/sotto-history/SKILL.md).
 
-## Build and try it
+## Use the installed command
 
-The desktop installers do not include the CLI. Use the project's [Rust, Node.js, pnpm and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
+Windows x64 and macOS arm64 builds include `sotto`. After setup on Windows or the first launch on macOS, open a fresh terminal and try `sotto --help`. Restart any agent or editor that was already running so it sees the updated environment.
+
+If another program owns the name, use the verified full path to Sotto's CLI in the examples below.
+
+### Windows
+
+Setup places the console tool in `bin\sotto.exe` under the installation directory. It adds that `bin` folder to the current user's `PATH`, the list of folders the shell searches for commands. Check the resolved command in PowerShell.
+
+```powershell
+(Get-Command sotto).Source
+```
+
+With the default installation, you can also run `& "$env:LOCALAPPDATA\Sotto\bin\sotto.exe" --help`. Windows normally treats `Sotto.exe` and `sotto.exe` as the same name. Keep the desktop app's folder off `PATH` and specify the full CLI path if you are using `cmd.exe` in that folder.
+
+Setup leaves an existing unrelated `bin\sotto.exe` alone. In-place updates refresh the installed CLI and respect a manually removed path. Uninstall removes the path entry only if Setup added it.
+
+The [portable ZIP](portable.md) includes the command and leaves `PATH` unchanged. Run `.\bin\sotto.exe --help` from the extracted folder.
+
+### macOS
+
+Move `Sotto.app` to `/Applications` or `~/Applications` and open it once. On launch Sotto tries to link the bundled CLI into `/opt/homebrew/bin`, `/usr/local/bin`, then `~/.local/bin`. It skips existing commands, requests no administrator privileges and leaves shell startup files unchanged.
+
+Check with `command -v sotto`. If Sotto created `~/.local/bin/sotto` and your shell cannot find it, run `export PATH="$HOME/.local/bin:$PATH"` for this session. For a standard installation, the direct command is `/Applications/Sotto.app/Contents/Helpers/sotto --help`.
+
+Updates at the same location keep the link working. Sotto remembers a successful link and respects its removal. Dragging the app to the Trash can leave a dangling link. Check its target with `readlink` before removing it.
+
+## Build from source
+
+To build the CLI separately, use the project's [Rust, Node.js, pnpm and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
 
 ```sh
 cd desktop
@@ -13,11 +41,7 @@ pnpm build:cli
 
 The build prints the path to the standalone executable. From `desktop`, run `.\src-tauri\target\debug\bin\sotto.exe --help` in Windows PowerShell or `./src-tauri/target/debug/bin/sotto --help` on macOS. For an optimized build, use `pnpm build:cli --release` and replace `debug` with `release` in the paths below.
 
-### Use the short command
-
-`PATH` lists the folders your shell searches for commands. The build leaves it unchanged. You can use the full executable path in every example.
-
-To type `sotto` from any directory, add just the CLI's `bin` folder for the current terminal session. Closing the terminal undoes the change.
+The source build leaves `PATH` unchanged. To test it instead of an installed copy, put the build's `bin` folder first for the current terminal session. Closing the terminal undoes the change.
 
 In PowerShell, from `desktop` on Windows x64, check that `Get-Command` points to `bin\sotto.exe`.
 
@@ -27,8 +51,6 @@ $env:Path = (Resolve-Path .\src-tauri\target\debug\bin).Path + ';' + $env:Path
 sotto --help
 ```
 
-Keep the desktop app's folder off `PATH`. Windows normally treats `Sotto.exe` and `sotto.exe` as the same name. When using `cmd.exe` inside the desktop app's folder, specify the full CLI path because `cmd.exe` searches the current directory first.
-
 On macOS arm64, from `desktop`, use the following in zsh or bash.
 
 ```sh
@@ -37,9 +59,9 @@ command -v sotto
 sotto --help
 ```
 
-### Choose a profile
+## Choose a profile
 
-By default, the tool uses the current user's [settings and local database](privacy.md#where-data-is-stored). For a portable Windows copy, put the CLI in `bin\sotto.exe` under the folder containing `Sotto.exe` and `portable.flag`. The CLI looks for the marker beside itself first, then one level up if it runs from a folder named `bin`. It reads `data` next to the selected marker.
+By default, the tool uses the current user's [settings and local database](privacy.md#where-data-is-stored). On Windows it looks for `portable.flag` beside itself first, then one level up if it runs from a folder named `bin`. It reads `data` next to the selected marker.
 
 Use `--data-dir DIR` once, either before or after the command, to read both `config.json` and `sotto.db` from one directory. Repeated selectors are rejected and there is no fallback to another profile. With a development override (`SOTTO_DATA_DIR` or the old `SOTTO_CONFIG_DIR`) and no portable marker, specify this directory explicitly so the database and retention settings stay together.
 

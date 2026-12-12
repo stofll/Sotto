@@ -396,6 +396,15 @@ jobs:
           pnpm build:cli
           ./src-tauri/target/debug/bin/sotto --version
 
+      - name: Verify the CLI in the macOS app
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        working-directory: desktop
+        run: |
+          pnpm exec tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          app=src-tauri/target/debug/bundle/macos/Sotto.app
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/Helpers/sotto" --version
+
       - name: Verify compiled Whisper CPU baseline
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         run: node scripts/check-ggml-baseline.mjs desktop/src-tauri/target

@@ -50,6 +50,8 @@ mod history;
 mod hotkey;
 pub mod http_client;
 mod late_answer;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos_cli;
 pub mod mic_test;
 pub mod model;
 pub mod model_download;
@@ -1573,6 +1575,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(crate::window_state::handle)
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            crate::macos_cli::on_launch();
             if let Err(error) = crate::config::initialize_onboarding(app.handle()) {
                 log::warn!("first-run initialization failed: {error}");
             }

@@ -20,6 +20,8 @@ for (const failArchive of [false, true]) {
     const scratch = join(fixture, 'scratch');
     mkdirSync(binary);
     mkdirSync(scratch);
+    mkdirSync(join(binary, 'bin'));
+    writeFileSync(join(binary, 'bin/sotto.exe'), 'synthetic CLI');
     for (const name of ['Sotto.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll', 'sherpa-onnx-c-api.dll', 'sherpa-onnx-cxx-api.dll', 'sotto-gigaam-runtime.dll', 'GIGAAM-RUNTIME-LICENSE.txt']) {
       writeFileSync(join(binary, name), `synthetic ${name}`);
     }
@@ -37,6 +39,10 @@ for (const failArchive of [false, true]) {
       const members = archive.stdout.split(/\r?\n/);
       assert.ok(members.includes('sotto-gigaam-runtime.dll'));
       assert.ok(members.includes('GIGAAM-RUNTIME-LICENSE.txt'));
+      assert.ok(members.includes('Sotto.exe'));
+      assert.ok(members.includes('bin/sotto.exe'));
+      assert.ok(members.includes('portable.flag'));
+      assert.ok(!members.includes('sottoctl.exe'));
     }
   });
 }

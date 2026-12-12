@@ -5,7 +5,11 @@ description: Use the local sotto CLI to review explicitly requested dictations, 
 
 # Sotto history and vocabulary
 
-Use the [CLI guide](../../docs/cli.md) for the local build, profile selection and import steps. Verify that `sotto` resolves to the CLI in `bin` before running `sotto --help`. On Windows, check `(Get-Command sotto).Source` in PowerShell or use the full path to `bin\sotto.exe` to avoid launching the desktop app.
+Use the [CLI guide](../../docs/cli.md) for command discovery, profiles and imports. Windows and macOS builds include the CLI. Verify the executable before passing private arguments, then run `sotto --help`.
+
+- On Windows, check `(Get-Command sotto).Source` in PowerShell. Use the installation's `bin\sotto.exe` directly if needed. For a portable profile use its own `.\bin\sotto.exe`. The top-level `Sotto.exe` launches the desktop app.
+- On macOS, check `command -v sotto` and the link target. The helper is inside `Sotto.app/Contents/Helpers/sotto` under `/Applications` or `~/Applications`. Use that path if the shell cannot find it.
+- If another program owns the name, use a verified full path. Do not install software, change `PATH` or create links without permission.
 
 Keep the requested `--data-dir` on every command. Never fall back to another profile.
 
