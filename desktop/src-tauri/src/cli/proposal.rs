@@ -44,7 +44,7 @@ fn add_word(settings: &mut FormatterConfig, value: &str) -> Result<Value> {
     }
 
     let before = json!({"text_formatting":fmt});
-    let mut id = String::from("sottoctl-draft");
+    let mut id = String::from("sotto-draft");
     while fmt.dictionary_sets.iter().any(|set| set.id == id) {
         id.push('-');
     }

@@ -16,27 +16,41 @@ struct Profile {
     database: PathBuf,
 }
 
+// In a portable installation the CLI lives in bin/ below the desktop executable.
+fn portable_profile_dir() -> Option<PathBuf> {
+    crate::portable::data_dir().or_else(|| {
+        if !cfg!(windows) {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        if !dir.file_name()?.eq_ignore_ascii_case("bin") {
+            return None;
+        }
+        crate::portable::data_dir_in(dir.parent()?)
+    })
+}
+
 impl Profile {
     fn load(dir: Option<&PathBuf>) -> Result<Self> {
         const ID: &str = "com.sotto.app";
-        let (config_dir, data_dir) =
-            if let Some(dir) = dir.cloned().or_else(crate::portable::data_dir) {
-                (dir.clone(), dir)
-            } else {
-                // A development override may point to a database with a different retention policy.
-                if ["SOTTO_DATA_DIR", "SOTTO_CONFIG_DIR"]
-                    .iter()
-                    .any(|key| std::env::var_os(key).is_some())
-                {
-                    return Err("data_dir_required");
-                }
-                (
-                    dirs::config_dir().ok_or("config_unavailable")?.join(ID),
-                    dirs::data_local_dir()
-                        .ok_or("history_unavailable")?
-                        .join(ID),
-                )
-            };
+        let (config_dir, data_dir) = if let Some(dir) = dir.cloned().or_else(portable_profile_dir) {
+            (dir.clone(), dir)
+        } else {
+            // A development override may point to a database with a different retention policy.
+            if ["SOTTO_DATA_DIR", "SOTTO_CONFIG_DIR"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some())
+            {
+                return Err("data_dir_required");
+            }
+            (
+                dirs::config_dir().ok_or("config_unavailable")?.join(ID),
+                dirs::data_local_dir()
+                    .ok_or("history_unavailable")?
+                    .join(ID),
+            )
+        };
         let bytes =
             std::fs::read(config_dir.join("config.json")).map_err(|_| "config_unavailable")?;
         let config = serde_json::from_slice::<Value>(&bytes)
@@ -89,7 +103,8 @@ fn command() -> Command {
                     .required(true),
             )
     };
-    Command::new("sottoctl")
+    Command::new("sotto")
+        .bin_name("sotto")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Inspect local Sotto data. Results are UTF-8 JSON.")
         .arg(data_dir.clone())

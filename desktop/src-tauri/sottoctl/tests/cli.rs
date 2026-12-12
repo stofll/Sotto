@@ -74,6 +74,55 @@ fn insert(db: &Connection, id: i64, time: i64, raw: &str, model: &str) {
 }
 
 #[test]
+fn help_and_version_use_the_public_command_name() {
+    let p = Profile::new(json!({}));
+    for (args, expected) in [
+        (vec!["--help"], "Usage: sotto "),
+        (vec!["history", "--help"], "Usage: sotto history "),
+        (
+            vec!["--version"],
+            concat!("sotto ", env!("CARGO_PKG_VERSION")),
+        ),
+    ] {
+        let out = p.run(&args);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn portable_cli_in_bin_uses_the_app_profile_unless_overridden() {
+    let root = tempdir().unwrap();
+    let bin = root.path().join("bin");
+    let data = root.path().join("data");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&data).unwrap();
+    fs::write(root.path().join("portable.flag"), "").unwrap();
+    let cli = bin.join("sotto.exe");
+    fs::copy(env!("CARGO_BIN_EXE_sottoctl"), &cli).unwrap();
+    let mut command = Command::new(cli);
+    // Block any fallback to the user's installed profile.
+    command.env("SOTTO_DATA_DIR", root.path()).arg("check");
+    let out = command.output().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"],
+        "config_unavailable"
+    );
+    let other = Profile::new(json!({}));
+    fs::write(data.join("config.json"), "{}").unwrap();
+    assert!(command.output().unwrap().status.success());
+    fs::remove_file(data.join("config.json")).unwrap();
+    let out = command
+        .arg("--data-dir")
+        .arg(other.0.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
 fn history_filters_retained_rows_before_limiting_and_never_searches_prompts() {
     let p = Profile::new(json!({"history_max_entries":3, "api_key":"PRIVATE"}));
     let t = now() - 60;
@@ -568,8 +617,8 @@ fn personal_terms_can_enable_fuzzy_correction_of_a_builtin_spelling() {
 #[test]
 fn internal_draft_id_does_not_conflict_with_saved_sets() {
     let p = Profile::new(json!({"text_formatting":{"dictionary_sets":[
-        {"id":"sottoctl-draft","name":"One","enabled":true,"words":["Manual"]},
-        {"id":"sottoctl-draft-1","name":"Two","enabled":false,"words":[]}
+        {"id":"sotto-draft","name":"One","enabled":true,"words":["Manual"]},
+        {"id":"sotto-draft-","name":"Two","enabled":false,"words":[]}
     ]}}));
     p.ok(&["preview", "--word", "GitHub", "--text", "гедхаб"]);
     p.error(

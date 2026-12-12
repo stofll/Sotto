@@ -388,6 +388,14 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo build --locked --verbose
 
+      - name: Build and run the standalone CLI
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        working-directory: desktop
+        shell: bash
+        run: |
+          pnpm build:cli
+          ./src-tauri/target/debug/bin/sotto --version
+
       - name: Verify compiled Whisper CPU baseline
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         run: node scripts/check-ggml-baseline.mjs desktop/src-tauri/target

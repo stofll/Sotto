@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-// sottoctl uses the static catalog for language selection without the model
+// The CLI uses the static catalog for language selection without the model
 // cache, runtime or Tauri commands. Tauri sets cfg(desktop) for the app.
 #[cfg(desktop)]
 use sha2::Digest;

@@ -1,20 +1,45 @@
 # Sotto command line
 
-`sottoctl` is a local console tool for reviewing saved dictations and testing dictionary changes. It runs without opening Sotto, loading a speech model, sending telemetry or contacting a provider. The desktop installers do not install it or add it to PATH.
+`sotto` is a local console tool for reviewing saved dictations and testing dictionary changes. It runs without opening the desktop app, loading a speech model, sending telemetry or contacting a provider. Agents can follow the [repository skill](../skills/sotto-history/SKILL.md).
 
 ## Build and try it
 
-Use the [pinned Rust toolchain](../rust-toolchain.toml) and the [native compiler for your platform](development.md#prerequisites). Run these commands from the repository root.
+The desktop installers do not include the CLI. Use the project's [Rust, Node.js, pnpm and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
 
 ```sh
-cd desktop/src-tauri
-cargo build --locked -p sottoctl
-./target/debug/sottoctl --help
+cd desktop
+pnpm build:cli
 ```
 
-The executable is `target/debug/sottoctl.exe` on Windows x64 and `target/debug/sottoctl` on macOS arm64. The commands below use the same working directory. The [agent instructions](../skills/sotto-history/SKILL.md) can be used directly from this checkout.
+The build prints the path to the standalone executable. From `desktop`, run `.\src-tauri\target\debug\bin\sotto.exe --help` in Windows PowerShell or `./src-tauri/target/debug/bin/sotto --help` on macOS. For an optimized build, use `pnpm build:cli --release` and replace `debug` with `release` in the paths below.
 
-By default, the tool uses the current user's [settings and local database](privacy.md#where-data-is-stored). On Windows, a `portable.flag` beside **sottoctl.exe** selects the adjacent `data` folder. For a separate portable copy, pass its data folder explicitly.
+### Use the short command
+
+`PATH` lists the folders your shell searches for commands. The build leaves it unchanged. You can use the full executable path in every example.
+
+To type `sotto` from any directory, add just the CLI's `bin` folder for the current terminal session. Closing the terminal undoes the change.
+
+In PowerShell, from `desktop` on Windows x64, check that `Get-Command` points to `bin\sotto.exe`.
+
+```powershell
+$env:Path = (Resolve-Path .\src-tauri\target\debug\bin).Path + ';' + $env:Path
+(Get-Command sotto).Source
+sotto --help
+```
+
+Keep the desktop app's folder off `PATH`. Windows normally treats `Sotto.exe` and `sotto.exe` as the same name. When using `cmd.exe` inside the desktop app's folder, specify the full CLI path because `cmd.exe` searches the current directory first.
+
+On macOS arm64, from `desktop`, use the following in zsh or bash.
+
+```sh
+export PATH="$PWD/src-tauri/target/debug/bin:$PATH"
+command -v sotto
+sotto --help
+```
+
+### Choose a profile
+
+By default, the tool uses the current user's [settings and local database](privacy.md#where-data-is-stored). For a portable Windows copy, put the CLI in `bin\sotto.exe` under the folder containing `Sotto.exe` and `portable.flag`. The CLI looks for the marker beside itself first, then one level up if it runs from a folder named `bin`. It reads `data` next to the selected marker.
 
 Use `--data-dir DIR` once, either before or after the command, to read both `config.json` and `sotto.db` from one directory. Repeated selectors are rejected and there is no fallback to another profile. With a development override (`SOTTO_DATA_DIR` or the old `SOTTO_CONFIG_DIR`) and no portable marker, specify this directory explicitly so the database and retention settings stay together.
 
@@ -23,7 +48,7 @@ For an isolated trial, use a fresh directory with a UTF-8 `config.json` containi
 ```powershell
 $demo = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
 Set-Content -LiteralPath (Join-Path $demo 'config.json') -Value '{}' -Encoding ASCII
-./target/debug/sottoctl --data-dir $demo preview --word GitHub --text "открой гедхаб"
+sotto --data-dir $demo preview --word GitHub --text "открой гедхаб"
 ```
 
 ## Read history
@@ -31,9 +56,9 @@ Set-Content -LiteralPath (Join-Path $demo 'config.json') -Value '{}' -Encoding A
 Only run a history query for the requested period and subject. The results can contain sensitive text. An agent, terminal log or shell history may retain arguments and output even though the CLI itself works locally.
 
 ```sh
-./target/debug/sottoctl history --since 7d --search "гедхаб" --limit 5
-./target/debug/sottoctl history --since 24h --model gigaam-v4 --limit 10
-./target/debug/sottoctl history --since 1767225600 --until 1767312000 --limit 3
+sotto history --since 7d --search "гедхаб" --limit 5
+sotto history --since 24h --model gigaam-v4 --limit 10
+sotto history --since 1767225600 --until 1767312000 --limit 3
 ```
 
 History uses the application's read-only SQLite connection and applies retention limits before filtering. It never creates or migrates a database. Results are ordered by timestamp and then ID, newest first. An empty match returns `entries: []`.
@@ -51,10 +76,10 @@ The CLI omits prompt, pipeline, recording and credential fields. It returns `nul
 ## Inspect and test dictionaries
 
 ```sh
-./target/debug/sottoctl dictionaries
-./target/debug/sottoctl dictionaries --set development --search GitHub
-./target/debug/sottoctl check
-./target/debug/sottoctl check --set development --text "открой гедхаб"
+sotto dictionaries
+sotto dictionaries --set development --search GitHub
+sotto check
+sotto check --set development --text "открой гедхаб"
 ```
 
 `dictionaries` lists set IDs, names, activation and term counts. Built-in sets use stable IDs and a null name. Use the displayed ID with `--set` to list terms, including disabled sets. A personal ID that collides with a preset or already starts with `personal:` gets a `personal:` prefix in the CLI only. Both lists return up to 100 items with a `total`. Use `--offset 100` for the next page.
@@ -64,9 +89,9 @@ The CLI omits prompt, pipeline, recording and credential fields. It returns `nul
 ## Compare a change
 
 ```sh
-./target/debug/sottoctl preview --word GitHub --text "открой гедхаб" --text "у дома"
-./target/debug/sottoctl preview --find "опен код" --replace OpenCode --text "запусти опен код"
-./target/debug/sottoctl preview --word GitHub --id 123 --id 456
+sotto preview --word GitHub --text "открой гедхаб" --text "у дома"
+sotto preview --find "опен код" --replace OpenCode --text "запусти опен код"
+sotto preview --word GitHub --id 123 --id 456
 ```
 
 Replace the example IDs with IDs from an authorized history query. Supply up to ten `--id` values or up to ten `--text` samples. A missing, expired or empty original stops the entire request. Inputs and outputs over 16,000 characters are rejected. Using IDs keeps the raw transcript out of shell arguments.
@@ -82,8 +107,8 @@ When there are no structured rules, checking or proposing a replacement uses the
 `draft` writes a new `.json` file. Choose a private destination outside the repository. These PowerShell examples use the temporary directory.
 
 ```powershell
-./target/debug/sottoctl draft --word GitHub --out (Join-Path $env:TEMP 'sotto-names.json')
-./target/debug/sottoctl draft --find "опен код" --replace OpenCode --out (Join-Path $env:TEMP 'sotto-rules.json')
+sotto draft --word GitHub --out (Join-Path $env:TEMP 'sotto-names.json')
+sotto draft --find "опен код" --replace OpenCode --out (Join-Path $env:TEMP 'sotto-rules.json')
 ```
 
 The file contains only the proposed addition. The command refuses to overwrite an existing destination or write to `config.json`. Desktop settings writes are synchronized within the application process. Keeping CLI changes in separate import files lets the editor reconcile them with the current settings and any manual changes.
