@@ -110,12 +110,7 @@ fn hotkey_from(config: &Config) -> String {
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
 }
 
-/// Speech language actually in force when `language` has not been saved yet.
-///
-/// Mirrors the Settings picker (`LanguageSection.tsx`) and onboarding: an
-/// explicit non-empty `language` always wins; otherwise fall back to the
-/// selected model's first language if it cannot serve Russian, then to `"en"`
-/// when the interface is English, and `"ru"` by default.
+/// Keep local formatting in sync with the language shown in Settings.
 pub fn effective_language(config: &Value) -> String {
     if let Some(lang) = config
         .get("language")
@@ -125,11 +120,10 @@ pub fn effective_language(config: &Value) -> String {
     {
         return lang.to_string();
     }
-    let preferred = if config.get("ui_language").and_then(Value::as_str) == Some("en") {
-        "en"
-    } else {
-        "ru"
-    };
+    let preferred = crate::ui_text::interface_language(config);
+    if cloud_pipeline(config) {
+        return preferred.to_string();
+    }
     if let Some(model) = config.get("model").and_then(Value::as_str) {
         if let Some(languages) = crate::model::model_languages(model) {
             if !languages.contains(&preferred) {
@@ -1942,17 +1936,27 @@ mod tests {
 
     #[test]
     fn effective_language_resolves_fresh_install_defaults_and_preserves_explicit_choice() {
-        assert_eq!(effective_language(&json!({})), "ru");
-        assert_eq!(effective_language(&json!({"model": "gigaam-v4"})), "ru");
+        assert_eq!(effective_language(&json!({"ui_language":"ru"})), "ru");
+        assert_eq!(
+            effective_language(&json!({"ui_language":"ru","model": "gigaam-v4"})),
+            "ru"
+        );
         assert_eq!(
             effective_language(&json!({"ui_language": "en", "model": "gigaam-v4"})),
             "en"
         );
         assert_eq!(effective_language(&json!({"model": "small.en"})), "en");
-        assert_eq!(
-            effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),
-            "ru"
-        );
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            assert_eq!(
+                effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),
+                "ru"
+            );
+            assert_eq!(
+                effective_language(&json!({"ui_language": "ru", "model": "sense-voice"})),
+                "zh"
+            );
+        }
         assert_eq!(
             effective_language(&json!({"ui_language": "en", "language": "ru"})),
             "ru"
@@ -1960,6 +1964,7 @@ mod tests {
         assert_eq!(effective_language(&json!({"language": "auto"})), "auto");
 
         let fresh = json!({
+            "ui_language": "ru",
             "model": "gigaam-v4",
             "text_formatting": { "normalize_dimensions": true }
         });
@@ -1968,6 +1973,28 @@ mod tests {
         assert_eq!(
             crate::formatter::format_with_config_value(&resolved, "на площади 47 на 35 мм"),
             "На площади 47 х 35 мм."
+        );
+    }
+
+    #[test]
+    fn cloud_formatting_ignores_dormant_model_language() {
+        let config = json!({"ui_language":"ru", "model":"small.en",
+            "ai_processing":{"pipeline_mode":"cloud"}, "text_formatting":{"normalize_dimensions":true}});
+        assert_eq!(
+            crate::formatter::format_with_config_value(
+                &with_effective_language(&config),
+                "47 на 35 мм"
+            ),
+            "47 х 35 мм."
+        );
+    }
+
+    #[test]
+    fn missing_language_follows_system_interface_locale() {
+        let config = json!({});
+        assert_eq!(
+            effective_language(&config),
+            crate::ui_text::interface_language(&config)
         );
     }
 }

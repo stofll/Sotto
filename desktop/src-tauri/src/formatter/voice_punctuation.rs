@@ -9,7 +9,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static SPOKEN_PERIOD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<lead>[ \t]*[,;:]?[ \t]*)\bточка\b(?P<trail>[ \t]*[.,;:]?)")
+    Regex::new(r"(?i)(?P<lead>[ \t]*[,;:]?[ \t]*)\bточка\b(?P<trail>[ \t]*[.,;:!?…]*)")
         .expect("valid spoken period pattern")
 });
 

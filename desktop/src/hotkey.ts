@@ -56,8 +56,23 @@ export function mouseTriggerToken(button: number, nativeSupported = supportsNati
   return null;
 }
 
+const nativeTriggers = {
+  rctrl: ["rctrl", "rightctrl", "rightcontrol", "controlright"],
+  ralt: ["ralt", "rightalt", "roption", "rightoption", "altright"],
+  rcmd: ["rcmd", "rightcmd", "rightcommand", "rightmeta", "rightsuper", "metaright"],
+  mousemiddle: ["mousemiddle", "middleclick", "mouse3"],
+  mouse4: ["mouse4", "mouseback", "xbutton1"],
+  mouse5: ["mouse5", "mouseforward", "xbutton2"],
+};
+
+export function nativeTrigger(hotkey: string) {
+  const token = hotkey.trim().toLowerCase();
+  return (Object.keys(nativeTriggers) as Array<keyof typeof nativeTriggers>)
+    .find((key) => nativeTriggers[key].includes(token));
+}
+
 export function isNativeTrigger(hotkey: string): boolean {
-  return /^(rctrl|rightctrl|rightcontrol|controlright|ralt|rightalt|roption|rightoption|altright|rcmd|rightcmd|rightcommand|rightmeta|rightsuper|metaright|mousemiddle|middleclick|mouse3|mouse4|mouseback|xbutton1|mouse5|mouseforward|xbutton2)$/i.test(hotkey.trim());
+  return nativeTrigger(hotkey) !== undefined;
 }
 
 function splitCombo(keys: Iterable<string>, canonical: boolean): string {
@@ -94,14 +109,12 @@ export function hotkeyParts(hotkey?: string, macos = isMacOS()): string[] {
   const labels: Record<string, string> = {
     ctrl: "Ctrl", control: "Ctrl", shift: "Shift", alt: "Alt",
     win: "Win", cmd: superLabel, super: superLabel,
-    rctrl: "Right Ctrl", rightctrl: "Right Ctrl", rightcontrol: "Right Ctrl", controlright: "Right Ctrl",
-    ralt: rightAltLabel, rightalt: rightAltLabel, roption: rightAltLabel, rightoption: rightAltLabel, altright: rightAltLabel,
-    rcmd: "Right Cmd", rightcmd: "Right Cmd", rightcommand: "Right Cmd", rightmeta: "Right Cmd", rightsuper: "Right Cmd", metaright: "Right Cmd",
-    mousemiddle: "Mouse Middle", middleclick: "Mouse Middle", mouse3: "Mouse Middle",
-    mouse4: "Mouse 4", mouseback: "Mouse 4", xbutton1: "Mouse 4",
-    mouse5: "Mouse 5", mouseforward: "Mouse 5", xbutton2: "Mouse 5",
+    rctrl: "Right Ctrl", ralt: rightAltLabel, rcmd: "Right Cmd",
+    mousemiddle: "Mouse Middle", mouse4: "Mouse 4", mouse5: "Mouse 5",
     space: "Space", enter: "Enter", esc: "Esc", tab: "Tab",
   };
+  const trigger = hotkey && nativeTrigger(hotkey);
+  if (trigger) return [labels[trigger]];
   return (hotkey || defaultHotkey(macos)).split("+").map((part) => labels[part.trim().toLowerCase()] ?? part.trim().toUpperCase()).filter(Boolean);
 }
 

@@ -34,6 +34,14 @@ pub fn set_from_config(config: &Value) {
     LOCALE.store(locale, Ordering::Relaxed);
 }
 
+pub(crate) fn interface_language(config: &Value) -> &'static str {
+    if resolve_locale(config, system_locale().as_deref()) == EN {
+        "en"
+    } else {
+        "ru"
+    }
+}
+
 fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
     match config.get(CONFIG_KEY).and_then(Value::as_str) {
         Some("en") => EN,
@@ -67,13 +75,23 @@ fn system_locale() -> Option<String> {
 
 #[cfg(not(windows))]
 fn system_locale() -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| {
             std::env::var(key)
                 .ok()
                 .filter(|value| !value.trim().is_empty())
-        })
+        });
+    // Finder-launched applications may have no POSIX locale environment.
+    #[cfg(target_os = "macos")]
+    if locale.is_none() {
+        return objc2_foundation::NSLocale::preferredLanguages()
+            .to_vec()
+            .into_iter()
+            .map(|tag| tag.to_string())
+            .find(|tag| matches!(tag.split(['-', '_']).next(), Some("en" | "ru")));
+    }
+    locale
 }
 
 /// Translate a string. The key is the Russian original.
@@ -214,6 +232,29 @@ fn en(key: &str) -> Option<&'static str> {
         "В поле поиска есть повторяющиеся варианты." => "The search field contains duplicate variants.",
         "Текст поиска совпадает с заменой." => "The search text and replacement are identical.",
         "Не удалось проверить правила замены." => "Could not validate the replacement rules.",
+        "копирование" => "Copy",
+        "вставка" => "Paste",
+        "вырезание" => "Cut",
+        "отмена действия" => "Undo",
+        "выделение всего текста" => "Select All",
+        "сохранение" => "Save",
+        "открытие файла" => "Open",
+        "новый документ или окно" => "New document or window",
+        "печать" => "Print",
+        "поиск" => "Find",
+        "новая вкладка" => "New tab",
+        "закрытие вкладки или окна" => "Close tab or window",
+        "обновление страницы" => "Reload",
+        "повтор действия" => "Redo",
+        "переключение приложений" => "Switch applications",
+        "блокировка экрана" => "Lock screen",
+        "диспетчер задач" => "Task Manager",
+        "выход из приложения" => "Quit application",
+        "скрытие приложения" => "Hide application",
+        "сворачивание окна" => "Minimize window",
+        "поиск Spotlight" => "Spotlight search",
+        "принудительное завершение приложения" => "Force Quit",
+        "Сочетание занято командой «{action}». Выберите другое." => "This shortcut is used for {action}. Choose another.",
         "Right Command доступен только на macOS." => "Right Command is only available on macOS.",
         "Правые модификаторы и кнопки мыши поддерживаются на Windows и macOS." => {
             "Right-side modifiers and mouse buttons are supported on Windows and macOS."

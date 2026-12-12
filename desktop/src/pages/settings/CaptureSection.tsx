@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { invoke } from "../../bridge";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { Segmented } from "../../components/Shell";
 import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";
-import { t } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import {
   canonicalHotkeyCombo,
   DEFAULT_HOTKEY,
+  defaultHotkey,
   dependsOnNumLock,
   formatHotkeyCombo,
   hotkeyParts,
@@ -14,18 +16,36 @@ import {
   isMacOS,
   isNativeTrigger,
   mouseTriggerToken,
+  nativeTrigger,
   normalizeHotkeyKey,
   standaloneRightModifierToken,
   supportsNativeTriggers,
 } from "../../hotkey";
 import type { ConfigChanged } from "./controls";
 
-function hotkeyLabel(hotkey: string | undefined, fallback: string) {
-  return hotkeyParts(hotkey || fallback);
+function holdWarning(hotkey: string) {
+  const trigger = nativeTrigger(hotkey);
+  return trigger?.startsWith("r")
+    ? t("Запись начнётся сразу при нажатии {key}, даже если вы используете эту клавишу в сочетании с другими.", { key: hotkeyParts(hotkey)[0] })
+    : "";
 }
 
-export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChanged }: {
+function assignmentWarning(hotkey: string, hold: boolean) {
+  const trigger = nativeTrigger(hotkey);
+  switch (trigger) {
+    case "mousemiddle": return t("Средняя кнопка будет запускать диктовку. Открывать ссылки и закрывать вкладки этой кнопкой больше не получится.");
+    case "mouse4": return t("Mouse 4 будет запускать диктовку. Переход назад этой кнопкой перестанет работать.");
+    case "mouse5": return t("Mouse 5 будет запускать диктовку. Переход вперёд этой кнопкой перестанет работать.");
+  }
+  const altGr = trigger === "ralt" && !isMacOS()
+    ? t("На некоторых раскладках Right Alt работает как AltGr. При вводе специальных символов возможен случайный запуск диктовки.")
+    : "";
+  return [altGr, hold && holdWarning(hotkey)].filter(Boolean).join(" ");
+}
+
+export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY, onConfigChanged }: {
   hotkey?: string;
+  recordingMode?: string;
   fallback?: string;
   onConfigChanged: ConfigChanged;
 }) {
@@ -44,16 +64,23 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
     if (!editing) setValue(hotkey || fallback);
   }, [hotkey, fallback, editing]);
 
-  // Reject macOS shortcuts needed to leave or hide the app before calling
-  // the native `validate_hotkey` command.
-  const RESERVED = new Set([
-    "cmd+q",
-    "cmd+w",
-    "cmd+h",
-    "cmd+m",
-    "cmd+space",
-    "ctrl+cmd+q",
-  ]);
+  const field = useRef<HTMLInputElement>(null);
+  const validated = useRef<string | null>(null);
+  const [savedError, setSavedError] = useState("");
+  const locale = useLocale();
+
+  // A manually edited or older binding can be refused before the window mounts.
+  useEffect(() => {
+    setSavedError("");
+    if (!hotkey?.includes("+") || validated.current === hotkey) return;
+    const combo = canonicalHotkeyCombo(hotkey);
+    if (combo === canonicalHotkeyCombo(defaultHotkey(true)) || combo === canonicalHotkeyCombo(defaultHotkey(false))) return;
+    let disposed = false;
+    void invoke("validate_hotkey", { hotkey }).catch((e: Error) => {
+      if (!disposed) setSavedError(e.message);
+    });
+    return () => { disposed = true; };
+  }, [hotkey, locale]);
 
   function cancelRecording() {
     pressedRef.current = new Set();
@@ -66,29 +93,27 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
     if (savingRef.current) return;
     setError(null);
     if (!combo) return;
-    if (RESERVED.has(canonicalHotkeyCombo(combo))) {
-      const pretty = combo.split("+").join(" + ");
-      setError(t("Комбинация {p0} зарезервирована системой. Выберите другую.", { p0: pretty }));
-      cancelRecording();
-      return;
-    }
     // Update the text input immediately so the user sees what we caught.
     setValue(combo);
     cancelRecording();
     savingRef.current = true;
     setSaving(true);
     try {
-      await tauriInvoke("validate_hotkey", { hotkey: combo });
+      await invoke("validate_hotkey", { hotkey: combo });
+      const warning = assignmentWarning(combo, recordingMode === "push_to_talk");
+      if (warning && !await confirmAction(warning, { label: t("Назначить") })) return;
+      validated.current = combo;
       // One backend transaction registers and persists the binding, restoring
       // the previous shortcut if saving fails. The caller displays save errors.
       const saved = await onConfigChanged({ hotkey: combo });
       if (!saved) return;
       setEditing(false);
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       savingRef.current = false;
       setSaving(false);
+      requestAnimationFrame(() => field.current?.focus());
     }
   }
 
@@ -218,12 +243,17 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
         <div className="hotkey-edit" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <input
             className="field mono"
+            ref={field}
             data-testid="hotkey-input"
             aria-label={t("Горячая клавиша")}
             value={value}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => { setError(null); setValue(e.target.value); }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void commit(value);
+              if (e.key === "Enter") {
+                // Do not let the same Enter activate the dialog's focused Cancel button.
+                e.preventDefault();
+                if (!e.repeat) void commit(value);
+              }
               if (!savingRef.current && e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) { cancelRecording(); setEditing(false); }
             }}
             autoFocus
@@ -270,7 +300,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
             </span>
           </div>
         )}
-        {error && <div style={{ color: "var(--err)", font: "500 11px/1.4 var(--font-sans)" }}>{error}</div>}
+        {error && <div role="alert" style={{ color: "var(--err)", font: "500 11px/1.4 var(--font-sans)" }}>{error}</div>}
       </div>
     );
   }
@@ -280,17 +310,18 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
     <>
       <div className="hotkey-display">
         <div className="hotkey-display__keys">
-          {hotkeyLabel(shown, fallback).map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
+          {hotkeyParts(shown).map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
         </div>
         <Hint text={t("Изменить")}>
           <button
             className="btn btn--ghost hotkey-display__edit"
             type="button"
             aria-label={t("Изменить")}
-            onClick={() => { setValue(shown); setEditing(true); }}
+            onClick={() => { setError(savedError || null); setValue(shown); setEditing(true); }}
           ><Icon name="pencil" size={13}/></button>
         </Hint>
       </div>
+      {savedError && <p className="hotkey-display__note" role="alert">{savedError}</p>}
       {import.meta.env.TAURI_ENV_PLATFORM === "windows" && dependsOnNumLock(shown) && (
         <p className="hotkey-display__note">{t("Срабатывает при включённом NumLock")}</p>
       )}
@@ -301,7 +332,7 @@ export function HotkeyDisplay({ hotkey, fallback = DEFAULT_HOTKEY, onConfigChang
   );
 }
 
-export function RecordingModeSegmented({ value, onConfigChanged }: { value: string; onConfigChanged: ConfigChanged }) {
+export function RecordingModeSegmented({ value, hotkey, onConfigChanged }: { value: string; hotkey?: string; onConfigChanged: ConfigChanged }) {
   const normalized = value === "push_to_talk" ? "push_to_talk" : "toggle";
   return (
     <div className="capture-row__recording-mode">
@@ -311,7 +342,12 @@ export function RecordingModeSegmented({ value, onConfigChanged }: { value: stri
           { value: "toggle", label: t("Переключать"), icon: "refresh" },
           { value: "push_to_talk", label: t("Удерживать"), icon: "mic" },
         ]}
-        onChange={(next) => void onConfigChanged({ recording_mode: next as "toggle" | "push_to_talk" })}
+        onChange={async (next) => {
+          if (next === normalized) return;
+          const warning = next === "push_to_talk" && hotkey && holdWarning(hotkey);
+          if (warning && !await confirmAction(warning, { label: t("Включить удержание") })) return;
+          await onConfigChanged({ recording_mode: next as "toggle" | "push_to_talk" });
+        }}
       />
     </div>
   );

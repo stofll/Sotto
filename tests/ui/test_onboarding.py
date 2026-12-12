@@ -965,3 +965,20 @@ def test_onboarding_layout_and_keyboard_focus(
                 else ("Дальше" if locale == "ru" else "Next"),
                 exact=True,
             ).click()
+
+
+def test_hotkey_warning_in_onboarding(app, page):
+    ui = first_run(app, step=2, config={"recording_mode": "push_to_talk"})
+    page.locator(".hotkey-display__edit").click()
+    field = page.get_by_test_id("hotkey-input")
+    field.fill("ControlRight")
+    field.press("Enter")
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("Right Ctrl")
+    dialog.get_by_role("button", name="Отмена").click()
+    expect(field).to_be_focused()
+    field.fill("Mouse3")
+    field.press("Enter")
+    expect(dialog).to_contain_text("Средняя кнопка")
+    dialog.get_by_role("button", name="Назначить").click()
+    ui.saved("hotkey", "Mouse3")

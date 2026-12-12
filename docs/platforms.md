@@ -24,6 +24,16 @@ Platform-specific prerequisites, permissions, and the commands contributors shou
 - Microphone capture, global shortcuts, clipboard access, and accessibility behavior are platform-specific. Report a problem with OS version, hardware, app version, and exact reproduction steps.
 - Standalone right-side modifiers (`Right Ctrl`, `Right Alt`/`Right Option`, and `Right Cmd` on macOS) and extra mouse buttons (`Middle`, `Mouse 4`, `Mouse 5`) are supported on Windows and macOS, and are not supported on Linux. Windows uses Raw Input for right-side modifiers and a low-level mouse hook when an extra mouse button is bound; macOS uses `CGEventTap` and requires Accessibility permission.
 
+## Dictation shortcuts
+
+Choose **Shortcut** in Settings or during first launch. Type a shortcut or record it. If Sotto rejects a shortcut, the previous binding stays active. If an older or manually edited configuration contains a blocked shortcut, Sotto leaves it unregistered and shows the reason in Settings. Choose another shortcut to resume hotkey recording.
+
+Sotto protects common editing and application commands. On Windows and Linux this includes Ctrl with C, V, X, Z, Y, A, S, O, N, P, F, T, W or R, plus Alt+Tab and Alt+F4. Windows also protects Ctrl+Shift+Esc and Win+L. On macOS the protected combinations are Cmd with C, V, X, Z, A, S, O, N, P, F, T, W, R, Tab, Q, H, M or Space, plus Cmd+Shift+Z, Cmd+Option+Esc and Cmd+Ctrl+Q.
+
+You can still assign F1–F24, including F5 and F11, and supported numpad keys. Other applications may lose their usual action while Sotto owns a global shortcut.
+
+Sotto asks for confirmation before taking over a middle or side mouse button. The button then controls dictation instead of opening links, closing tabs or navigating back and forward. On Windows, Right Alt can conflict with AltGr. In push-to-talk mode a standalone right modifier starts recording immediately, even when pressed as part of another shortcut.
+
 ## Trying the Linux packages
 
 Open [Sotto releases](https://github.com/stofll/Sotto/releases) and download the Debian package or AppImage labeled **Experimental Linux x86_64**. Pre-release testing on `main` also uses the seven-day `sotto-linux-x86_64` artifact from the manual Linux package workflow.

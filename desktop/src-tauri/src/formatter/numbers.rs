@@ -871,9 +871,9 @@ fn following_dimension_unit(
     tokens: &[Token],
     end: usize,
     allow_comma_pause: bool,
-) -> Option<(usize, Unit)> {
-    if let Some(found) = following_unit(text, tokens, end) {
-        return Some(found);
+) -> Option<(usize, Unit, bool)> {
+    if let Some((end, unit)) = following_unit(text, tokens, end) {
+        return Some((end, unit, false));
     }
     if !allow_comma_pause {
         return None;
@@ -883,7 +883,7 @@ fn following_dimension_unit(
     if comma_pause(gap) && !attached(text, next) {
         unit(&next.word)
             .filter(|unit| unit.length)
-            .map(|unit| (end + 1, unit))
+            .map(|unit| (end + 1, unit, true))
     } else {
         None
     }
@@ -1186,7 +1186,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
         values.push(value);
         cursor = end;
         last_has_unit = false;
-        if let Some((end, next_unit)) =
+        if let Some((end, next_unit, paused)) =
             following_dimension_unit(text, tokens, cursor, values.len() >= 2)
         {
             if !next_unit.length
@@ -1194,6 +1194,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
             {
                 return None;
             }
+            comma_pause_in_chain |= paused;
             common_unit = Some(next_unit);
             last_has_unit = true;
             cursor = end;
@@ -1255,7 +1256,9 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     };
     if values.len() < 2
         || (from_to && (values.len() == 2 || !size_cue))
-        || (comma_pause_in_chain && (!last_has_unit || comparative_follows(text, tokens, cursor)))
+        || (comma_pause_in_chain && (!last_has_unit
+            || preceded_by_range_preposition(text, tokens, start)
+            || comparative_follows(text, tokens, cursor)))
         || (common_unit.is_some() && !last_has_unit)
         // A joined token needs an explicit length unit in the same chain.
         || (common_unit.is_none() && (has_joined_axis || !size_cue))

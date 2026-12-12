@@ -620,3 +620,38 @@ fn large_rule_list_preserves_chaining_and_protection() {
         "Проверка ГАММА и TERM_1234.",
     );
 }
+
+#[test]
+fn pause_before_unit_preserves_deltas_and_ranges() {
+    let config = json!({"language":"ru", "text_formatting":{"normalize_dimensions":true}});
+    assert_pipeline(&config, "узел 5 на 2, мм меньше", "Узел 5 на 2, мм меньше.");
+    assert_pipeline(&config, "от 2 до 5 на 2, мм", "От 2 до 5 на 2, мм.");
+    assert_pipeline(&config, "на площади 47 на 35, мм", "На площади 47 х 35 мм.");
+}
+
+#[test]
+fn template_survives_nested_rule() {
+    for replacement in ["FLAIR", "длинный термин"] {
+        let config = json!({"language":"ru", "replacement_rules":[
+            {"id":"tpl","find":"протокол","replace":"заключение\n  флейр без изменений","kind":"template"},
+            {"id":"term","find":"флейр","replace":replacement}
+        ]});
+        let expected = format!("заключение\n  {replacement} без изменений");
+        assert_eq!(
+            format_transcription_with_config_value(&config, "протокол"),
+            expected
+        );
+        assert_eq!(
+            preview_format("протокол", &config).unwrap().formatted,
+            expected
+        );
+    }
+}
+
+#[test]
+fn spoken_period_overrides_recognizer_marks() {
+    let config = json!({"language":"ru","text_formatting":{"voice_punctuation":true}});
+    for mark in ["!", "?", "…", "...", "?!"] {
+        assert_pipeline(&config, &format!("всё точка{mark} дальше"), "Всё. Дальше.");
+    }
+}

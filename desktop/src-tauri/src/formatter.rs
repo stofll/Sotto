@@ -823,22 +823,27 @@ fn apply_one_replacement(
     if !template_spans.is_empty() {
         let mut updated = Vec::with_capacity(template_spans.len());
         for span in template_spans.drain(..) {
-            let mut shift: isize = 0;
-            let mut touched = false;
+            // Map both boundaries through the same ordered edits. A replacement
+            // crossing a boundary belongs only to the rule that produced it.
+            let mut start = span.start;
+            let mut end = span.end;
             for &(orig_start, orig_end, new_start, new_end) in &edits {
-                if orig_end <= span.start {
-                    shift += (new_end - new_start) as isize - (orig_end - orig_start) as isize;
-                } else if orig_start < span.end {
-                    touched = true;
+                if orig_start >= span.end {
                     break;
                 }
-            }
-            if !touched {
-                let start = (span.start as isize + shift).max(0) as usize;
-                let end = (span.end as isize + shift).max(start as isize) as usize;
-                if end <= out.len() {
-                    updated.push(start..end);
+                if orig_end <= span.start {
+                    start = new_end + (span.start - orig_end);
+                } else if orig_start < span.start {
+                    start = new_end;
                 }
+                if orig_end > span.end {
+                    end = new_start;
+                    break;
+                }
+                end = new_end + (span.end - orig_end);
+            }
+            if start < end {
+                updated.push(start..end);
             }
         }
         *template_spans = updated;

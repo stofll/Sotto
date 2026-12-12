@@ -28,7 +28,77 @@ pub fn parse_binding(hotkey: &str) -> Result<ParsedBinding, String> {
             return Ok(ParsedBinding::Native(trigger));
         }
     }
-    parse(hotkey).map(ParsedBinding::Shortcut)
+    let spec = parse(hotkey)?;
+    check_reserved(&spec, std::env::consts::OS)?;
+    Ok(ParsedBinding::Shortcut(spec))
+}
+
+// Match exact modifier sets so adding a modifier still permits custom chords.
+fn check_reserved(spec: &HotkeySpec, os: &str) -> Result<(), String> {
+    use crate::ui_text::t;
+    let mac = os == "macos";
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let meta = Modifiers {
+        meta: true,
+        ..Default::default()
+    };
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let primary = if mac { meta } else { ctrl };
+    let action = match (os, spec.key.as_str(), spec.mods) {
+        (_, key, m) if m == primary => match key {
+            "c" => t("копирование"),
+            "v" => t("вставка"),
+            "x" => t("вырезание"),
+            "z" => t("отмена действия"),
+            "a" => t("выделение всего текста"),
+            "s" => t("сохранение"),
+            "o" => t("открытие файла"),
+            "n" => t("новый документ или окно"),
+            "p" => t("печать"),
+            "f" => t("поиск"),
+            "t" => t("новая вкладка"),
+            "w" => t("закрытие вкладки или окна"),
+            "r" => t("обновление страницы"),
+            "y" if !mac => t("повтор действия"),
+            "tab" if mac => t("переключение приложений"),
+            "q" if mac => t("выход из приложения"),
+            "h" if mac => t("скрытие приложения"),
+            "m" if mac => t("сворачивание окна"),
+            "space" if mac => t("поиск Spotlight"),
+            _ => return Ok(()),
+        },
+        ("macos", "z", m)
+            if m == (Modifiers {
+                shift: true,
+                ..meta
+            }) =>
+        {
+            t("повтор действия")
+        }
+        ("macos", "q", m) if m == (Modifiers { ctrl: true, ..meta }) => t("блокировка экрана"),
+        ("macos", "esc" | "escape", m) if m == (Modifiers { alt: true, ..meta }) => {
+            t("принудительное завершение приложения")
+        }
+        ("windows", "esc" | "escape", m)
+            if m == (Modifiers {
+                shift: true,
+                ..ctrl
+            }) =>
+        {
+            t("диспетчер задач")
+        }
+        ("windows", "l", m) if m == meta => t("блокировка экрана"),
+        (_, "tab", m) if !mac && m == alt => t("переключение приложений"),
+        (_, "f4", m) if !mac && m == alt => t("выход из приложения"),
+        _ => return Ok(()),
+    };
+    Err(t("Сочетание занято командой «{action}». Выберите другое.").replace("{action}", &action))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -930,6 +1000,27 @@ mod tests {
     }
 
     #[test]
+    fn reserved_shortcuts_are_rejected_before_registration() {
+        let copy = if cfg!(target_os = "macos") {
+            " Super + C "
+        } else {
+            " Control + C "
+        };
+        assert!(validate_hotkey(copy.into()).is_err());
+        assert!(parse_binding(copy).is_err());
+        for allowed in [
+            "ctrl+alt+c",
+            "cmd+shift+space",
+            "ctrl+shift+space",
+            "f5",
+            "f11",
+            "numpad0",
+        ] {
+            assert!(validate_hotkey(allowed.into()).is_ok(), "{allowed}");
+        }
+    }
+
+    #[test]
     fn parse_binding_accepts_right_modifiers_and_extra_mouse_buttons() {
         for (raw, expected) in [
             ("rctrl", NativeTrigger::RightCtrl),
@@ -963,6 +1054,42 @@ mod tests {
                 validate_hotkey(rejected.to_string()).is_err(),
                 "{rejected} must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn reserved_shortcuts_are_platform_specific_and_exact() {
+        let reserved = |combo: &str, os: &str| check_reserved(&parse(combo).unwrap(), os).is_err();
+        for key in [
+            "c", "v", "x", "z", "a", "s", "o", "n", "p", "f", "t", "w", "r",
+        ] {
+            assert!(reserved(&format!("control+{key}"), "windows"));
+            assert!(reserved(&format!("cmd+{key}"), "macos"));
+            assert!(!reserved(&format!("ctrl+{key}"), "macos"));
+        }
+        for combo in [
+            "ctrl+y",
+            "alt+tab",
+            "alt+f4",
+            "shift+control+esc",
+            "ctrl+shift+escape",
+            "win+l",
+        ] {
+            assert!(reserved(combo, "windows"), "{combo}");
+            assert!(!reserved(combo, "macos"), "{combo}");
+        }
+        for combo in [
+            "shift+cmd+z",
+            "cmd+tab",
+            "cmd+q",
+            "cmd+h",
+            "cmd+m",
+            "cmd+space",
+            "alt+meta+escape",
+            "Super + Control + Q",
+        ] {
+            assert!(reserved(combo, "macos"), "{combo}");
+            assert!(!reserved(combo, "windows"), "{combo}");
         }
     }
 }

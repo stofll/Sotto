@@ -973,7 +973,10 @@ def test_audio_recordings_are_opt_in_with_a_keep_limit(app, page):
     )
 
 
-def test_hotkey_capture_records_right_modifier_and_mouse_triggers(app, page):
+def test_hotkey_capture_records_right_modifier_and_mouse_triggers(
+    app, page, pytestconfig
+):
+    windows = pytestconfig.getoption("--ui-build-platform") == "windows"
     ui = app(config={"ui_accent": "#e68a3d"})
     ui.queue(
         "validate_hotkey",
@@ -999,6 +1002,10 @@ def test_hotkey_capture_records_right_modifier_and_mouse_triggers(app, page):
     page.get_by_role("button", name="Записать", exact=True).click()
     page.keyboard.down("AltRight")
     page.keyboard.up("AltRight")
+    if windows:
+        dialog = page.get_by_role("alertdialog")
+        expect(dialog).to_contain_text("AltGr")
+        dialog.get_by_role("button", name="Назначить").click()
     ui.saved("hotkey", "ralt")
 
     # Right Ctrl held with a regular key still records a normal chord.
@@ -1009,12 +1016,15 @@ def test_hotkey_capture_records_right_modifier_and_mouse_triggers(app, page):
     page.keyboard.up("ControlRight")
     ui.saved("hotkey", "ctrl+k")
 
-    # Extra mouse button (Mouse 4, DOM button 3) commits immediately on mousedown.
+    # Extra mouse button (Mouse 4, DOM button 3) requires confirmation before saving.
     page.get_by_role("button", name="Изменить", exact=True).click()
     page.get_by_role("button", name="Записать", exact=True).click()
     page.evaluate(
         "window.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true }))"
     )
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("назад")
+    dialog.get_by_role("button", name="Назначить").click()
     ui.saved("hotkey", "mouse4")
 
     # Windows AltGr layout emits ControlLeft + AltRight (key='AltGraph');
@@ -1030,6 +1040,10 @@ def test_hotkey_capture_records_right_modifier_and_mouse_triggers(app, page):
             window.dispatchEvent(new KeyboardEvent('keyup', { key: 'AltGraph', code: 'AltRight', bubbles: true, cancelable: true }));
         }"""
     )
+    if windows:
+        dialog = page.get_by_role("alertdialog")
+        expect(dialog).to_contain_text("AltGr")
+        dialog.get_by_role("button", name="Назначить").click()
     ui.saved("hotkey", "ralt")
 
 
@@ -1049,3 +1063,86 @@ def test_single_language_model_fallback_matches_backend_when_language_unset(app,
     )
     picker = page.locator(".custom-select--language")
     expect(picker).to_contain_text("Russian")
+
+
+@pytest.mark.parametrize(
+    ("locale", "theme", "expected"), [("ru", "light", "ZH"), ("en", "dark", "EN")]
+)
+def test_multilingual_model_without_saved_language(app, page, locale, theme, expected):
+    app(
+        config={
+            "ui_language": locale,
+            "theme": theme,
+            "model": "sense-voice",
+            "language": None,
+        },
+        models=[
+            {
+                "id": "sense-voice",
+                "label": "SenseVoice",
+                "size": "229 MB",
+                "downloaded": True,
+                "selected": True,
+                "languages": ["zh", "en", "ja", "ko", "yue"],
+            }
+        ],
+    )
+    expect(page.locator(".custom-select--language")).to_contain_text(expected)
+
+
+@pytest.mark.parametrize("locale,theme", [("ru", "light"), ("en", "dark")])
+def test_mouse_hotkey_requires_confirmation(app, page, locale, theme):
+    ui = app(config={"ui_language": locale, "theme": theme})
+    ui.queue("validate_hotkey", {"result": None}, {"result": None})
+    page.locator(".hotkey-display__edit").click()
+    field = page.get_by_test_id("hotkey-input")
+    field.fill("XButton2")
+    field.press("Enter")
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("вперёд" if locale == "ru" else "forward")
+    expect(dialog.get_by_role("button").last).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert not any(
+        "hotkey" in call["args"]["patch"] for call in ui.calls("save_config")
+    )
+    expect(field).to_be_focused()
+    field.press("Enter")
+    dialog.get_by_role("button").first.click()
+    ui.saved("hotkey", "XButton2")
+
+
+def test_modifier_hotkey_warns_when_switching_to_hold(app, page):
+    ui = app(config={"hotkey": "rctrl", "recording_mode": "toggle"})
+    hold = page.get_by_text("Удерживать", exact=True)
+    hold.click()
+    dialog = page.get_by_role("alertdialog")
+    expect(dialog).to_contain_text("Right Ctrl")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert ui.state()["config"]["recording_mode"] == "toggle"
+    hold.click()
+    dialog.get_by_role("button").first.click()
+    ui.saved("recording_mode", "push_to_talk")
+
+
+def test_hotkey_refused_at_startup_can_be_replaced(app, page, pytestconfig):
+    key = (
+        "cmd+c"
+        if pytestconfig.getoption("--ui-build-platform") == "macos"
+        else "ctrl+c"
+    )
+    ui = app(
+        config={"hotkey": key},
+        responses={"validate_hotkey": [{"error": "Reserved for copy"}]},
+    )
+    expect(page.get_by_role("alert")).to_contain_text("Reserved for copy")
+    assert not any(
+        "hotkey" in call["args"]["patch"] for call in ui.calls("save_config")
+    )
+    page.locator(".hotkey-display__edit").click()
+    field = page.get_by_test_id("hotkey-input")
+    field.fill("f11")
+    field.press("Enter")
+    ui.saved("hotkey", "f11")
+    expect(page.get_by_role("alert")).not_to_be_visible()

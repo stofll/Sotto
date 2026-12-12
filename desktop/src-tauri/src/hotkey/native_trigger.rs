@@ -369,13 +369,15 @@ mod platform {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::{
         GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE,
-        RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+        RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW,
         PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
         HC_ACTION, HHOOK, HWND_MESSAGE, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-        WH_MOUSE_LL, WM_INPUT, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_QUIT, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_BUTTON_2_DOWN, RI_MOUSE_BUTTON_3_DOWN,
+        RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_5_DOWN, WH_MOUSE_LL, WM_INPUT, WM_MBUTTONDOWN,
+        WM_MBUTTONUP, WM_QUIT, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
     pub(super) fn start(
@@ -423,14 +425,19 @@ mod platform {
                     let _ = ready_tx.send(Err("CreateWindowExW for raw input failed".into()));
                     return;
                 }
-                let device = RAWINPUTDEVICE {
+                // Observe mouse chords without consuming clicks or installing a hook.
+                let devices = [0x06, 0x02].map(|usage| RAWINPUTDEVICE {
                     usUsagePage: 0x01,
-                    usUsage: 0x06,
+                    usUsage: usage,
                     dwFlags: RIDEV_INPUTSINK,
                     hwndTarget: hwnd,
-                };
+                });
                 let ok = unsafe {
-                    RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32)
+                    RegisterRawInputDevices(
+                        devices.as_ptr(),
+                        devices.len() as u32,
+                        size_of::<RAWINPUTDEVICE>() as u32,
+                    )
                 };
                 if ok == 0 {
                     unsafe { DestroyWindow(hwnd) };
@@ -445,7 +452,7 @@ mod platform {
                 while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
                     if msg.message == WM_INPUT {
                         if let Some(event) =
-                            decode_raw_keyboard(msg.lParam as HRAWINPUT, trigger, machine.is_down())
+                            decode_raw_input(msg.lParam as HRAWINPUT, trigger, machine.is_down())
                         {
                             handle_trigger_event(&mut machine, &app, &state, event);
                         }
@@ -471,7 +478,7 @@ mod platform {
         })
     }
 
-    fn decode_raw_keyboard(
+    fn decode_raw_input(
         hraw: HRAWINPUT,
         trigger: NativeTrigger,
         trigger_down: bool,
@@ -492,12 +499,50 @@ mod platform {
             return None;
         }
         let raw: RAWINPUT = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast()) };
+        classify_raw_input(&raw, trigger, trigger_down)
+    }
+
+    fn classify_raw_input(
+        raw: &RAWINPUT,
+        trigger: NativeTrigger,
+        trigger_down: bool,
+    ) -> Option<TriggerEvent> {
         // Ignore synthetic SendInput events (such as Sotto's own Ctrl+V paste).
-        if raw.header.hDevice == 0 || raw.header.dwType != RIM_TYPEKEYBOARD {
+        if raw.header.hDevice == 0 {
+            return None;
+        }
+        if raw.header.dwType == RIM_TYPEMOUSE && trigger_down {
+            const DOWN: u32 = RI_MOUSE_BUTTON_1_DOWN
+                | RI_MOUSE_BUTTON_2_DOWN
+                | RI_MOUSE_BUTTON_3_DOWN
+                | RI_MOUSE_BUTTON_4_DOWN
+                | RI_MOUSE_BUTTON_5_DOWN;
+            let flags = unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags };
+            return (u32::from(flags) & DOWN != 0).then_some(TriggerEvent::OtherInput);
+        }
+        if raw.header.dwType != RIM_TYPEKEYBOARD {
             return None;
         }
         let kb = unsafe { raw.data.keyboard };
         classify_win_raw_keyboard(kb.VKey, u32::from(kb.Flags), trigger, trigger_down)
+    }
+
+    #[test]
+    fn raw_mouse_chords_cancel_toggle_only_on_button_down() {
+        let trigger = NativeTrigger::RightCtrl;
+        let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+        raw.header.dwType = RIM_TYPEMOUSE;
+        raw.header.hDevice = 1;
+        for flags in [1, 4, 16, 64, 256, 0, 2] {
+            raw.data.mouse.Anonymous.Anonymous.usButtonFlags = flags;
+            let mut machine = TriggerStateMachine::new(trigger);
+            machine.handle(TriggerEvent::Down, true);
+            if let Some(event) = classify_raw_input(&raw, trigger, machine.is_down()) {
+                machine.handle(event, true);
+            }
+            let expected = matches!(flags, 0 | 2).then_some(TriggerAction::Toggle);
+            assert_eq!(machine.handle(TriggerEvent::Up, true), expected);
+        }
     }
 
     struct MouseHookCtx {
@@ -666,6 +711,11 @@ mod platform {
     const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: CGEventType = 0xFFFFFFFE;
     const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: CGEventType = 0xFFFFFFFF;
 
+    const CHORD_INPUTS: CGEventMask = (1 << K_CG_EVENT_KEY_DOWN)
+        | (1 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+        | (1 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
+        | (1 << K_CG_EVENT_OTHER_MOUSE_DOWN);
+
     const K_CG_MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
     const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 
@@ -811,10 +861,7 @@ mod platform {
             if let Some(trigger_event) = classify_mac_flags_changed(keycode, flags, ctx.trigger) {
                 let _ = ctx.tx.send(trigger_event);
             }
-        } else if matches!(
-            event_type,
-            K_CG_EVENT_KEY_DOWN | K_CG_EVENT_LEFT_MOUSE_DOWN | K_CG_EVENT_RIGHT_MOUSE_DOWN
-        ) {
+        } else if event_type < CGEventMask::BITS && CHORD_INPUTS & (1 << event_type) != 0 {
             let _ = ctx.tx.send(TriggerEvent::OtherInput);
         }
         event
@@ -852,10 +899,7 @@ mod platform {
                 let mask: CGEventMask = if trigger.is_mouse() {
                     (1u64 << K_CG_EVENT_OTHER_MOUSE_DOWN) | (1u64 << K_CG_EVENT_OTHER_MOUSE_UP)
                 } else {
-                    (1u64 << K_CG_EVENT_FLAGS_CHANGED)
-                        | (1u64 << K_CG_EVENT_KEY_DOWN)
-                        | (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
-                        | (1u64 << K_CG_EVENT_RIGHT_MOUSE_DOWN)
+                    (1u64 << K_CG_EVENT_FLAGS_CHANGED) | CHORD_INPUTS
                 };
                 let options = if trigger.is_mouse() {
                     K_CG_EVENT_TAP_OPTION_DEFAULT
@@ -969,6 +1013,41 @@ mod platform {
                 let _ = worker.join();
             }),
         })
+    }
+    #[test]
+    fn modifier_mouse_chords_do_not_toggle() {
+        for click in [
+            K_CG_EVENT_LEFT_MOUSE_DOWN,
+            K_CG_EVENT_RIGHT_MOUSE_DOWN,
+            K_CG_EVENT_OTHER_MOUSE_DOWN,
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let trigger = NativeTrigger::RightCtrl;
+            let mut ctx = TapContext {
+                trigger,
+                tap: std::ptr::null_mut(),
+                tx,
+            };
+            let mut machine = TriggerStateMachine::new(trigger);
+            machine.handle(TriggerEvent::Down, true);
+            // Modifier taps classify clicks by event type alone.
+            unsafe {
+                tap_callback(
+                    std::ptr::null_mut(),
+                    click,
+                    std::ptr::null_mut(),
+                    std::ptr::addr_of_mut!(ctx).cast(),
+                )
+            };
+            for event in rx.try_iter() {
+                machine.handle(event, true);
+            }
+            assert_eq!(
+                machine.handle(TriggerEvent::Up, true),
+                None,
+                "click type {click}"
+            );
+        }
     }
 }
 

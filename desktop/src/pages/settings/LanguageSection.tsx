@@ -57,8 +57,7 @@ export function LanguagePicker({ language, model, models, onConfigChanged }: { l
       meta: item.code.toUpperCase(),
     })),
   ];
-  const modelOnly = model?.languages?.length === 1 ? model.languages[0] : undefined;
-  const fallback = modelOnly ?? (locale === "en" ? "en" : "ru");
-  const value = correction ?? language ?? fallback;
+  const fallback = fallbackLanguage(model, locale) ?? locale;
+  const value = correction ?? (language?.trim() || fallback);
   return <CustomSelect className="custom-select--language" value={value} options={options} searchable inlineMeta onChange={(next) => void onConfigChanged({ language: next })}/>;
 }

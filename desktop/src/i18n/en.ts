@@ -598,7 +598,13 @@ export const en: Record<string, string | string[]> = {
   "Не удалось экспортировать правила замен. Проверьте права на запись и свободное место.": "Could not export replacement rules. Check write permissions and free disk space.",
   "Недоступно в портативной версии: запись автозапуска указывала бы на папку, которая ездит вместе с приложением, и перебила бы автозапуск установленной копии.":
     "Not available in the portable version: the autostart entry would point at a folder that travels with the app, and it would override the installed copy's autostart.",
-  "Комбинация {p0} зарезервирована системой. Выберите другую.": "{p0} is reserved by the system. Pick another shortcut.",
+  "Средняя кнопка будет запускать диктовку. Открывать ссылки и закрывать вкладки этой кнопкой больше не получится.": "The middle button will start dictation. You won’t be able to use it to open links or close tabs.",
+  "Mouse 4 будет запускать диктовку. Переход назад этой кнопкой перестанет работать.": "Mouse 4 will start dictation. You won’t be able to use it to go back.",
+  "Mouse 5 будет запускать диктовку. Переход вперёд этой кнопкой перестанет работать.": "Mouse 5 will start dictation. You won’t be able to use it to go forward.",
+  "На некоторых раскладках Right Alt работает как AltGr. При вводе специальных символов возможен случайный запуск диктовки.": "Some keyboard layouts use Right Alt as AltGr. Typing special characters may start dictation accidentally.",
+  "Запись начнётся сразу при нажатии {key}, даже если вы используете эту клавишу в сочетании с другими.": "Recording will start as soon as you press {key}, even when you use it in another shortcut.",
+  "Назначить": "Assign shortcut",
+  "Включить удержание": "Enable push to talk",
 
   // ── Hotkeys ────────────────────────────────────────────────────────────
   "Горячая клавиша": "Shortcut",
