@@ -2634,20 +2634,20 @@ mod completion_tests {
     }
 
     #[test]
-    fn known_ctc_noise_without_vad_speech_is_treated_as_empty_dictation() {
+    fn silence_noise_is_filtered_only_where_gigaam_is_a_ctc_model() {
         let ctc = |text| {
             let mut result = inference(text);
             result.model_id = Some("gigaam-v4".into());
             result
         };
         for noise in ["о", "О.", "у", "м", "t", "..."] {
-            assert!(
-                matches!(
-                    dictation_delivery(false, true, false, Ok(ctc(noise))),
-                    DictationDelivery::Empty
-                ),
-                "expected Empty for silence noise {noise:?}"
-            );
+            let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
+            // Without the Sherpa catalogue this ID can name a local Whisper file.
+            if cfg!(any(windows, target_os = "macos")) {
+                assert!(matches!(delivery, DictationDelivery::Empty), "{noise:?}");
+            } else {
+                assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
+            }
         }
         // A single character with detected speech is kept.
         let mut spoken = ctc("о");
