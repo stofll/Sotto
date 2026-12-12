@@ -94,29 +94,43 @@ fn defer_native_trigger() {
 
 #[cfg(any(target_os = "macos", test))]
 fn restore_due(pending: &std::sync::atomic::AtomicBool, granted: bool) -> bool {
-    pending.swap(!granted, std::sync::atomic::Ordering::AcqRel) && granted
+    if !granted {
+        pending.store(true, std::sync::atomic::Ordering::Release);
+    }
+    granted && pending.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restoration_pending() -> bool {
+    restore_due(&RESTORE_PENDING, true)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn listener_ready() {
+    RESTORE_PENDING.store(false, std::sync::atomic::Ordering::Release);
 }
 
 /// Returns whether the app has macOS Accessibility permission.
 /// The frontend calls this after the user follows the deep-link to
 /// System Settings to see if the permission was granted.
 #[tauri::command]
-pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> bool {
+pub(crate) async fn check_accessibility(_app: tauri::AppHandle) -> Result<bool, String> {
     let granted = is_accessibility_granted();
     #[cfg(target_os = "macos")]
     {
         use tauri::Manager;
         if restore_due(&RESTORE_PENDING, granted) {
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(message) = crate::hotkey::restore_native_trigger(&_app, &_app.state()) {
-                    defer_native_trigger();
-                    log::warn!("Failed to restore native shortcut: {message}");
-                    let _ = _app.emit("hotkey-error", message);
-                }
-            });
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                crate::hotkey::restore_native_trigger(&_app, &_app.state())
+            })
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                log::warn!("Failed to restore native shortcut: {result:?}");
+                return Err("restore_failed".into());
+            }
         }
     }
-    granted
+    Ok(granted)
 }
 
 #[cfg(test)]
@@ -131,6 +145,9 @@ mod tests {
         assert!(!restore_due(&pending, false));
         assert!(!restore_due(&pending, false));
         assert!(restore_due(&pending, true));
+        // Failure leaves retry enabled. A successful install satisfies pending checks.
+        assert!(restore_due(&pending, true));
+        pending.store(false, std::sync::atomic::Ordering::Release);
         assert!(!restore_due(&pending, true));
     }
 

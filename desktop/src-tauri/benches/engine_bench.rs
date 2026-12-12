@@ -280,6 +280,7 @@ fn inference_result_clone(c: &mut Criterion) {
         inference_time_ms: 1234,
         audio_seconds: 12.0,
         speech_seconds: None,
+            silent_pcm: false,
     };
 
     c.bench_function("inference_result_clone", |b| {

@@ -15,7 +15,7 @@ use tauri::AppHandle;
 use crate::state::AppState;
 
 #[cfg(any(windows, target_os = "macos"))]
-use super::{capturing, hotkey_do_start, hotkey_do_stop};
+use super::{capturing, hotkey_do_stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeTrigger {
@@ -152,7 +152,10 @@ impl TriggerStateMachine {
                 if std::mem::take(&mut self.holding) {
                     Some(TriggerAction::Stop)
                 } else {
-                    (event == TriggerEvent::Up && !self.trigger.is_mouse() && !was_dirty)
+                    (event == TriggerEvent::Up
+                        && is_toggle
+                        && !self.trigger.is_mouse()
+                        && !was_dirty)
                         .then_some(TriggerAction::Toggle)
                 }
             }
@@ -165,21 +168,28 @@ fn dispatch_action(
     app: &AppHandle,
     state: &AppState,
     action: TriggerAction,
+    config: Option<crate::config::Config>,
     session: &mut Option<u64>,
 ) {
     use std::sync::atomic::Ordering;
     use tauri::Emitter;
     match action {
-        TriggerAction::Toggle => {
-            if state.toggle_armed.load(Ordering::Acquire) {
-                state.toggle_armed.store(false, Ordering::Release);
-                hotkey_do_stop(app, state);
-            } else {
-                state.toggle_armed.store(true, Ordering::Release);
-                hotkey_do_start(app, state);
+        // An existing toggle recording still needs its stop after switching to hold.
+        TriggerAction::Toggle | TriggerAction::Start
+            if state.toggle_armed.swap(false, Ordering::AcqRel) =>
+        {
+            hotkey_do_stop(app, state);
+        }
+        TriggerAction::Start | TriggerAction::Toggle => {
+            let Some(config) = config else { return };
+            match crate::dictation::start_with_config(app, state, config) {
+                Ok(id) if action == TriggerAction::Start => *session = Some(id),
+                Ok(_) => {}
+                Err(message) => {
+                    let _ = app.emit("hotkey-error", message);
+                }
             }
         }
-        TriggerAction::Start => *session = hotkey_do_start(app, state),
         TriggerAction::Stop => {
             // A refused start or a cancelled hold must not stop a later UI recording.
             if let Some(id) = session.take() {
@@ -189,14 +199,6 @@ fn dispatch_action(
             }
         }
     }
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn is_toggle_mode(app: &AppHandle) -> bool {
-    crate::config::Config::load(app)
-        .ok()
-        .and_then(|c| c.get_string("recording_mode"))
-        .is_none_or(|m| m != "push_to_talk")
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -216,10 +218,31 @@ fn handle_trigger_event(
         machine.handle(event, true);
         return;
     }
-    let toggle =
-        matches!(event, TriggerEvent::Down | TriggerEvent::ChordDown) && is_toggle_mode(app);
+    if machine.is_down() && matches!(event, TriggerEvent::Down | TriggerEvent::ChordDown) {
+        return;
+    }
+    // Use the same snapshot to classify the gesture and arm its session.
+    // Recheck pending taps on release, but always let an existing hold stop.
+    let config = if matches!(event, TriggerEvent::Down | TriggerEvent::ChordDown)
+        || (event == TriggerEvent::Up && machine.down && !machine.holding && !machine.chord_dirty)
+    {
+        match crate::config::Config::load(app) {
+            Ok(config) => Some(config),
+            Err(message) => {
+                use tauri::Emitter;
+                let _ = app.emit("hotkey-error", message);
+                machine.handle(TriggerEvent::Interrupted, false);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let toggle = config
+        .as_ref()
+        .is_some_and(|c| c.get_string("recording_mode").as_deref() != Some("push_to_talk"));
     if let Some(action) = machine.handle(event, toggle) {
-        dispatch_action(app, state, action, &mut machine.session);
+        dispatch_action(app, state, action, config, &mut machine.session);
     }
 }
 
@@ -330,6 +353,8 @@ pub(super) fn replace_listener(
     // Start the replacement listener before tearing down the existing one so a
     // registration failure preserves the previously active native trigger.
     let listener = platform::start(app.clone(), state.clone(), trigger)?;
+    #[cfg(target_os = "macos")]
+    crate::accessibility::listener_ready();
     if let Some(prev) = guard.replace(listener) {
         prev.stop();
     }
@@ -374,6 +399,64 @@ fn win_modifier_down(trigger: NativeTrigger, held: impl Fn(u16) -> bool) -> Trig
         TriggerEvent::ChordDown
     } else {
         TriggerEvent::Down
+    }
+}
+
+// Update from the raw queue in event order, even when dispatch lags behind key-up.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct WinModifiers {
+    held: u16,
+}
+
+#[cfg(any(windows, test))]
+impl WinModifiers {
+    fn update(&mut self, key: u16, flags: u32, scan: u16) {
+        let right = flags & WIN_RI_KEY_E0 != 0;
+        let key = match key {
+            0x10 => {
+                if scan == 0x36 {
+                    0xA1
+                } else {
+                    0xA0
+                }
+            }
+            WIN_VK_CONTROL => {
+                if right {
+                    WIN_VK_RCONTROL
+                } else {
+                    0xA2
+                }
+            }
+            WIN_VK_MENU => {
+                if right {
+                    WIN_VK_RMENU
+                } else {
+                    0xA4
+                }
+            }
+            _ => key,
+        };
+        let bit = Self::mask(key);
+        if flags & WIN_RI_KEY_BREAK == 0 {
+            self.held |= bit;
+        } else {
+            self.held &= !bit;
+        }
+    }
+
+    fn mask(key: u16) -> u16 {
+        match key {
+            0x10 => 3, // either Shift
+            0xA0..=0xA5 => 1 << (key - 0xA0),
+            0x5B => 1 << 6,
+            0x5C => 1 << 7,
+            _ => 0,
+        }
+    }
+
+    fn down(&self, trigger: NativeTrigger) -> TriggerEvent {
+        win_modifier_down(trigger, |key| self.held & Self::mask(key) != 0)
     }
 }
 
@@ -600,6 +683,19 @@ mod platform {
                     return;
                 }
                 // Observe mouse chords without consuming clicks or installing a hook.
+                // Seed keys already held when the listener is installed. Subsequent
+                // transitions come exclusively from the ordered raw input queue.
+                let mut modifiers = WinModifiers::default();
+                for key in [0xA0u16, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C] {
+                    if unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
+                            i32::from(key),
+                        )
+                    } < 0
+                    {
+                        modifiers.update(key, 0, 0);
+                    }
+                }
                 let devices = [0x06, 0x02].map(|usage| RAWINPUTDEVICE {
                     usUsagePage: 0x01,
                     usUsage: usage,
@@ -631,9 +727,12 @@ mod platform {
                         break;
                     }
                     if msg.message == WM_INPUT {
-                        if let Some(event) =
-                            decode_raw_input(msg.lParam as HRAWINPUT, trigger, machine.is_down())
-                        {
+                        if let Some(event) = decode_raw_input(
+                            msg.lParam as HRAWINPUT,
+                            trigger,
+                            machine.is_down(),
+                            &mut modifiers,
+                        ) {
                             let was_down = machine.is_down();
                             handle_trigger_event(&mut machine, &app, &state, event);
                             if was_down != machine.is_down() {
@@ -700,6 +799,7 @@ mod platform {
         hraw: HRAWINPUT,
         trigger: NativeTrigger,
         trigger_down: bool,
+        modifiers: &mut WinModifiers,
     ) -> Option<TriggerEvent> {
         let mut size: u32 = size_of::<RAWINPUT>() as u32;
         let header_size = size_of::<RAWINPUTHEADER>() as u32;
@@ -716,13 +816,14 @@ mod platform {
         if read == u32::MAX || (read as usize) < size_of::<RAWINPUTHEADER>() {
             return None;
         }
-        classify_raw_input(&raw, trigger, trigger_down)
+        classify_raw_input(&raw, trigger, trigger_down, modifiers)
     }
 
     fn classify_raw_input(
         raw: &RAWINPUT,
         trigger: NativeTrigger,
         trigger_down: bool,
+        modifiers: &mut WinModifiers,
     ) -> Option<TriggerEvent> {
         // Precision touchpads may report hDevice == 0 for real scrolls.
         if raw.header.dwType == RIM_TYPEMOUSE && trigger_down {
@@ -741,12 +842,10 @@ mod platform {
             return None;
         }
         let kb = unsafe { raw.data.keyboard };
+        modifiers.update(kb.VKey, u32::from(kb.Flags), kb.MakeCode);
         let event = classify_win_raw_keyboard(kb.VKey, u32::from(kb.Flags), trigger, trigger_down)?;
         if event == TriggerEvent::Down && !trigger_down {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-            return Some(win_modifier_down(trigger, |key| unsafe {
-                GetAsyncKeyState(i32::from(key)) < 0
-            }));
+            return Some(modifiers.down(trigger));
         }
         Some(event)
     }
@@ -757,13 +856,23 @@ mod platform {
         raw.header.dwType = RIM_TYPEMOUSE;
         raw.data.mouse.Anonymous.Anonymous.usButtonFlags = RI_MOUSE_WHEEL as u16;
         assert_eq!(
-            classify_raw_input(&raw, NativeTrigger::RightCtrl, true),
+            classify_raw_input(
+                &raw,
+                NativeTrigger::RightCtrl,
+                true,
+                &mut WinModifiers::default()
+            ),
             Some(TriggerEvent::OtherInput)
         );
         raw.header.dwType = RIM_TYPEKEYBOARD;
         raw.data.keyboard.VKey = WIN_VK_RCONTROL;
         assert_eq!(
-            classify_raw_input(&raw, NativeTrigger::RightCtrl, false),
+            classify_raw_input(
+                &raw,
+                NativeTrigger::RightCtrl,
+                false,
+                &mut WinModifiers::default()
+            ),
             None
         );
     }
@@ -778,7 +887,12 @@ mod platform {
             raw.data.mouse.Anonymous.Anonymous.usButtonFlags = flags;
             let mut machine = TriggerStateMachine::new(trigger);
             machine.handle(TriggerEvent::Down, true);
-            if let Some(event) = classify_raw_input(&raw, trigger, machine.is_down()) {
+            if let Some(event) = classify_raw_input(
+                &raw,
+                trigger,
+                machine.is_down(),
+                &mut WinModifiers::default(),
+            ) {
                 machine.handle(event, true);
             }
             let expected = matches!(flags, 0 | 2).then_some(TriggerAction::Toggle);
@@ -1335,6 +1449,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn switching_to_hold_discards_a_pending_toggle() {
+        let mut sm = TriggerStateMachine::new(NativeTrigger::RightCtrl);
+        assert_eq!(sm.handle(TriggerEvent::Down, true), None);
+        assert_eq!(sm.handle(TriggerEvent::Up, false), None);
+        assert_eq!(
+            sm.handle(TriggerEvent::Down, false),
+            Some(TriggerAction::Start)
+        );
+        assert_eq!(sm.handle(TriggerEvent::Up, true), Some(TriggerAction::Stop));
+    }
+
+    #[test]
     fn right_modifier_toggle_fires_on_clean_tap_and_cancels_on_chord() {
         let mut sm = TriggerStateMachine::new(NativeTrigger::RightCtrl);
         // Clean tap
@@ -1569,6 +1695,22 @@ mod tests {
         assert_eq!(
             classify_mac_flags_changed(56, 1 << 17, NativeTrigger::RightCtrl),
             Some(TriggerEvent::OtherInput)
+        );
+    }
+
+    #[test]
+    fn win_queued_shift_release_does_not_turn_a_chord_into_a_tap() {
+        let mut keys = WinModifiers::default();
+        let mut sm = TriggerStateMachine::new(NativeTrigger::RightCtrl);
+        keys.update(0x10, 0, 0x2a);
+        keys.update(WIN_VK_CONTROL, WIN_RI_KEY_E0, 0);
+        sm.handle(keys.down(NativeTrigger::RightCtrl), true);
+        keys.update(0x10, WIN_RI_KEY_BREAK, 0x2a);
+        assert_eq!(sm.handle(TriggerEvent::Up, true), None);
+        sm.handle(keys.down(NativeTrigger::RightCtrl), true);
+        assert_eq!(
+            sm.handle(TriggerEvent::Up, true),
+            Some(TriggerAction::Toggle)
         );
     }
 

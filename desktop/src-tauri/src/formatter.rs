@@ -621,7 +621,7 @@ fn replacement_pattern(rule: &ReplacementRule) -> String {
         variants.push(rule.find.trim());
     }
     // Longest-first so «протокол номер один | протокол» matches the full phrase first.
-    variants.sort_by_key(|variant| std::cmp::Reverse(variant.len()));
+    variants.sort_by_cached_key(|variant| std::cmp::Reverse(variant.chars().count()));
     let escaped: Vec<String> = variants.into_iter().map(regex::escape).collect();
     let core = if escaped.len() == 1 {
         escaped.into_iter().next().unwrap()
@@ -3307,11 +3307,8 @@ impl ContextReplacements {
             self.pattern_set.as_ref(),
             &mut voice_period,
         );
-        *explicit_voice_period = voice_period.is_some_and(|offset| {
-            text[offset + 1..]
-                .chars()
-                .all(|ch| ch.is_whitespace() || SENTENCE_CLOSERS.contains(&ch))
-        });
+        // Comma cleanup can move the period, but cannot add or remove dots.
+        let spoken_last_dot = voice_period.is_some_and(|offset| !text[offset + 1..].contains('.'));
         if stats.total > 0 {
             if let Some(counts) = counts {
                 counts
@@ -3319,7 +3316,10 @@ impl ContextReplacements {
                     .fetch_add(stats.total as usize, Ordering::Relaxed);
             }
         }
-        if self.clean_commas_after_deletion && removed_text && text.contains(',') {
+        let (text, template_spans) = if self.clean_commas_after_deletion
+            && removed_text
+            && text.contains(',')
+        {
             let cleaner = CommaCleaner::new(true);
             let spans = cleaner.protected_spans(&text);
             let (cleaned, updated_template_spans) =
@@ -3327,8 +3327,14 @@ impl ContextReplacements {
                     let cleaned = cleaner.apply_unprotected(masked);
                     DANGLING_COMMA.replace_all(&cleaned, "$1").into_owned()
                 });
-            return (cleaned, updated_template_spans);
-        }
+            (cleaned, updated_template_spans)
+        } else {
+            (text, template_spans)
+        };
+        *explicit_voice_period = spoken_last_dot
+            && text
+                .trim_end_matches(|ch: char| ch.is_whitespace() || SENTENCE_CLOSERS.contains(&ch))
+                .ends_with('.');
         (text, template_spans)
     }
 }

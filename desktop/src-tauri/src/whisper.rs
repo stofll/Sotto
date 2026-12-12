@@ -203,6 +203,9 @@ pub struct InferenceResult {
     /// Estimated speech time with short pauses; internal statistics only.
     #[serde(skip)]
     pub speech_seconds: Option<f64>,
+    /// Independent evidence for silence filtering. Never persisted or sent to the UI.
+    #[serde(skip)]
+    pub silent_pcm: bool,
 }
 
 /// What to do with a live-preview chunk.
@@ -395,6 +398,11 @@ struct Engine {
     current_model: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+/// Require every sample to be below half a 16-bit PCM quantization step.
+pub(crate) fn silent_pcm(audio: &[f32]) -> bool {
+    !audio.is_empty() && audio.iter().all(|sample| sample.abs() < 0.5 / 32768.0)
+}
+
 impl Engine {
     fn transcribe(
         &mut self,
@@ -474,6 +482,7 @@ impl Engine {
             cloud_stt: None,
             inference_time_ms: started.elapsed().as_millis() as u64,
             audio_seconds,
+            silent_pcm: silent_pcm(audio),
             speech_seconds: speech_timing.resolve(),
         });
         // Both completion channels retain errors: file callers consume the
@@ -591,6 +600,7 @@ impl Engine {
             cloud_stt: Some(cloud.route),
             inference_time_ms: started.elapsed().as_millis() as u64,
             audio_seconds,
+            silent_pcm: false,
             speech_seconds: speech_timing.resolve(),
         });
         complete_inference(session_id, result, &self.events, reply);
@@ -1134,6 +1144,7 @@ mod tests {
                 inference_time_ms: 7,
                 audio_seconds: 0.1,
                 speech_seconds: None,
+                silent_pcm: false,
             }),
             &events,
             reply,
@@ -1291,6 +1302,7 @@ mod tests {
             inference_time_ms: 0,
             audio_seconds: 0.0,
             speech_seconds: None,
+            silent_pcm: false,
         };
         assert_eq!(
             serde_json::to_value(r).unwrap(),

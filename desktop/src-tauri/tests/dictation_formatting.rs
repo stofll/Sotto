@@ -1005,3 +1005,34 @@ fn removing_breaks_keeps_capitalized_names_with_common_noun_spellings() {
         );
     }
 }
+
+#[test]
+fn review_comparison_with_size_cue() {
+    let cfg = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    let input = "Размер 5, на 2 мм меньше прежнего.";
+    assert_pipeline(&cfg, input, input);
+}
+
+#[test]
+fn review_matching_units_with_location() {
+    let cfg = json!({"language":"ru","text_formatting":{"normalize_dimensions":true}});
+    assert_pipeline(&cfg, "Узел 8 мм на 8 мм справа.", "Узел 8 х 8 мм справа.");
+}
+
+#[test]
+fn review_spoken_period_survives_dangling_comma_cleanup() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"final_punctuation":false},
+        "replacement_rules":[{"id":"add","match":"regex","find":"$","replace":", хвост"},{"id":"remove","find":"хвост","replace":""}]});
+    assert_eq!(
+        format_transcription_with_config_value(&cfg, "готово точка"),
+        "Готово."
+    );
+}
+
+#[test]
+fn review_equal_byte_variants_use_longest_character_match() {
+    for find in ["sſ|sss", "sss|sſ"] {
+        let rules = json!([{"match":"phrase","find":find,"split_variants":true,"replace":"X"}]);
+        assert_eq!(apply_replacement_rules("sss", Some(&rules), false).0, "X");
+    }
+}

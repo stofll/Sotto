@@ -32,7 +32,7 @@ If Sotto rejects a shortcut, the previous binding stays active. If an older or m
 
 Sotto protects common editing and application commands. On Windows and Linux this includes Ctrl with C, V, X, Z, Y, A, S, O, N, P, F, T, W or R, plus Alt+Tab and Alt+F4. Windows also protects Ctrl+Shift+Esc and Win+L. On macOS the protected combinations are Cmd with C, V, X, Z, A, S, O, N, P, F, T, W, R, Tab, Q, H, M or Space, plus Cmd+Shift+Z, Cmd+Option+Esc and Cmd+Ctrl+Q.
 
-On macOS, if Accessibility was off at launch or revoked while Sotto was running, grant access and return to Sotto. The app retries the saved binding when it detects the permission.
+On macOS, if Accessibility was off at launch or revoked while Sotto was running, grant access and return to Sotto. The app retries the saved binding when it detects the permission. If the shortcut still cannot be restored, select **Retry** in the shortcut notice.
 
 In toggle mode, a right modifier must be tapped on its own. Holding another modifier first, scrolling or pressing another key during the tap cancels it.
 

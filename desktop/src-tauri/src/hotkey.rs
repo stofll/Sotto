@@ -27,7 +27,12 @@ fn capturing() -> bool {
 pub(crate) fn restore_native_trigger(app: &AppHandle, state: &AppState) -> Result<(), String> {
     // Serialize with hotkey changes so an old config cannot replace a new binding.
     crate::config::read_locked(&crate::config::config_path(app)?, |config| {
+        // A successful binding change can satisfy the request while this worker waits.
+        if !crate::accessibility::restoration_pending() {
+            return Ok(());
+        }
         let Some(key) = config.get_string("hotkey") else {
+            crate::accessibility::listener_ready();
             return Ok(());
         };
         match parse_binding(&key) {
@@ -35,7 +40,10 @@ pub(crate) fn restore_native_trigger(app: &AppHandle, state: &AppState) -> Resul
                 // A previously granted event tap may have become invalid on revocation.
                 native_trigger::replace_listener(app, state, trigger, true)
             }
-            _ => Ok(()),
+            _ => {
+                crate::accessibility::listener_ready();
+                Ok(())
+            }
         }
     })?
 }

@@ -829,6 +829,7 @@ mod tests {
             inference_time_ms: 500,
             audio_seconds: 4.0,
             speech_seconds: None,
+            silent_pcm: false,
         };
         let outcome = file_transcription_outcome(
             "local",

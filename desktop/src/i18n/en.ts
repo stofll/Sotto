@@ -1437,6 +1437,7 @@ export const en: Record<string, string | string[]> = {
   "Не удалось открыть страницу.": "Could not open page.",
   "Если перезагрузка не помогла, полностью закройте Sotto и запустите снова.": "If reloading does not help, quit Sotto completely and start it again.",
   "Перезагрузить": "Reload",
+  "Не удалось восстановить горячую клавишу": "Could not restore the shortcut",
   "Повторить": "Retry",
   "Редактировать": "Edit",
   "Сохранение…": "Saving…",

@@ -144,7 +144,14 @@ pub(super) fn split(text: &str, mut protected: Vec<std::ops::Range<usize>>) -> S
         if ch == '.' && is_sentence_abbreviation(&text[..byte], tail) {
             continue;
         }
-        boundaries.push((next_byte, text.len() - tail.len()));
+        let next_word = text.len() - tail.len();
+        if protected
+            .iter()
+            .any(|span| span.start < next_word && next_byte < span.end)
+        {
+            continue;
+        }
+        boundaries.push((next_byte, next_word));
     }
     let mut out = String::with_capacity(text.len());
     let mut start = 0;
@@ -169,6 +176,23 @@ pub(super) fn split(text: &str, mut protected: Vec<std::ops::Range<usize>>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_break_cannot_consume_template_indentation() {
+        let prefix = format!(
+            "Первое {}. Второе {}.",
+            "слово ".repeat(24).trim(),
+            "слово ".repeat(24).trim()
+        );
+        let template = format!("  Блок {}.", "слово ".repeat(14).trim());
+        let text = format!("{prefix} {template}");
+        let start = prefix.len() + 1;
+        assert!(split(&text, vec![]).contains("\n\n"));
+        assert_eq!(
+            split(&text, std::iter::once(start..text.len()).collect()),
+            text
+        );
+    }
 
     #[test]
     fn medium_text_requires_two_sentences_and_a_readable_tail() {

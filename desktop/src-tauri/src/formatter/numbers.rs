@@ -898,13 +898,19 @@ fn following_dimension_unit(
 
 /// Comparatives and spatial offsets following a length unit indicate a delta
 /// («узел 5, на 2 мм меньше»), not a two-axis dimension.
-fn delta_or_offset_follows(text: &str, tokens: &[Token], end: usize, paused: bool) -> bool {
+fn delta_or_offset_follows(
+    text: &str,
+    tokens: &[Token],
+    end: usize,
+    paused: bool,
+    size_cue: bool,
+) -> bool {
     tokens.get(end).is_some_and(|next| {
         let gap = &text[tokens[end - 1].span.end..next.span.start];
         // Without any pause, «уже» can simply mean «already».
         (horizontal_space(gap) || comma_pause(gap))
             && (next.word != "уже" || paused || comma_pause(gap))
-            && matches!(
+            && (matches!(
                 next.word.as_str(),
                 "больше"
                     | "меньше"
@@ -927,14 +933,11 @@ fn delta_or_offset_follows(text: &str, tokens: &[Token], end: usize, paused: boo
                     | "медиальнее"
                     | "краниальнее"
                     | "каудальнее"
-                    | "от"
-                    | "справа"
-                    | "слева"
-                    | "вправо"
-                    | "влево"
-                    | "вверх"
-                    | "вниз"
-            )
+            ) || (!size_cue
+                && matches!(
+                    next.word.as_str(),
+                    "от" | "справа" | "слева" | "вправо" | "влево" | "вверх" | "вниз"
+                )))
     })
 }
 
@@ -1180,6 +1183,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut has_joined_axis = false;
     let mut from_to = false;
     let mut first_separator_is_spoken = false;
+    let mut first_axis_has_unit = false;
     let mut comma_pause_in_chain = false;
     let mut pause_before_first_separator = false;
     let mut last_has_unit;
@@ -1251,6 +1255,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
                 return None;
             }
             if values.len() == 1 {
+                first_axis_has_unit = last_has_unit;
                 first_separator_is_spoken = separator.word == "на";
                 from_to = first_separator_is_spoken
                     && start.checked_sub(1).is_some_and(|previous| {
@@ -1295,8 +1300,12 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let ambiguous_pair = last_has_unit
         && first_separator_is_spoken
         && values.len() == 2
-        && !dimension_cue_with_descriptor(text, tokens, start)
-        && (possible_clause || delta_or_offset_follows(text, tokens, cursor, comma_pause_in_chain));
+        && !first_axis_has_unit
+        && {
+            let cue = dimension_cue_with_descriptor(text, tokens, start);
+            (possible_clause && !cue)
+                || delta_or_offset_follows(text, tokens, cursor, comma_pause_in_chain, cue)
+        };
     if values.len() < 2
         || ambiguous_pair
         || (from_to && (values.len() == 2 || !size_cue))

@@ -1995,7 +1995,8 @@ pub(crate) enum DictationDelivery {
 /// A missed VAD segment alone cannot distinguish silence from a short word.
 /// Limit suppression to the single-letter artifacts observed on silent CTC input.
 fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
-    if inference.speech_seconds.is_some()
+    if !inference.silent_pcm
+        || inference.speech_seconds.is_some()
         || inference.audio_seconds <= 0.0
         || inference.cloud_stt.is_some()
     {
@@ -2555,6 +2556,7 @@ mod completion_tests {
             inference_time_ms: 500,
             audio_seconds: 4.0,
             speech_seconds: None,
+            silent_pcm: false,
         }
     }
 
@@ -2626,6 +2628,7 @@ mod completion_tests {
         assert!(!is_silence_noise_artifact(&inference("t")));
         let mut cloud = inference("о");
         cloud.model_id = Some("gigaam-v4".into());
+        cloud.silent_pcm = true;
         cloud.cloud_stt = Some(crate::cloud_stt::CloudSttRoute {
             provider: crate::cloud_stt::CloudSttProvider::Compatible,
             service: crate::telemetry::ProviderService::Custom,
@@ -2638,6 +2641,7 @@ mod completion_tests {
         let ctc = |text| {
             let mut result = inference(text);
             result.model_id = Some("gigaam-v4".into());
+            result.silent_pcm = crate::whisper::silent_pcm(&[0.0; 128]);
             result
         };
         for noise in ["о", "О.", "у", "м", "t", "..."] {
@@ -2649,6 +2653,12 @@ mod completion_tests {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
         }
+        let mut quiet = ctc("о");
+        quiet.silent_pcm = crate::whisper::silent_pcm(&[0.0, 0.0001, -0.0001]);
+        assert!(matches!(
+            dictation_delivery(false, true, false, Ok(quiet)),
+            DictationDelivery::Ready(_)
+        ));
         // A single character with detected speech is kept.
         let mut spoken = ctc("о");
         spoken.speech_seconds = Some(0.35);
