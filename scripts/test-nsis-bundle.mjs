@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 if (process.platform !== "win32") throw new Error("NSIS regression requires Windows");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const temporary = mkdtempSync(join(tmpdir(), "sotto-nsis-bundle-"));
+if (!resolve(temporary).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unexpected temporary directory");
 try {
   const target = join(temporary, "target");
   const release = join(target, "release");
@@ -33,9 +34,15 @@ fn main() {
   }
   mkdirSync(join(temporary, ".tauri-native/cli"), { recursive: true });
   copyFileSync(join(release, "Sotto.exe"), join(temporary, ".tauri-native/cli/sotto.exe"));
+  const hook = join(temporary, "check-target.cjs");
+  writeFileSync(hook, `
+    const assert = require("node:assert/strict");
+    const { CARGO_BUILD_TARGET, SOTTO_EXPECTED_TARGET } = process.env;
+    assert.equal(CARGO_BUILD_TARGET ?? "", SOTTO_EXPECTED_TARGET ?? "");
+  `);
   writeFileSync(config, JSON.stringify({
     productName: "Sotto NSIS fixture", identifier: "com.sotto.nsis-fixture",
-    build: { beforeBundleCommand: "" },
+    build: { beforeBundleCommand: { script: "node check-target.cjs", cwd: temporary } },
     bundle: { createUpdaterArtifacts: false, resources: [], windows: {
       nsis: { compression: "none", installerHooks: join(installer, "hooks.nsh") },
     } },
@@ -44,9 +51,17 @@ fn main() {
   delete env.CARGO_BUILD_TARGET;
   delete env.TAURI_SIGNING_PRIVATE_KEY;
   delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
-  execFileSync(process.execPath, [join(root, "desktop/node_modules/@tauri-apps/cli/tauri.js"), "bundle", "--bundles", "nsis", "--config", config], {
-    cwd: join(root, "desktop"), env, stdio: "inherit",
-  });
+  const triple = "x86_64-pc-windows-msvc";
+  mkdirSync(join(target, triple, "release"), { recursive: true });
+  copyFileSync(join(release, "Sotto.exe"), join(target, triple, "release/Sotto.exe"));
+  for (const explicit of [false, true]) {
+    const args = ["bundle", "--bundles", "nsis", "--config", config];
+    if (explicit) args.push("--target", triple);
+    execFileSync(process.execPath, [join(root, "scripts/verified-tauri.mjs"), ...args], {
+      cwd: join(root, "desktop"), stdio: "inherit",
+      env: { ...env, SOTTO_EXPECTED_TARGET: explicit ? triple : "" },
+    });
+  }
   const generated = join(release, "nsis/x64");
   const nsis = join(process.env.LOCALAPPDATA, "tauri/NSIS/makensis.exe");
   if (!readFileSync(join(generated, "utils.nsh"), "utf8").includes("RestartManager_StartSession")) {
@@ -57,7 +72,6 @@ fn main() {
     cwd: root, stdio: "inherit",
   });
 } finally {
-  if (!resolve(temporary).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unexpected temporary directory");
   rmSync(temporary, { recursive: true, force: true });
 }
 
@@ -65,8 +79,7 @@ fn main() {
 // Do not broadcast environment changes or run the actual installer on the test machine.
 function testCliHooks(nsis, installer, desktop) {
   const hooks = readFileSync(join(installer, "cli.nsh"), "utf8")
-    .replaceAll('ReadRegStr $0 SHCTX "${UNINSTKEY}"', 'ReadINIStr $0 "$INSTDIR\\state.ini" "Setup"')
-    .replaceAll('ReadRegDWORD $0 SHCTX "${UNINSTKEY}"', 'ReadINIStr $0 "$INSTDIR\\state.ini" "Setup"')
+    .replace(/ReadReg(?:Str|DWORD) (\$\d) SHCTX "\$\{UNINSTKEY\}"/g, 'ReadINIStr $1 "$INSTDIR\\state.ini" "Setup"')
     .replace(/WriteReg(?:Str|DWORD) SHCTX "\$\{UNINSTKEY\}"/g, 'WriteINIStr "$INSTDIR\\state.ini" "Setup"')
     .replace(/SendMessage .*/, 'Nop');
   assert.doesNotMatch(hooks, /(?:Write|Read|Delete)Reg|SendMessage/);
@@ -85,6 +98,9 @@ ${hooks}
 Section
   StrCpy $UpdateMode 0
   ReadEnvStr $0 "SOTTO_TEST_CLI_ACTION"
+  \${If} $0 == "update"
+    StrCpy $UpdateMode 1
+  \${EndIf}
   \${If} $0 == "uninstall"
     !insertmacro SottoUninstallCli
   \${Else}
@@ -93,34 +109,66 @@ Section
 SectionEnd
 `);
   execFileSync(nsis, ["-V2", "-INPUTCHARSET", "UTF8", fixture], { stdio: "inherit" });
-  for (const scenario of ["fresh", "existing-path", "foreign"]) {
+  const run = (dir, action, result = 0) => execFileSync(runner, [`/D=${dir}`], {
+    env: { ...process.env, SOTTO_TEST_CLI_ACTION: action, SOTTO_TEST_CLI_RESULT: String(result) },
+  });
+  const log = dir => readFileSync(join(dir, "calls.txt"), "utf8").trim().split(/\r?\n/);
+  const prepare = scenario => {
     const dir = join(installer, scenario);
     mkdirSync(join(dir, "bin"), { recursive: true });
     copyFileSync(desktop, join(dir, "Sotto.exe"));
+    return dir;
+  };
+  const register = "--register-cli-path";
+  const unregister = "--unregister-cli-path";
+  for (const scenario of ["fresh", "existing-path", "foreign"]) {
+    const dir = prepare(scenario);
     const cli = join(dir, "bin/sotto.exe");
-    const calls = join(dir, "calls.txt");
-    const run = (action) => execFileSync(runner, [`/D=${dir}`], {
-      env: { ...process.env, SOTTO_TEST_CLI_ACTION: action,
-        SOTTO_TEST_CLI_RESULT: scenario === "existing-path" ? "2" : "0" },
-    });
     if (scenario === "foreign") writeFileSync(cli, "foreign");
-    run("install");
+    run(dir, "install", scenario === "existing-path" ? 2 : 0);
     if (scenario !== "foreign") {
       assert.deepEqual(readFileSync(cli), readFileSync(desktop));
       writeFileSync(cli, "old version");
     }
-    run("update");
+    run(dir, "update");
     if (scenario !== "foreign") assert.deepEqual(readFileSync(cli), readFileSync(desktop));
-    run("uninstall");
+    run(dir, "uninstall");
     if (scenario === "foreign") {
       assert.equal(readFileSync(cli, "utf8"), "foreign");
-      assert.ok(!existsSync(calls));
+      assert.ok(!existsSync(join(dir, "calls.txt")));
     } else {
       assert.ok(!existsSync(cli));
-      const expected = ["--register-cli-path"];
-      if (scenario === "fresh") expected.push("--unregister-cli-path");
-      assert.deepEqual(readFileSync(calls, "utf8").trim().split(/\r?\n/), expected);
+      assert.deepEqual(log(dir), scenario === "fresh" ? [register, unregister] : [register]);
     }
   }
-  console.log("CLI installation, update, conflict and removal checks passed");
+  for (const action of ["install", "update"]) {
+    const dir = prepare("retry-" + action);
+    run(dir, "install", 1);
+    run(dir, action);
+    run(dir, "update");
+    run(dir, "uninstall");
+    assert.deepEqual(log(dir), [register, register, unregister], action);
+  }
+  for (const scenario of ["owned", "manual", "failed-cleanup"]) {
+    const old = prepare("old-" + scenario);
+    const dir = prepare("new-" + scenario);
+    run(old, "install", scenario === "manual" ? 2 : 0);
+    // Both installations see the same uninstall key. Do not rely on the old EXE.
+    copyFileSync(join(old, "state.ini"), join(dir, "state.ini"));
+    rmSync(join(old, "Sotto.exe"));
+    if (scenario === "failed-cleanup") {
+      run(dir, "install", 1);
+      assert.deepEqual(log(dir), [unregister]);
+      const state = readFileSync(join(dir, "state.ini"), "utf8");
+      assert.match(state, /SottoCliPathBin=.*old-failed-cleanup\\bin/);
+      assert.match(state, /SottoCliBin=.*new-failed-cleanup\\bin/);
+    }
+    run(dir, "install");
+    run(dir, "update");
+    run(dir, "uninstall");
+    const cleanup = scenario === "manual" ? [] : [unregister];
+    if (scenario === "failed-cleanup") cleanup.push(unregister);
+    assert.deepEqual(log(dir), [...cleanup, register, unregister], scenario);
+  }
+  console.log("CLI installation, retry, relocation, conflict and removal checks passed");
 }

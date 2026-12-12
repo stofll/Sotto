@@ -18,7 +18,9 @@ Setup places the console tool in `bin\sotto.exe` under the installation director
 
 With the default installation, you can also run `& "$env:LOCALAPPDATA\Sotto\bin\sotto.exe" --help`. Windows normally treats `Sotto.exe` and `sotto.exe` as the same name. Keep the desktop app's folder off `PATH` and specify the full CLI path if you are using `cmd.exe` in that folder.
 
-Setup leaves an existing unrelated `bin\sotto.exe` alone. In-place updates refresh the installed CLI and respect a manually removed path. Uninstall removes the path entry only if Setup added it.
+Setup leaves an existing unrelated `bin\sotto.exe` alone. If adding the folder to `PATH` fails, reinstalling or updating retries registration. After a successful registration, in-place updates respect a manually removed entry.
+
+When changing folders or uninstalling, Setup removes the previous `PATH` entry only if it added that entry. A folder you added yourself stays on `PATH`.
 
 The [portable ZIP](portable.md) includes the command and leaves `PATH` unchanged. Run `.\bin\sotto.exe --help` from the extracted folder.
 

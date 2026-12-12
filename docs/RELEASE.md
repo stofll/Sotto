@@ -173,7 +173,7 @@ These are the two targets the release workflow builds. On Windows the bundler pr
 
 The Windows and macOS `beforeBundleCommand` hooks build the locked Rust CLI with `scripts/build-cli.mjs --bundle`. The Windows installer and portable ZIP ship `bin/sotto.exe`. The macOS hook signs the helper before Tauri copies it to `Contents/Helpers/sotto` and signs the outer app. Keep the helper inside the signed update payload.
 
-On a clean test account, check [command discovery](cli.md#use-the-installed-command) after installation and update. On Windows check removal with both a managed and a pre-existing user path. On macOS verify the nested signature with `codesign --verify --deep --strict /Applications/Sotto.app` and confirm that a manually removed link stays absent.
+Check [command discovery](cli.md#use-the-installed-command) on a clean test account after installation and update. For Windows, verify that moving or uninstalling Sotto removes only the path added by Setup. For macOS, verify the nested signature with `codesign --verify --deep --strict /Applications/Sotto.app` and confirm that a manually removed link stays absent.
 
 ## Windows Installer
 

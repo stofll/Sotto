@@ -53,7 +53,7 @@ Validate workflow edits with `actionlint`. A local pass cannot verify GitHub rep
 
 For Windows packaging changes, run `node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs` on Windows. Temporary fixtures verify the portable ZIP, native preparation order, cache recovery and failure handling.
 
-Also run `node scripts/test-nsis-bundle.mjs` on Windows. It compiles the production NSIS template with the pinned bundler and exercises CLI installation, upgrades, ownership conflicts and removal using a temporary INI file and a stand-in executable. It checks shortcut options and silent update arguments without registering Sotto or changing the user's `PATH`.
+Also run `node scripts/test-nsis-bundle.mjs` on Windows. It compiles the production NSIS template with and without an explicit target and checks CLI registration retries, relocation, ownership conflicts and removal. A temporary INI file and a stand-in executable let it exercise these cases, shortcut options and silent update arguments without registering Sotto or changing the user's `PATH`.
 
 On macOS, PR CI builds a debug app, checks its nested signature and runs the bundled CLI. Unix tests exercise link creation in temporary directories. See [release checks](RELEASE.md#bundled-command-line) for manual verification on test accounts.
 

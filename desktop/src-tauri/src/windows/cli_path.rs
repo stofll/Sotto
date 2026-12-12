@@ -73,18 +73,35 @@ fn updated_value(value: &RegValue, bin: &str, install: bool) -> io::Result<Optio
     Ok(Some(result))
 }
 
+// A relocated installation must be able to retire the old entry even if the
+// old executable is gone. Accept only the directory recorded as ours by Setup.
+fn owned_bin(user: &RegKey) -> io::Result<std::path::PathBuf> {
+    let setup = user.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sotto")?;
+    let added: u32 = setup.get_value("SottoCliPathAdded")?;
+    let dir =
+        std::path::PathBuf::from(setup.get_value::<std::ffi::OsString, _>("SottoCliPathBin")?);
+    if added != 1 || !dir.is_absolute() || !dir.ends_with("bin") {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(dir)
+}
+
 fn change(install: bool) -> io::Result<bool> {
     let exe = std::env::current_exe()?;
     let root = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let dir = root.join("bin");
-    let bin = dir.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     if root.join("portable.flag").try_exists()? {
         return Ok(false);
     }
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let dir = if install {
+        root.join("bin")
+    } else {
+        owned_bin(&user)?
+    };
+    let bin = dir.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     if install && !dir.join("sotto.exe").is_file() {
         return Err(io::ErrorKind::NotFound.into());
     }
-    let user = RegKey::predef(HKEY_CURRENT_USER);
     let flags = KEY_QUERY_VALUE | KEY_SET_VALUE;
     let environment = if install {
         user.create_subkey_with_flags("Environment", flags)?.0

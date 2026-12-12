@@ -2,10 +2,23 @@
 // Prepare the pinned native runtime before Tauri can start Cargo build scripts.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const repoFile = (path) => fileURLToPath(new URL(path, import.meta.url));
 const args = process.argv.slice(2);
 const env = { ...process.env };
+
+// beforeBundleCommand also builds the CLI. TAURI_ENV_TARGET_TRIPLE includes
+// the implicit host, which must keep Cargo's flat target/<profile> layout.
+if (args[0] === 'build' || args[0] === 'bundle') {
+  const { values } = parseArgs({
+    args: args.slice(1), strict: false,
+    options: { target: { type: 'string', short: 't' } },
+  });
+  if (typeof values.target === 'string' && values.target !== 'universal-apple-darwin') {
+    env.CARGO_BUILD_TARGET = values.target;
+  }
+}
 
 if (args[0] === 'dev' || args[0] === 'build') {
   let command;

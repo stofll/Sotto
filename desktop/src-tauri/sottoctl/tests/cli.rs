@@ -830,7 +830,7 @@ fn history_rejects_assignments_embedded_keys_and_relative_filenames() {
         "models/PRIVATE.wav",
         "recordings/PRIVATE.3gp",
         "models/PRIVATE.7z",
-        "sk_live_PRIVATE123456789012345",
+        "sk_PRIVATE_fixture",
         "model-sk-proj-PRIVATE123456789012345",
         "model/PRIVATE.bin",
     ]

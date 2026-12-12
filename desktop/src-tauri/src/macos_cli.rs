@@ -48,10 +48,16 @@ fn link_once(
         if dir == local_bin {
             fs::create_dir_all(dir)?;
         }
-        match symlink(target, dir.join("sotto")) {
+        let link = dir.join("sotto");
+        match symlink(target, &link) {
             Ok(()) => {
                 // A user who removes the link should not get it back at each launch.
-                fs::File::create_new(marker)?;
+                if let Err(error) = fs::File::create_new(marker) {
+                    if fs::read_link(&link).is_ok_and(|path| path == target) {
+                        fs::remove_file(link)?;
+                    }
+                    return Err(error);
+                }
                 return Ok(());
             }
             Err(e)
@@ -143,6 +149,24 @@ mod tests {
         fs::remove_file(&link).unwrap();
         install();
         assert!(!link.exists() && !local.exists());
+    }
+
+    #[test]
+    fn marker_failure_leaves_no_new_link_and_preserves_a_preexisting_link() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("helper");
+        let marker = dir.path().join("linked");
+        let bin = dir.path().join("bin");
+        let link = bin.join("sotto");
+        fs::write(&target, "helper").unwrap();
+        // A dangling marker fails create_new even when the tests run as root.
+        symlink("missing", &marker).unwrap();
+        let install = || link_once(&target, &marker, &[], &bin, std::iter::empty());
+        assert!(install().is_err());
+        assert!(link.symlink_metadata().is_err());
+        symlink(&target, &link).unwrap();
+        assert!(install().is_err());
+        assert_eq!(fs::read_link(link).unwrap(), target);
     }
 
     #[test]
