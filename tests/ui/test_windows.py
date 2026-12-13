@@ -161,6 +161,21 @@ def test_background_load_failure_does_not_hide_active_capture(app, page):
     assert ui.calls("cancel_recording")[-1]["args"]["sessionId"] == 19
 
 
+def test_late_cancel_response_never_hides_a_new_recording(app, page):
+    ui = app("overlay")
+    ui.emit("recording-started", 19)
+    ui.queue("cancel_recording", {"hold": True})
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
+    page.keyboard.press("Escape")
+    page.wait_for_function("window.__sottoTest.pending('cancel_recording')")
+    ui.emit("whisper-cancelled", 19)
+    ui.emit("recording-started", 20)
+    before = len(ui.calls("hide"))
+    ui.settle("cancel_recording", result=True)
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
+    assert len(ui.calls("hide")) == before
+
+
 def test_overlay_escape_cancels_active_session(app, page):
     ui = app("overlay")
     ui.emit("recording-started", 42)

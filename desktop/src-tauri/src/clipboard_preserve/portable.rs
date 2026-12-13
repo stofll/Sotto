@@ -115,6 +115,24 @@ fn wayland_snapshot(text_only: bool) -> Result<Option<Snapshot>, String> {
         Err(e) => return Err(e.to_string()),
         Ok(types) => types,
     };
+    let mime = selection_mime(&types, text_only)?;
+    let (pipe, _) = get_contents(
+        ClipboardType::Regular,
+        Seat::Unspecified,
+        MimeType::Specific(mime),
+    )
+    .map_err(|e| e.to_string())?;
+    let bytes = read_pipe(pipe).map_err(|e| e.to_string())?;
+    decode_selection(mime, bytes).map(Some)
+}
+
+fn selection_mime(
+    types: &std::collections::HashSet<String>,
+    text_only: bool,
+) -> Result<&'static str, String> {
+    if types.contains("x-kde-passwordManagerHint") {
+        return Err("clipboard marked private".into());
+    }
     let mime = [
         "text/plain;charset=utf-8",
         "text/plain;charset=UTF-8",
@@ -125,26 +143,40 @@ fn wayland_snapshot(text_only: bool) -> Result<Option<Snapshot>, String> {
     .into_iter()
     .find(|mime| types.contains(*mime) && (!text_only || *mime != "image/png"))
     .ok_or("unsupported clipboard format")?;
-    let (pipe, _) = get_contents(
-        ClipboardType::Regular,
-        Seat::Unspecified,
-        MimeType::Specific(mime),
-    )
-    .map_err(|e| e.to_string())?;
-    let bytes = read_pipe(pipe).map_err(|e| e.to_string())?;
+    Ok(mime)
+}
+
+#[test]
+fn private_clipboard_cannot_be_republished_as_plain_text() {
+    let mut types = std::collections::HashSet::from(["text/plain".to_owned()]);
+    assert_eq!(selection_mime(&types, false).unwrap(), "text/plain");
+    types.insert("x-kde-passwordManagerHint".into());
+    for only in [false, true] {
+        assert!(selection_mime(&types, only).is_err());
+    }
+}
+
+fn decode_selection(mime: &str, bytes: Vec<u8>) -> Result<Snapshot, String> {
     if mime == "image/png" {
+        let (width, height) =
+            image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+                .into_dimensions()
+                .map_err(|e| e.to_string())?;
+        if u64::from(width) * u64::from(height) > 16 * 1024 * 1024 {
+            return Err("clipboard image too large".into());
+        }
         let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
             .map_err(|e| e.to_string())?
             .into_rgba8();
-        return Ok(Some(Snapshot::Image {
+        return Ok(Snapshot::Image {
             width: image.width(),
             height: image.height(),
             rgba: image.into_raw(),
-        }));
+        });
     }
-    Ok(Some(Snapshot::Text(
+    Ok(Snapshot::Text(
         String::from_utf8(bytes).map_err(|e| e.to_string())?,
-    )))
+    ))
 }
 
 #[test]
@@ -228,6 +260,17 @@ impl super::Session for Plugin {
         let clipboard = self.0.clipboard();
         let written = match snapshot.as_ref() {
             Snapshot::Empty => clipboard.clear(),
+            Snapshot::Text(text)
+                if !crate::linux_input::wayland()
+                    || wl_clipboard_rs::utils::is_primary_selection_supported().is_err() =>
+            {
+                // X11 does not expose the original owner's privacy flag via
+                // arboard. Avoid adding restored text to KDE history.
+                use arboard::SetExtLinux;
+                arboard::Clipboard::new()
+                    .and_then(|mut c| c.set().exclude_from_history().text(text.as_str()))
+                    .map_err(Into::into)
+            }
             Snapshot::Text(text) => clipboard.write_text(text.as_str()),
             Snapshot::Image {
                 rgba,

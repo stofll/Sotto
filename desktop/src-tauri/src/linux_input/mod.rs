@@ -37,7 +37,7 @@ struct Binding {
     spec: HotkeySpec,
     path: OwnedObjectPath,
     description: String,
-    owned: Arc<Mutex<Option<u64>>>,
+    owned: Option<u64>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -346,9 +346,9 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
     let path = session.handle.clone();
     let expected = shortcut_id(&spec);
     let mut active = lock(&BINDING);
-    let owned = active.as_ref().map(|b| b.owned.clone()).unwrap_or_default();
+    let owned = active.as_ref().and_then(|b| b.owned);
     active.replace(Binding {
-        owned: owned.clone(),
+        owned,
         spec,
         path: path.clone(),
         description: label,
@@ -413,7 +413,16 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
             }
             if let Some(event) = member.and_then(|m| press.signal(m, timestamp)) {
                 if let Some(id) = dispatch(event) {
-                    *lock(&owned) = Some(id);
+                    // Starting may read config while another writer replaces
+                    // the binding. Publish under the same lock as replacement,
+                    // or stop the orphaned capture outside that lock.
+                    let mut current = lock(&BINDING);
+                    if let Some(binding) = current.as_mut().filter(|b| b.path == path) {
+                        binding.owned = Some(id);
+                    } else {
+                        drop(current);
+                        stop_owned(&worker, id);
+                    }
                 }
             }
         }
@@ -421,19 +430,21 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
         // deliver the next press, so stop only this listener's own capture.
         drop(session);
         let mut active = lock(&BINDING);
-        if active.take_if(|b| b.path == path).is_some() {
+        if let Some(lost) = active.take_if(|b| b.path == path) {
             *lock(&STARTUP_ERROR) = true;
             drop(active);
-            if let Some(id) = lock(&owned).take() {
-                if let Err(message) =
-                    crate::dictation::stop_if_current(&worker, &worker.state::<AppState>(), id)
-                {
-                    let _ = worker.emit("hotkey-error", message);
-                }
+            if let Some(id) = lost.owned {
+                stop_owned(&worker, id);
             }
             let _ = worker.emit_to("main", "linux-input-changed", ());
         }
     });
+}
+
+fn stop_owned(app: &AppHandle, id: u64) {
+    if let Err(message) = crate::dictation::stop_if_current(app, &app.state::<AppState>(), id) {
+        let _ = app.emit("hotkey-error", message);
+    }
 }
 
 pub fn startup(app: AppHandle, key: String) {

@@ -108,6 +108,9 @@ def test_emergency_copy_stays_visible_until_dismissed(app, page):
     ui.emit("recording-started", 2)
     notice = page.locator(".window-banner").filter(has_text=message)
     expect(notice).to_be_visible()
+    ui.emit("whisper-failed", {"session_id": 3, "start_failed": True, "message": "Synthetic microphone error"})
+    expect(page.get_by_text("Synthetic microphone error")).to_be_visible()
+    expect(notice).to_be_visible()
     notice.get_by_role("button").click()
     expect(notice).to_have_count(0)
 

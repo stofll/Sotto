@@ -120,7 +120,7 @@ export function useOverlaySession() {
     isClosingRef.current = true;
     setIsClosing(true);
     const hide = () => tauriInvoke("hide").catch(() => {});
-    // Every path below has to end in `hide()` and release `isClosingRef`.
+    // Each close must release the guard without hiding a newer session.
     // The pill has no other control, so a path that skips either one leaves
     // the user staring at an overlay they cannot dismiss until the
     // stuck-overlay timeout.
@@ -138,15 +138,13 @@ export function useOverlaySession() {
       void hide().finally(release);
       return;
     }
-    void tauriInvoke<boolean>("cancel_recording", { sessionId: sessionId.current })
-      // A refusal (`false`) means final delivery already claimed the session,
-      // so nothing was cancelled. That is a reason not to *claim* a cancel,
-      // not a reason to keep the pill on screen — hide either way.
-      .then((cancelled) => {
-        if (!cancelled) console.warn("cancelRecording: backend refused, session already committing");
-      })
-      .catch(() => {})
-      .finally(() => hide().finally(release));
+    const closing = sessionId.current;
+    void tauriInvoke<boolean>("cancel_recording", { sessionId: closing })
+      // A successful cancel emits a scoped terminal event. A delayed reply
+      // must not hide a new recording that has already claimed the window.
+      .catch(() => false)
+      .then((cancelled) => !cancelled && sessionId.current === closing ? hide() : undefined)
+      .finally(() => { if (sessionId.current === closing || sessionId.current === null) release(); });
   }, [state]);
 
   const resetDetails = (startedAt = Date.now()) => {

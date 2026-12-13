@@ -622,10 +622,12 @@ export function MainWindow() {
                 </button>
               </Card>
             ))}
-            {(deliveryNotice || sessionError) && <Card pad="rows" className="window-banner window-banner--stacked">
-              <div role="alert" className="window-banner__copy">{deliveryNotice ?? sessionError}</div>
-              <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => deliveryNotice ? setDeliveryNotice(null) : setSessionError(null)}>×</button>
-            </Card>}
+            {([["delivery", deliveryNotice, setDeliveryNotice], ["session", sessionError, setSessionError]] as const).map(([key, notice, dismiss]) => notice && (
+              <Card key={key} pad="rows" className="window-banner window-banner--stacked">
+                <div role="alert" className="window-banner__copy">{notice}</div>
+                <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => dismiss(null)}>×</button>
+              </Card>
+            ))}
             {visibleError && <div role="alert" style={{ margin: "14px 32px 0", padding: "10px 12px", borderRadius: "var(--radius-sm)", background: "var(--err-soft)", border: "1px solid color-mix(in srgb, var(--err) 35%, transparent)", color: "var(--err)", font: "500 12px/1.35 var(--font-sans)" }}>{visibleError}</div>}
             {sttUnavailable && !onboardingCard && !onboardingActive && (
               <div role="status" style={{ margin: "14px 32px 0", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "12px 14px", borderRadius: "var(--radius-sm)", background: "var(--warn-soft)", border: "1px solid color-mix(in srgb, var(--warn) 30%, transparent)", color: "var(--warn)", font: "500 12.5px/1.4 var(--font-sans)" }}>

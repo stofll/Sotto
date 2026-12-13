@@ -81,6 +81,8 @@ pub(super) fn start(
         physical_key(&conn, name)?
     };
     let (stop, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let retired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = retired.clone();
     let worker = thread::Builder::new()
         .name("x11-trigger".into())
         .spawn(move || {
@@ -93,6 +95,12 @@ pub(super) fn start(
                 &mut checked,
                 machine.is_down().then_some((code, button.is_some(), root)),
             ) {
+                if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                if !machine.is_down() {
+                    checked = std::time::Instant::now();
+                }
                 let input = match event {
                     None => TriggerEvent::Interrupted,
                     Some(Event::ButtonPress(e)) if button == Some(e.detail) => {
@@ -153,6 +161,7 @@ pub(super) fn start(
     Ok(ActiveListener {
         trigger,
         stop: Box::new(move || {
+            retired.store(true, std::sync::atomic::Ordering::Release);
             drop(stop);
             let _ = worker.join();
         }),
@@ -242,11 +251,16 @@ fn next_event(
                     & (1 << (code % 8))
                     != 0
             };
-            // A synchronous query can itself have buffered the real release.
-            if let Some(event) = conn.poll_for_event().ok()? {
-                return Some(Some(event));
-            }
             if !down {
+                // A buffered release can finish a tap. Unrelated traffic
+                // must never delay stopping a hold after a missed release.
+                if let Some(event) = conn.poll_for_event().ok()? {
+                    if matches!(&event,Event::XinputRawKeyRelease(e) if !mouse && e.detail==u32::from(code))
+                        || matches!(&event,Event::XinputRawButtonRelease(e) if mouse && e.detail==u32::from(code))
+                    {
+                        return Some(Some(event));
+                    }
+                }
                 return Some(None);
             }
             continue;
