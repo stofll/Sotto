@@ -44,10 +44,38 @@ struct vk_pipeline_struct {
             pipeline->compile(device.get(), pipeline.get());
             pipeline->compile = nullptr;
         }]=] source "${source}")
+    # This is the dry run. No command buffers have been opened or submitted.
+    # Unwind the descriptor mutex before discarding the failed graph's requests.
+    string(REPLACE [=[    ggml_vk_preallocate_buffers(ctx);
+    ggml_pipeline_allocate_descriptor_sets(ctx->device);]=]
+        [=[    ggml_vk_preallocate_buffers(ctx);
+    try {
+        ggml_pipeline_allocate_descriptor_sets(ctx->device);
+    } catch (...) {
+        ctx->device->pipeline_descriptor_set_requirements.clear();
+        GGML_LOG_ERROR("ggml_vulkan: pipeline preparation failed\n");
+        return GGML_STATUS_FAILED;
+    }]=] source "${source}")
+    if(NOT source MATCHES "ggml_vulkan: pipeline preparation failed")
+        message(FATAL_ERROR "Missing Vulkan pipeline error boundary")
+    endif()
+    if(MSVC)
+        # cmake-rs replaces the default /EHsc flags. Restore RAII on errors.
+        target_compile_options(ggml-vulkan PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
+    endif()
     string(REPLACE "ggml_vulkan: Compiling shaders" "ggml_vulkan: Preparing shader layouts" source "${source}")
     set(output "${CMAKE_CURRENT_BINARY_DIR}/sotto-ggml-vulkan.cpp")
     file(CONFIGURE OUTPUT "${output}" CONTENT "@source@" @ONLY)
     list(TRANSFORM sources REPLACE "^ggml-vulkan[.]cpp$" "${output}")
     set_property(TARGET ggml-vulkan PROPERTY SOURCES "${sources}")
+
+    if(MSVC AND NOT BUILD_SHARED_LIBS)
+        find_package(Vulkan REQUIRED)
+        set(test "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../desktop/src-tauri/native/whisper/check-vulkan.cpp")
+        add_executable(sotto-vulkan-test EXCLUDE_FROM_ALL "${test}")
+        target_compile_options(sotto-vulkan-test PRIVATE /EHs)
+        target_link_libraries(sotto-vulkan-test PRIVATE ggml ggml-vulkan ggml-cpu ggml-base Vulkan::Vulkan)
+        add_custom_target(sotto-check-vulkan COMMAND sotto-vulkan-test DEPENDS sotto-vulkan-test VERBATIM)
+    endif()
 endfunction()
 cmake_language(DEFER CALL sotto_defer_vulkan_pipelines)

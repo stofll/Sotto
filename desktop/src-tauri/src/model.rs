@@ -1908,24 +1908,50 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
 /// reachable from here.
 #[cfg(desktop)]
 pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
+    reserve_model_deletion(model_id)?.remove()
+}
+
+#[cfg(desktop)]
+enum ModelDeletion {
+    File(PathBuf),
+    #[cfg(any(windows, target_os = "macos"))]
+    Bundle(PathBuf, crate::model_cache::Deletion),
+}
+
+#[cfg(desktop)]
+fn reserve_model_deletion(model_id: &str) -> Result<ModelDeletion, String> {
     // Every sherpa family lives in a bundle directory, not in a `.bin` file.
     // Asking the engine rather than naming one family keeps a model added to
     // the catalog from being undeletable: the id of a bundle also passes
     // `local_model_stem`, so the file branch below would look for
     // `parakeet-tdt-v3.bin`, not find it, and report "nothing to delete"
     // while the bundle stayed on disk.
+    #[cfg(any(windows, target_os = "macos"))]
     if model_engine(model_id)?.is_sherpa() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
-        return crate::model_cache::delete_bundle(entry, &path);
+        return Ok(ModelDeletion::Bundle(
+            path,
+            crate::model_cache::reserve_delete(entry)?,
+        ));
     }
-    let path = model_path(model_id)?;
-    if !path.exists() {
-        return Ok(false);
+    Ok(ModelDeletion::File(model_path(model_id)?))
+}
+
+#[cfg(desktop)]
+impl ModelDeletion {
+    fn remove(self) -> Result<bool, String> {
+        let path = match self {
+            Self::File(path) => path,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Bundle(path, deletion) => return deletion.remove(&path),
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("MODEL_DELETE_FAILED: {}: {error}", path.display())),
+        }
     }
-    std::fs::remove_file(&path)
-        .map_err(|error| format!("MODEL_DELETE_FAILED: {}: {error}", path.display()))?;
-    Ok(true)
 }
 
 /// List available models with download/selection status.
@@ -2002,6 +2028,8 @@ pub(crate) async fn delete_model(
     let normalized = normalize_model_id(&model)
         .map(str::to_string)
         .unwrap_or_else(|_| model.clone());
+    // Fail on a conflicting export before unloading a usable recognizer.
+    let deletion = reserve_model_deletion(&model)?;
     let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
     if loaded.as_deref() == Some(normalized.as_str()) {
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
@@ -2017,7 +2045,7 @@ pub(crate) async fn delete_model(
             .map_err(|e| format!("engine reply dropped: {e}"))?;
         let _ = app.emit("model-unloaded", normalized.clone());
     }
-    let removed = delete_cached_model(&model)?;
+    let removed = deletion.remove()?;
     if removed {
         use tauri::Manager;
         if let Some(telemetry) = app.try_state::<crate::telemetry::Telemetry>() {

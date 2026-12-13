@@ -396,6 +396,7 @@ export interface ModelInfo {
     state: "absent" | "preparing" | "ready" | "invalid";
     bytes: number;
     insufficient: boolean;
+    preparation_id?: number;
   };
 }
 

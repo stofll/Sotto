@@ -12,6 +12,8 @@ Local recognition runs on two engines, and the difference between them is visibl
 
   On Vulkan builds with the pinned backend, Sotto creates compute pipelines when a model first needs them. Opening Whisper no longer waits for unused pipelines. The first transcription and switching to a different model can still involve shader compilation. Sotto keeps no additional shader cache on disk.
 
+  If a Vulkan graph fails during language detection, encoding or decoding, Sotto tries the same recording once on CPU unless the request was cancelled. When the CPU model opens successfully, subsequent requests use it until the model is reloaded. Your saved device preference stays unchanged.
+
 * **sherpa-onnx** on Windows and macOS: a closed set of bundles, each with its own family and its own language list. Arbitrary ONNX files are deliberately not picked up: an incompatible graph can throw inside the C++ FFI and crash the process.
 
 ## Sherpa families
@@ -114,7 +116,9 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 On Windows x64 and macOS arm64, open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model. It is available for GigaAM v3, v4, Multilingual and Multilingual Large, Parakeet TDT v2, TDT v3, Ultra and Streaming EN, and Qwen3 ASR 0.6B.
 
-Preparation runs locally in the background. You can cancel from the same menu. A native export or test already in progress finishes before cancellation takes effect. Sotto keeps the downloaded model and tests the optimized graph before publishing it. The current recognizer stays in memory. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
+Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
+
+Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
 
 The cache needs roughly the size of the original graph for GigaAM, the encoder for Parakeet or the decoder for Qwen3. Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 

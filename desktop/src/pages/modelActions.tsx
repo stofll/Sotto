@@ -208,14 +208,14 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
 
   async function changeCache(model: ModelInfo, action: "prepare" | "remove" | "cancel") {
     setPendingCache(null);
-    if (action === "prepare") {
-      onModelsChanged(models.map((item) => item.id === model.id && item.load_cache
-        ? { ...item, load_cache: { ...item.load_cache, state: "preparing" } } : item));
-    }
     showStatus({ kind: "loading", detail: model.label, text: action === "prepare"
       ? t("Подготавливаю кэш…") : action === "cancel" ? t("Отменяю…") : t("Удаляю кэш…") });
     try {
-      await invoke("model_cache_action", { model: model.id, action });
+      await invoke("model_cache_action", {
+        model: model.id,
+        action,
+        preparationId: action === "cancel" ? model.load_cache?.preparation_id : undefined,
+      });
       if (action === "cancel") {
         showStatus({ kind: "info", text: t("Отменяю…"), detail: model.label }, 5000);
       } else {

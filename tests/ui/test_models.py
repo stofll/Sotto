@@ -117,7 +117,10 @@ def test_load_cache_is_opt_in_and_independent_of_model_selection(
 ):
     models, _ = catalog()
     model = next(m for m in models if m["id"] == model_id)
-    model.update(downloaded=True, load_cache={"state": "absent", "bytes": cache_bytes, "insufficient": False})
+    model.update(
+        downloaded=True,
+        load_cache={"state": "absent", "bytes": cache_bytes, "insufficient": False},
+    )
     ui = app(config={"theme": theme, "ui_language": locale}, models=models)
     ui.nav("models")
     card = page.get_by_test_id(f"model-{model_id}")
@@ -151,7 +154,11 @@ def test_cache_insufficient_space_and_unsupported_model(app, page):
     for model in models:
         model["downloaded"] = True
         if model["id"] == "parakeet-ultra":
-            model["load_cache"] = {"state": "absent", "bytes": 612266760, "insufficient": True}
+            model["load_cache"] = {
+                "state": "absent",
+                "bytes": 612266760,
+                "insufficient": True,
+            }
     ui = app(models=models)
     ui.nav("models")
     page.get_by_test_id("model-tiny").locator(".model-card2__more").click()
@@ -168,7 +175,10 @@ def test_cache_insufficient_space_and_unsupported_model(app, page):
 def test_cache_error_cancel_and_retry(app, page):
     models, _ = catalog()
     model = next(m for m in models if m["id"] == "parakeet-ultra")
-    model.update(downloaded=True, load_cache={"state": "absent", "bytes": 612266760, "insufficient": False})
+    model.update(
+        downloaded=True,
+        load_cache={"state": "absent", "bytes": 612266760, "insufficient": False},
+    )
     ui = app(models=models)
     ui.nav("models")
     card = page.get_by_test_id("model-parakeet-ultra")
@@ -183,16 +193,25 @@ def test_cache_error_cancel_and_retry(app, page):
     prepare()
     expect(page.get_by_role("alert")).to_contain_text("Не удалось подготовить кэш")
     prepare()
+    # The IPC request is still queued. Cancellation becomes available only
+    # after the native side reserves this model.
+    assert len(ui.calls("model_cache_action")) == 2
+    expect(card).not_to_contain_text("Подготовка…")
+    ui.emit("model-cache-preparing", {"model": model["id"], "preparation_id": 41})
     expect(card).to_contain_text("Подготовка…")
     menu.click()
     expect(page.get_by_role("menuitem", name="Удалить", exact=True)).to_be_disabled()
     page.get_by_role("menuitem", name="Отменить подготовку").click()
+    assert ui.calls("model_cache_action")[-1]["args"]["preparationId"] == 41
     ui.settle("model_cache_action", error="CACHE_CANCELLED")
     expect(card).not_to_contain_text("Подготовка…")
     prepare()
     expect(card).to_contain_text("Кэш")
     assert [call["args"]["action"] for call in ui.calls("model_cache_action")] == [
-        "prepare", "prepare", "cancel", "prepare"
+        "prepare",
+        "prepare",
+        "cancel",
+        "prepare",
     ]
 
 

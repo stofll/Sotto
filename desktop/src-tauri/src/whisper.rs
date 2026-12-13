@@ -396,6 +396,39 @@ impl Job {
 /// Text and reported language of a finished local transcription.
 type Decoded = Result<(String, Option<String>), String>;
 
+fn open_whisper(
+    path: &std::path::Path,
+    use_gpu: bool,
+) -> Result<whisper_rs::WhisperContext, String> {
+    let path = path.to_str().ok_or("invalid model path encoding")?;
+    let params = whisper_rs::WhisperContextParameters {
+        use_gpu,
+        ..Default::default()
+    };
+    whisper_rs::WhisperContext::new_with_params(path, params)
+        .map_err(|e| format!("model load: {e}"))
+}
+
+#[cfg(any(feature = "gpu-vulkan", test))]
+fn cpu_retry_path<'a>(
+    spec: Option<&'a crate::model::ModelLoadSpec>,
+    error: &whisper_rs::WhisperError,
+    cancelled: bool,
+) -> Option<&'a std::path::Path> {
+    // whisper.cpp 1.7.4 reports failed graphs during language detection,
+    // encoding and both decoder passes via negative return codes.
+    match (spec, error) {
+        (
+            Some(crate::model::ModelLoadSpec::Whisper {
+                path,
+                use_gpu: true,
+            }),
+            whisper_rs::WhisperError::GenericError(-3 | -6 | -8 | -9),
+        ) if !cancelled => Some(path),
+        _ => None,
+    }
+}
+
 /// Everything the engine thread owns.
 ///
 /// Field order is drop order, and it matters: the Whisper state holds raw
@@ -619,7 +652,27 @@ impl Engine {
         match panic_result {
             Ok(Ok(text)) => Ok((text, None)),
             Ok(Err(_)) if job.cancelled() => Err("whisper transcribe cancelled".to_string()),
-            Ok(Err(e)) => Err(format!("whisper error: {e}")),
+            Ok(Err(e)) => {
+                #[cfg(feature = "gpu-vulkan")]
+                if let Some(path) = cpu_retry_path(self.loaded_spec.as_ref(), &e, job.cancelled()) {
+                    log::warn!("Whisper Vulkan graph failed, retrying on CPU");
+                    // Keep the existing context if reopening the file fails.
+                    let cpu = open_whisper(path, false)?;
+                    let spec = crate::model::ModelLoadSpec::Whisper {
+                        path: path.to_owned(),
+                        use_gpu: false,
+                    };
+                    self.whisper_state = None;
+                    self.whisper_ctx = Some(cpu);
+                    // The CPU spec prevents a second retry and leaves settings intact.
+                    self.loaded_spec = Some(spec);
+                    if job.cancelled() {
+                        return Err("whisper transcribe cancelled".into());
+                    }
+                    return self.decode_whisper(job, audio, language, initial_prompt, started);
+                }
+                Err(format!("whisper error: {e}"))
+            }
             Err(_) => {
                 // After a panic the FFI state is half-broken — drop it so the
                 // next Transcribe recreates it via ctx.create_state().
@@ -785,16 +838,8 @@ impl Engine {
         let loaded_spec = spec.clone();
         match spec {
             crate::model::ModelLoadSpec::Whisper { path, use_gpu } => {
-                let path_str = path
-                    .to_str()
-                    .ok_or_else(|| "invalid model path encoding".to_string())?;
-                let ctx_params = whisper_rs::WhisperContextParameters {
-                    use_gpu,
-                    ..Default::default()
-                };
                 let started = std::time::Instant::now();
-                let ctx = whisper_rs::WhisperContext::new_with_params(path_str, ctx_params)
-                    .map_err(|e| format!("model load: {e}"));
+                let ctx = open_whisper(&path, use_gpu);
                 log_model_timing("context", reason.label(), started, ctx.is_ok());
                 self.whisper_ctx = Some(ctx?);
             }
@@ -1231,6 +1276,26 @@ pub fn resolve_model_path(model_name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_live_gpu_graph_error_can_retry_on_cpu() {
+        use whisper_rs::WhisperError::GenericError;
+        let path = std::path::PathBuf::from("tiny.bin");
+        let spec = |use_gpu| crate::model::ModelLoadSpec::Whisper {
+            path: path.clone(),
+            use_gpu,
+        };
+        for code in [-3, -6, -8, -9] {
+            let err = GenericError(code);
+            assert_eq!(
+                cpu_retry_path(Some(&spec(true)), &err, false),
+                Some(path.as_path())
+            );
+            assert!(cpu_retry_path(Some(&spec(true)), &err, true).is_none());
+            assert!(cpu_retry_path(Some(&spec(false)), &err, false).is_none());
+        }
+        assert!(cpu_retry_path(Some(&spec(true)), &GenericError(-4), false).is_none());
+    }
 
     #[test]
     fn inference_failures_reach_both_dictation_and_file_callers() {

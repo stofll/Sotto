@@ -8,6 +8,8 @@ pub struct CacheInfo {
     state: &'static str,
     bytes: u64,
     insufficient: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preparation_id: Option<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -19,20 +21,34 @@ pub(crate) enum Action {
 }
 
 #[tauri::command]
-pub(crate) async fn model_cache_action(model: String, action: Action) -> Result<(), String> {
+pub(crate) async fn model_cache_action(
+    app: tauri::AppHandle,
+    model: String,
+    action: Action,
+    preparation_id: Option<u32>,
+) -> Result<(), String> {
     let entry = model::bundle_manifest_entry(&model)?;
     #[cfg(any(windows, target_os = "macos"))]
     {
         if matches!(action, Action::Cancel) {
-            return native::cancel(entry);
+            return native::cancel(entry, preparation_id.ok_or("CACHE_BUSY")?);
         }
-        tauri::async_runtime::spawn_blocking(move || native::update(entry, action))
+        let work = native::begin_update(entry, action)?;
+        if let Some(id) = work.preparation_id {
+            use tauri::Emitter;
+            let _ = app.emit_to(
+                "main",
+                "model-cache-preparing",
+                serde_json::json!({"model": entry.public_id, "preparation_id": id}),
+            );
+        }
+        tauri::async_runtime::spawn_blocking(move || work.run())
             .await
             .map_err(|_| "CACHE_FAILED".to_string())?
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (entry, action);
+        let _ = (app, entry, action, preparation_id);
         Err("CACHE_UNSUPPORTED".into())
     }
 }
@@ -46,17 +62,8 @@ pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
     None
 }
 
-pub(crate) fn delete_bundle(entry: &Entry, path: &std::path::Path) -> Result<bool, String> {
-    #[cfg(any(windows, target_os = "macos"))]
-    if let Ok(cache) = native::Cache::new(entry) {
-        return cache.delete_bundle(path);
-    }
-    let _ = entry;
-    model::remove_bundle_path(path)
-}
-
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) use native::open;
+pub(crate) use native::{open, reserve_delete, Deletion};
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
@@ -65,19 +72,105 @@ mod native {
     use crate::model_performance::Profile;
     use crate::sherpa::{self, SherpaRecognizer};
     use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
         Mutex,
     };
 
-    // Publishing / removing a graph must not race a verified open. Dictation
-    // uses the original immediately if a maintenance operation owns the lock.
-    static ACCESS: Mutex<()> = Mutex::new(());
-    static PREPARING: Mutex<Option<&'static str>> = Mutex::new(None);
-    static CANCELLED: AtomicBool = AtomicBool::new(false);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Operation {
+        Preparing(u32),
+        Cancelled(u32),
+        Publishing(u32),
+        Opening,
+        Removing,
+        Deleting,
+    }
+
+    impl Operation {
+        fn preparation_id(&self) -> Option<u32> {
+            match *self {
+                Self::Preparing(id) | Self::Cancelled(id) | Self::Publishing(id) => Some(id),
+                _ => None,
+            }
+        }
+    }
+
+    // Reserve the model before queuing work. Never hold a mutex across a native
+    // call or an await, including the engine's reply to an unload request.
+    static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    const STAGING_NAME: &str = ".sotto-cache.pending.ort";
+
+    struct Reservation(&'static str);
+
+    impl Reservation {
+        fn claim(entry: &Entry, op: Operation) -> Result<Self, Operation> {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            if let Some(current) = active.get(entry.public_id) {
+                return Err(*current);
+            }
+            // Each export can allocate another model's worth of memory.
+            if op.preparation_id().is_some()
+                && active.values().any(|op| op.preparation_id().is_some())
+            {
+                return Err(op);
+            }
+            active.insert(entry.public_id, op);
+            Ok(Self(entry.public_id))
+        }
+
+        fn check_cancelled(&self) -> Result<(), String> {
+            if matches!(
+                crate::mutex_recover::lock(&ACTIVE).get(self.0),
+                Some(Operation::Cancelled(_))
+            ) {
+                return Err("CACHE_CANCELLED".into());
+            }
+            Ok(())
+        }
+
+        fn begin_publish(&self) -> Result<(), String> {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            let Some(Operation::Preparing(id)) = active.get(self.0).copied() else {
+                return Err("CACHE_CANCELLED".into());
+            };
+            active.insert(self.0, Operation::Publishing(id));
+            Ok(())
+        }
+    }
+
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            crate::mutex_recover::lock(&ACTIVE).remove(self.0);
+        }
+    }
+
+    pub(crate) struct Deletion {
+        _reservation: Reservation,
+        entry: &'static Entry,
+    }
+
+    pub(crate) fn reserve_delete(entry: &'static Entry) -> Result<Deletion, String> {
+        Ok(Deletion {
+            _reservation: Reservation::claim(entry, Operation::Deleting)
+                .map_err(|_| "CACHE_BUSY")?,
+            entry,
+        })
+    }
+
+    impl Deletion {
+        pub(crate) fn remove(self, path: &Path) -> Result<bool, String> {
+            let removed = model::remove_bundle_path(path)?;
+            if let Ok(cache) = Cache::new(self.entry) {
+                cache.invalidate();
+            }
+            Ok(removed)
+        }
+    }
 
     #[derive(Serialize, serde::Deserialize)]
     struct Index {
@@ -160,24 +253,32 @@ mod native {
 
         pub(super) fn info(&self) -> Option<CacheInfo> {
             let size = self.source.expected_bytes;
-            let (state, bytes) =
-                if *crate::mutex_recover::lock(&PREPARING) == Some(self.entry.public_id) {
-                    ("preparing", size)
-                } else if let Ok(meta) = self.graph.symlink_metadata() {
-                    (
-                        if self.read_index().is_some() {
-                            "ready"
-                        } else {
-                            "invalid"
-                        },
-                        meta.len(),
-                    )
-                } else {
-                    ("absent", size)
-                };
+            let preparation_id = crate::mutex_recover::lock(&ACTIVE)
+                .get(self.entry.public_id)
+                .and_then(Operation::preparation_id);
+            if preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists() {
+                if let Ok(_guard) = Reservation::claim(self.entry, Operation::Removing) {
+                    self.reclaim_interrupted();
+                }
+            }
+            let (state, bytes) = if preparation_id.is_some() {
+                ("preparing", size)
+            } else if let Ok(meta) = self.graph.symlink_metadata() {
+                (
+                    if self.read_index().is_some() {
+                        "ready"
+                    } else {
+                        "invalid"
+                    },
+                    meta.len(),
+                )
+            } else {
+                ("absent", size)
+            };
             Some(CacheInfo {
                 state,
                 bytes,
+                preparation_id,
                 insufficient: state == "absent"
                     && crate::model_download::ensure_free_space(self.graph.parent()?, size)
                         .is_err(),
@@ -188,11 +289,13 @@ mod native {
             let _ = fs::remove_file(&self.index);
         }
 
-        pub(super) fn delete_bundle(&self, path: &Path) -> Result<bool, String> {
-            let _guard = ACCESS.try_lock().map_err(|_| "CACHE_BUSY")?;
-            let removed = model::remove_bundle_path(path)?;
-            self.invalidate();
-            Ok(removed)
+        // A direct process exit skips TempPath::drop. Reclaim only our
+        // reserved staging path while holding this model's reservation.
+        fn reclaim_interrupted(&self) {
+            let path = self.graph.with_file_name(STAGING_NAME);
+            if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                let _ = fs::remove_file(path);
+            }
         }
 
         fn remove(&self) -> Result<(), String> {
@@ -205,7 +308,9 @@ mod native {
             Ok(())
         }
 
-        fn prepare(&self) -> Result<(), String> {
+        fn prepare(&self, job: &Reservation) -> Result<(), String> {
+            job.check_cancelled()?;
+            self.reclaim_interrupted();
             let dir = self.graph.parent().ok_or("CACHE_UNSUPPORTED")?;
             if self.graph.try_exists().map_err(|_| "CACHE_IO")? {
                 return Err("CACHE_EXISTS".into());
@@ -218,24 +323,24 @@ mod native {
             else {
                 return Err("CACHE_UNSUPPORTED".into());
             };
-            check_cancelled()?;
+            job.check_cancelled()?;
             let staged = tempfile::Builder::new()
-                .prefix(".sotto-")
-                .suffix(".ort")
+                .prefix(STAGING_NAME)
+                .rand_bytes(0)
                 .tempfile_in(dir)
                 .map_err(|_| "CACHE_IO")?
                 .into_temp_path();
             let threads = crate::whisper::sherpa_threads();
             sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
                 .map_err(|_| "CACHE_EXPORT")?;
-            check_cancelled()?;
+            job.check_cancelled()?;
             let mut probe = SherpaRecognizer::cached(&staged, &files, threads, self.entry.engine)
                 .map_err(|_| "CACHE_PROBE")?;
             probe
                 .transcribe(16000, &vec![0.0; 16000])
                 .map_err(|_| "CACHE_PROBE")?;
             drop(probe);
-            check_cancelled()?;
+            job.check_cancelled()?;
             let record = Index {
                 version: Self::version().into(),
                 profile: Profile::new(self.entry.public_id, "cpu"),
@@ -248,7 +353,7 @@ mod native {
             index
                 .write_all(&serde_json::to_vec(&record).map_err(|_| "CACHE_IO")?)
                 .map_err(|_| "CACHE_IO")?;
-            check_cancelled()?;
+            job.begin_publish()?;
             staged
                 .persist_noclobber(&self.graph)
                 .map_err(|_| "CACHE_IO")?;
@@ -260,32 +365,48 @@ mod native {
         }
     }
 
-    fn check_cancelled() -> Result<(), String> {
-        if CANCELLED.load(Ordering::Acquire) {
-            Err("CACHE_CANCELLED".into())
-        } else {
-            Ok(())
+    pub(super) fn cancel(entry: &Entry, id: u32) -> Result<(), String> {
+        let mut active = crate::mutex_recover::lock(&ACTIVE);
+        match active.get(entry.public_id) {
+            Some(Operation::Preparing(current) | Operation::Cancelled(current))
+                if *current == id =>
+            {
+                active.insert(entry.public_id, Operation::Cancelled(id));
+                Ok(())
+            }
+            _ => Err("CACHE_BUSY".into()),
         }
     }
 
-    pub(super) fn cancel(entry: &Entry) -> Result<(), String> {
-        if *crate::mutex_recover::lock(&PREPARING) == Some(entry.public_id) {
-            CANCELLED.store(true, Ordering::Release);
-        }
-        Ok(())
+    pub(super) struct Update {
+        entry: &'static Entry,
+        job: Reservation,
+        pub(super) preparation_id: Option<u32>,
     }
 
-    pub(super) fn update(entry: &Entry, action: Action) -> Result<(), String> {
-        let _access = ACCESS.try_lock().map_err(|_| "CACHE_BUSY")?;
-        let cache = Cache::new(entry)?;
-        if matches!(action, Action::Remove) {
-            return cache.remove();
+    pub(super) fn begin_update(entry: &'static Entry, action: Action) -> Result<Update, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let op = match action {
+            Action::Prepare => Operation::Preparing(NEXT.fetch_add(1, Ordering::Relaxed)),
+            Action::Remove => Operation::Removing,
+            Action::Cancel => return Err("CACHE_BUSY".into()),
+        };
+        Ok(Update {
+            entry,
+            job: Reservation::claim(entry, op).map_err(|_| "CACHE_BUSY")?,
+            preparation_id: op.preparation_id(),
+        })
+    }
+
+    impl Update {
+        pub(super) fn run(self) -> Result<(), String> {
+            let cache = Cache::new(self.entry)?;
+            if self.preparation_id.is_some() {
+                cache.prepare(&self.job)
+            } else {
+                cache.remove()
+            }
         }
-        CANCELLED.store(false, Ordering::Release);
-        *crate::mutex_recover::lock(&PREPARING) = Some(entry.public_id);
-        let result = cache.prepare();
-        *crate::mutex_recover::lock(&PREPARING) = None;
-        result
     }
 
     // Explicit loads already verified the original on the blocking pool.
@@ -298,9 +419,15 @@ mod native {
         can_open: impl FnOnce() -> bool,
     ) -> Result<Option<SherpaRecognizer>, String> {
         let restore = reason == crate::whisper::ModelLoadReason::Restore;
-        let access = ACCESS.try_lock().ok();
+        let entry = model::bundle_manifest_entry(name)?;
+        let access = match Reservation::claim(entry, Operation::Opening) {
+            Ok(guard) => Some(guard),
+            Err(Operation::Deleting) => return Err("CACHE_BUSY".into()),
+            // Preparing or removing a cache leaves the original bundle usable.
+            Err(_) => None,
+        };
         let cache = access.as_ref().and_then(|_| {
-            let cache = Cache::new(model::bundle_manifest_entry(name).ok()?).ok()?;
+            let cache = Cache::new(entry).ok()?;
             let index = cache.read_index()?;
             Some((cache, index))
         });
@@ -358,6 +485,70 @@ mod native {
 
         fn entry(id: &str) -> &'static Entry {
             model::bundle_manifest_entry(id).unwrap()
+        }
+
+        #[test]
+        fn interrupted_export_is_reclaimed_without_touching_other_files() {
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let dir = cache.graph.parent().unwrap();
+            fs::create_dir(dir).unwrap();
+            let interrupted = dir.join(STAGING_NAME);
+            fs::write(&interrupted, b"unfinished").unwrap();
+            let keep = [
+                "model.onnx",
+                "own.ort",
+                ".sotto-cache.ort",
+                ".sotto-backup.ort",
+            ];
+            for name in keep {
+                fs::write(dir.join(name), b"keep").unwrap();
+            }
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            assert!(!interrupted.exists());
+            for name in keep {
+                assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep");
+            }
+        }
+
+        #[test]
+        fn cancelling_an_inactive_export_does_not_report_success() {
+            assert!(cancel(entry("parakeet-tdt-v2-en"), 1).is_err());
+        }
+
+        #[test]
+        fn queued_export_can_be_cancelled_and_only_reserves_its_own_model() {
+            let model = entry("qwen3-asr-0.6b");
+            let other = entry("parakeet-streaming-en");
+            let queued = begin_update(model, Action::Prepare).unwrap();
+            assert!(reserve_delete(model).is_err());
+            let deletion = reserve_delete(other).unwrap();
+            assert!(begin_update(other, Action::Remove).is_err());
+            drop(deletion);
+            let id = queued.preparation_id.unwrap();
+            assert!(cancel(other, id).is_err());
+            cancel(model, id).unwrap();
+            assert_eq!(queued.run().unwrap_err(), "CACHE_CANCELLED");
+            let deletion = reserve_delete(model).unwrap();
+            assert!(begin_update(model, Action::Prepare).is_err());
+            drop(deletion);
+
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(model, root.path(), root.path()).unwrap();
+            fs::create_dir(cache.graph.parent().unwrap()).unwrap();
+            let staging = cache.graph.with_file_name(STAGING_NAME);
+            fs::write(&staging, b"active").unwrap();
+            let work = begin_update(model, Action::Prepare).unwrap();
+            assert_eq!(cache.info().unwrap().state, "preparing");
+            assert!(staging.exists());
+            assert!(cancel(model, id).is_err());
+            work.job.check_cancelled().unwrap();
+            cancel(model, cache.info().unwrap().preparation_id.unwrap()).unwrap();
+            assert_eq!(work.job.begin_publish().unwrap_err(), "CACHE_CANCELLED");
+            drop(work);
+            let retry = begin_update(model, Action::Prepare).unwrap();
+            retry.job.begin_publish().unwrap();
+            assert!(cancel(model, retry.preparation_id.unwrap()).is_err());
         }
 
         #[test]
@@ -448,9 +639,9 @@ mod native {
                 .unwrap();
             }
             let cache = Cache::new(entry).unwrap();
-            update(entry, Action::Prepare).unwrap();
+            begin_update(entry, Action::Prepare).unwrap().run().unwrap();
             assert_eq!(cache.info().unwrap().state, "ready");
-            assert!(update(entry, Action::Prepare).is_err());
+            assert!(begin_update(entry, Action::Prepare).unwrap().run().is_err());
             let model::ModelLoadSpec::Sherpa { engine, files } =
                 model::model_load_spec(&id, false).unwrap()
             else {
@@ -499,7 +690,7 @@ mod native {
             .unwrap()
             .is_none());
             assert_eq!(cache.info().unwrap().state, "invalid");
-            update(entry, Action::Remove).unwrap();
+            begin_update(entry, Action::Remove).unwrap().run().unwrap();
             assert_eq!(cache.info().unwrap().state, "absent");
             assert!(model::is_downloaded(&id));
             drop(normal);

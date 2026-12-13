@@ -393,6 +393,12 @@ export function MainWindow() {
     }));
     const refreshModels = () => { void loadModels(); };
     const refreshRuntime = () => { void loadRuntime(); };
+    // Only offer cancellation once the engine has registered this export.
+    unlisteners.push(subscribe<{ model: string; preparation_id: number }>("model-cache-preparing", ({ model, preparation_id }) => {
+      if (!mounted) return;
+      setModels((current) => current.map((item) => item.id === model && item.load_cache
+        ? { ...item, load_cache: { ...item.load_cache, state: "preparing", preparation_id } } : item));
+    }));
     unlisteners.push(subscribe<unknown>("model-ready", () => {
       if (mounted) setDownloadProgress(null);
       refreshModels();
