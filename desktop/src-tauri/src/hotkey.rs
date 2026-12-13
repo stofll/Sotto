@@ -550,7 +550,9 @@ impl<F: FnMut(u64)> Drop for ShortcutPress<F> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn shortcut_handler(app: &AppHandle) -> impl FnMut(ShortcutState) + 'static {
+pub(crate) fn shortcut_handler(
+    app: &AppHandle,
+) -> impl FnMut(ShortcutState) -> Option<u64> + 'static {
     use tauri::Manager;
     let state = app.state::<AppState>().inner().clone();
     let mut press = shortcut_press(app, &state);
@@ -573,7 +575,8 @@ fn handle_shortcut_event(
     state: &AppState,
     event: ShortcutState,
     press: &mut ShortcutPress<impl FnMut(u64)>,
-) {
+) -> Option<u64> {
+    let mut started = None;
     match event {
         ShortcutState::Released => press.release(),
         ShortcutState::Pressed if capturing() => {
@@ -591,12 +594,13 @@ fn handle_shortcut_event(
                         return None;
                     }
                     // Dictation snapshots the mode and arms toggle before returning.
-                    hotkey_do_start(app, state)
-                        .filter(|_| !state.toggle_armed.load(Ordering::Acquire))
+                    started = hotkey_do_start(app, state);
+                    started.filter(|_| !state.toggle_armed.load(Ordering::Acquire))
                 },
             );
         }
     }
+    started
 }
 
 /// Submit to the capture lifecycle without waiting on the audio worker.

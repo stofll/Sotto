@@ -1,4 +1,7 @@
 {
+  "build": {
+    "beforeBundleCommand": "node ../scripts/check-linux-staging.mjs"
+  },
   "bundle": {
     "targets": ["deb", "appimage"],
     "createUpdaterArtifacts": false,

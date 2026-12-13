@@ -1070,6 +1070,7 @@ fn subscribe_notices(app: &AppHandle) {
     for event in [
         "recording-started",
         "recording-stopped",
+        "whisper-empty",
         "whisper-cancelled",
         "whisper-failed",
         "paste-failed",
@@ -1098,18 +1099,25 @@ fn subscribe_notices(app: &AppHandle) {
         let mut service = None;
         while let Some((id, event, emergency, start_failed)) = rx.recv().await {
             let recording = event == "recording-started";
-            let warning = emergency || start_failed || event == "paste-failed";
+            let failed = event == "whisper-failed";
+            let warning = emergency || failed || event == "paste-failed";
+            let replaces_recording = failed && active == Some(id);
+            if replaces_recording {
+                active = None;
+            }
             let label = if recording {
                 active = Some(id);
                 crate::ui_text::t("Идёт запись")
             } else if emergency {
                 crate::ui_text::t(
-                    "Не удалось сохранить текст в историю. Он скопирован в буфер обмена.",
+                    "Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.",
                 )
             } else if event == "paste-failed" {
                 crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
             } else if start_failed {
                 crate::ui_text::t("Не удалось начать запись. Проверьте микрофон в Sotto.")
+            } else if failed {
+                crate::ui_text::t("Диктовка прервана. Проверьте микрофон и модель в Sotto.")
             } else if active == Some(id) {
                 active = None;
                 crate::ui_text::t("Запись завершена")
@@ -1118,7 +1126,11 @@ fn subscribe_notices(app: &AppHandle) {
             };
             let args = (
                 "Sotto",
-                if warning { 0 } else { replace },
+                if warning && !replaces_recording {
+                    0
+                } else {
+                    replace
+                },
                 "",
                 label,
                 "",
@@ -1153,7 +1165,7 @@ fn subscribe_notices(app: &AppHandle) {
             .await;
             match sent {
                 Ok(Ok(n)) => {
-                    if !warning {
+                    if !warning || replaces_recording {
                         replace = if recording { n } else { 0 }
                     }
                 }

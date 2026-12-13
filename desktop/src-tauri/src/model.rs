@@ -1747,13 +1747,42 @@ fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, Stri
     Ok(false)
 }
 
+#[cfg(desktop)]
+pub(crate) struct CheckedBundle {
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) directory: std::fs::File,
+}
+
+#[cfg(desktop)]
+impl CheckedBundle {
+    pub(crate) fn verify_location(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let original = self.directory.metadata()?;
+            let current = std::fs::symlink_metadata(path)?;
+            if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+                return Err(std::io::Error::other("model directory replaced"));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if self.directory.metadata()?.file_attributes() & 0x400 != 0 || !path.is_dir() {
+                return Err(std::io::Error::other("model directory replaced"));
+            }
+        }
+        Ok(())
+    }
+}
+
 // A model root can be shared with other software. Never recurse into an
 // unrecognised directory, even when the expected model failed verification.
 #[cfg(desktop)]
 pub(crate) fn checked_bundle_files(
     path: &Path,
     allowed: impl Fn(&str) -> bool,
-) -> std::io::Result<Vec<PathBuf>> {
+) -> std::io::Result<CheckedBundle> {
     use std::{fs, io};
     fn check_type(path: &Path, dir: bool) -> io::Result<()> {
         let meta = fs::symlink_metadata(path)?;
@@ -1777,7 +1806,21 @@ pub(crate) fn checked_bundle_files(
         Ok(())
     }
     check_type(path, true)?;
-    fs::read_dir(path)?
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold the directory without FILE_SHARE_DELETE until cleanup finishes.
+        options.share_mode(3).custom_flags(0x02000000 | 0x00200000);
+    }
+    let directory = options.open(path)?;
+    let files = fs::read_dir(path)?
         .map(|entry| {
             let entry = entry?;
             let file = entry.path();
@@ -1791,14 +1834,17 @@ pub(crate) fn checked_bundle_files(
             fs::File::open(&file)?;
             Ok(file)
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    let checked = CheckedBundle { files, directory };
+    checked.verify_location(path)?;
+    Ok(checked)
 }
 
 #[cfg(desktop)]
 fn bundle_contents(
     path: &Path,
     entry: &BundleModelManifestEntry,
-) -> Result<Option<Vec<PathBuf>>, String> {
+) -> Result<Option<CheckedBundle>, String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("MODEL_BUNDLE_STAT_FAILED: {e}")),
@@ -1812,10 +1858,24 @@ fn bundle_contents(
 }
 
 #[cfg(desktop)]
-pub(crate) fn remove_checked_bundle(path: &Path, files: Vec<PathBuf>) -> std::io::Result<()> {
-    for file in files {
+pub(crate) fn remove_checked_bundle(path: &Path, checked: CheckedBundle) -> std::io::Result<()> {
+    checked.verify_location(path)?;
+    for file in &checked.files {
+        #[cfg(unix)]
+        {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            let name = std::ffi::CString::new(file.file_name().unwrap().as_bytes())?;
+            // SAFETY: name is a single directory entry and the original
+            // directory descriptor is held through the call.
+            if unsafe { libc::unlinkat(checked.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(unix))]
         std::fs::remove_file(file)?;
     }
+    checked.verify_location(path)?;
+    drop(checked);
     std::fs::remove_dir(path)
 }
 
@@ -2932,6 +2992,25 @@ mod tests {
         // reports "needs download".
         assert!(!recover_bundle_if_needed("gigaam-v3").unwrap());
         assert!(!final_dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_rejects_a_directory_replaced_after_inspection() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("model");
+        let other = dir.path().join("personal");
+        for path in [&original, &other] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("tokens.txt"), b"keep").unwrap();
+        }
+        let checked = checked_bundle_files(&original, |name| name == "tokens.txt").unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&original, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &original).unwrap();
+        assert!(remove_checked_bundle(&original, checked).is_err());
+        assert!(other.join("tokens.txt").is_file());
+        assert!(moved.join("tokens.txt").is_file());
     }
 
     #[cfg(sotto_sherpa)]

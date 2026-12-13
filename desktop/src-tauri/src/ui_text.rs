@@ -130,6 +130,8 @@ fn en(key: &str) -> Option<&'static str> {
         "Не удалось начать запись. Проверьте микрофон в Sotto."=>"Could not start recording. Check the microphone in Sotto.",
         "Выбранный микрофон недоступен или его имя не уникально. Выберите другой вход или системный микрофон в настройках."=>"The selected microphone is unavailable or has a duplicate name. Choose a different input or the system default in Settings.",
         "Поток микрофона прерван. Проверьте подключение и повторите тест."=>"The microphone stream was interrupted. Check the connection and try the test again.",
+        "Диктовка прервана. Проверьте микрофон и модель в Sotto."=>"Dictation was interrupted. Check your microphone and model in Sotto.",
+        "Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto."=>"Could not save your dictation. The text may still be on the clipboard. Check the active window and open Sotto.",
         "Wayland требует сочетание клавиш." => "Choose a keyboard shortcut on Wayland.",
         "Wayland не назначил сочетание. Проверьте разрешение или настройте команду Sotto --toggle-dictation в системе." => "Wayland did not assign a shortcut. Check permissions or bind Sotto --toggle-dictation in system settings.",
         "Wayland не разрешил автоматическую вставку. Скопируйте текст из истории или повторите запрос." => "Wayland did not grant automatic paste. Copy from History or try again.",

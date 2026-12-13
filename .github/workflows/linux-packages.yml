@@ -31,6 +31,7 @@ on:
       - "scripts/verified-tauri.mjs"
       - "scripts/check-linux-native-libs.sh"
       - "scripts/linux-runtime.sha256"
+      - "scripts/check-linux-staging.mjs"
       - "scripts/smoke-linux-package.sh"
       - "scripts/check-build-paths.py"
 

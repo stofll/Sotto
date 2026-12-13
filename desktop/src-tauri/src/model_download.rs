@@ -263,10 +263,18 @@ pub fn discard_partial(dir: &Path, spec: &DownloadSpec) {
 }
 
 /// The same for a bundle: its unfinished download is a whole folder.
-pub fn discard_bundle_partial(dir: &Path, spec: &BundleDownloadSpec) {
-    let stage = stage_dir_for(dir, &spec.directory_name);
-    if let Ok(files) = stage_files(&stage, spec) {
-        let _ = crate::model::remove_checked_bundle(&stage, files);
+fn discard_bundle_partial(
+    stage: &Path,
+    spec: &BundleDownloadSpec,
+    pinned: crate::model::CheckedBundle,
+) {
+    // Re-enumerate the partial artifacts, while retaining the original
+    // directory handle. A replacement must never become our cleanup target.
+    if let Ok(fresh) = stage_files(stage, spec) {
+        if pinned.verify_location(stage).is_ok() {
+            drop(pinned);
+            let _ = crate::model::remove_checked_bundle(stage, fresh);
+        }
     }
 }
 
@@ -393,15 +401,12 @@ fn resume_offset(part_path: &Path, expected_bytes: u64) -> u64 {
 /// half gigabytes this takes seconds, but the button must not stick even for
 /// seconds.
 async fn hash_existing_prefix(
-    path: &Path,
+    file: &mut tokio::fs::File,
     len: u64,
     hasher: &mut Sha256,
     cancel_flag: &Arc<AtomicBool>,
 ) -> Result<(), ModelDownloadError> {
     use tokio::io::AsyncReadExt;
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| ModelDownloadError::filesystem("open part", error))?;
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut left = len;
     while left > 0 {
@@ -567,12 +572,13 @@ pub async fn download_spec_to_dir(
 
     let mut hasher = Sha256::new();
     let mut file = if offset > 0 {
-        hash_existing_prefix(&part_path, offset, &mut hasher, cancel_flag).await?;
         let mut options = tokio::fs::OpenOptions::new();
-        options.append(true);
+        options.read(true).append(true);
         #[cfg(unix)]
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let file = options
+        #[cfg(windows)]
+        options.custom_flags(0x00200000);
+        let mut file = options
             .open(&part_path)
             .await
             .map_err(|error| ModelDownloadError::filesystem("append part", error))?;
@@ -587,6 +593,28 @@ pub async fn download_spec_to_dir(
                 return Err(ModelDownloadError::Other("partial download changed".into()));
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            };
+            let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+            // SAFETY: the file outlives the call, which initializes info on success.
+            if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) }
+                == 0
+            {
+                return Err(ModelDownloadError::filesystem(
+                    "inspect part",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            let info = unsafe { info.assume_init() };
+            if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 {
+                return Err(ModelDownloadError::Other("unsafe partial download".into()));
+            }
+        }
+        hash_existing_prefix(&mut file, offset, &mut hasher, cancel_flag).await?;
         file
     } else {
         tokio::fs::OpenOptions::new()
@@ -707,13 +735,34 @@ pub struct BundleDownloadOutcome {
     pub bytes: u64,
 }
 
-fn stage_files(dir: &Path, spec: &BundleDownloadSpec) -> Result<Vec<PathBuf>, ModelDownloadError> {
+fn stage_files(
+    dir: &Path,
+    spec: &BundleDownloadSpec,
+) -> Result<crate::model::CheckedBundle, ModelDownloadError> {
     crate::model::checked_bundle_files(dir, |name| {
         spec.artifacts.iter().any(|a| {
             name == a.file_name || name.strip_suffix(".part") == Some(a.file_name.as_str())
         })
     })
     .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))
+}
+
+// Detect removal or replacement between download and publication without
+// hashing every multi-gigabyte bundle a second time.
+fn artifact_identity(path: &Path) -> Result<(u64, u64, std::time::SystemTime), ModelDownloadError> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|e| ModelDownloadError::filesystem("inspect verified artifact", e))?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Ok((
+        inode,
+        metadata.len(),
+        metadata
+            .modified()
+            .map_err(|e| ModelDownloadError::filesystem("inspect modification time", e))?,
+    ))
 }
 
 pub async fn download_bundle_to_dir(
@@ -745,89 +794,88 @@ pub async fn download_bundle_to_dir(
     let stage_dir = stage_dir_for(dir, &spec.directory_name);
     match std::fs::create_dir(&stage_dir) {
         Ok(()) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            stage_files(&stage_dir, spec)?;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(ModelDownloadError::filesystem("mkdir staging dir", e)),
     }
 
-    // Pin the actual directory while requests are in flight. A renamed
-    // parent must not redirect a later write through a replacement symlink.
+    let pinned = stage_files(&stage_dir, spec)?;
     #[cfg(target_os = "linux")]
-    let (pinned, work_dir) = {
-        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&stage_dir)
-            .map_err(|e| ModelDownloadError::filesystem("open staging dir", e))?;
-        let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        (file, path)
+    let work_dir = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", pinned.directory.as_raw_fd()))
     };
     #[cfg(not(target_os = "linux"))]
     let work_dir = stage_dir.clone();
-    let total_bytes: u64 = spec
-        .artifacts
-        .iter()
-        .map(|artifact| artifact.expected_bytes)
-        .sum();
-    if cancel_flag.load(Ordering::Relaxed) {
-        return Err(ModelDownloadError::Cancelled);
-    }
-    let remaining_bytes = spec
-        .artifacts
-        .iter()
-        .map(|artifact| remaining_download_bytes(&work_dir, artifact))
-        .fold(0_u64, u64::saturating_add);
-    if remaining_bytes > 0 {
-        ensure_free_space(&work_dir, remaining_bytes)?;
-    }
-    let completed = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    for artifact in &spec.artifacts {
-        let completed_for_progress = Arc::clone(&completed);
-        let progress_cb = |p: DownloadProgress| {
-            if let Some(callback) = progress {
-                callback(DownloadProgress {
-                    downloaded: completed_for_progress
-                        .load(Ordering::Relaxed)
-                        .saturating_add(p.downloaded),
-                    total: Some(total_bytes),
-                });
-            }
-        };
-        let artifact_progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)> =
-            progress.map(|_| &progress_cb as &(dyn Fn(DownloadProgress) + Send + Sync));
-        let outcome = download_spec_to_dir(
-            client,
-            artifact,
-            &work_dir,
-            cancel_flag,
-            artifact_progress,
-            None,
-        )
-        .await?;
-        completed.fetch_add(outcome.bytes(), Ordering::Relaxed);
-    }
-    if let Some(callback) = on_verifying {
-        callback();
-    }
-    if cancel_flag.load(Ordering::Relaxed) {
-        return Err(ModelDownloadError::Cancelled);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let identity = |info: std::io::Result<std::fs::Metadata>| {
-            info.map(|m| (m.dev(), m.ino()))
-                .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))
-        };
-        if identity(pinned.metadata())? != identity(std::fs::symlink_metadata(&stage_dir))? {
-            return Err(ModelDownloadError::Other(
-                "staging directory replaced".into(),
-            ));
+    let outcome = async {
+        let mut verified = Vec::new();
+        let total_bytes: u64 = spec
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.expected_bytes)
+            .sum();
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err(ModelDownloadError::Cancelled);
         }
+        let remaining_bytes = spec
+            .artifacts
+            .iter()
+            .map(|artifact| remaining_download_bytes(&work_dir, artifact))
+            .fold(0_u64, u64::saturating_add);
+        if remaining_bytes > 0 {
+            ensure_free_space(&work_dir, remaining_bytes)?;
+        }
+        let completed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        for artifact in &spec.artifacts {
+            let completed_for_progress = Arc::clone(&completed);
+            let progress_cb = |p: DownloadProgress| {
+                if let Some(callback) = progress {
+                    callback(DownloadProgress {
+                        downloaded: completed_for_progress
+                            .load(Ordering::Relaxed)
+                            .saturating_add(p.downloaded),
+                        total: Some(total_bytes),
+                    });
+                }
+            };
+            let artifact_progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)> =
+                progress.map(|_| &progress_cb as &(dyn Fn(DownloadProgress) + Send + Sync));
+            let outcome = download_spec_to_dir(
+                client,
+                artifact,
+                &work_dir,
+                cancel_flag,
+                artifact_progress,
+                None,
+            )
+            .await?;
+            verified.push((outcome.path.clone(), artifact_identity(&outcome.path)?));
+            completed.fetch_add(outcome.bytes(), Ordering::Relaxed);
+        }
+        if let Some(callback) = on_verifying {
+            callback();
+        }
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err(ModelDownloadError::Cancelled);
+        }
+        for (path, identity) in verified {
+            if artifact_identity(&path)? != identity {
+                return Err(ModelDownloadError::Other(
+                    "verified artifact changed".into(),
+                ));
+            }
+        }
+        Ok(total_bytes)
     }
-    for file in stage_files(&stage_dir, spec)? {
+    .await;
+    if matches!(outcome, Err(ModelDownloadError::Cancelled)) {
+        discard_bundle_partial(&stage_dir, spec, pinned);
+        return Err(ModelDownloadError::Cancelled);
+    }
+    let total_bytes = outcome?;
+    pinned
+        .verify_location(&stage_dir)
+        .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))?;
+    for file in stage_files(&stage_dir, spec)?.files {
         if file.extension().is_some_and(|ext| ext == "part") {
             std::fs::remove_file(work_dir.join(file.file_name().unwrap()))
                 .map_err(|e| ModelDownloadError::filesystem("remove partial artifact", e))?;
@@ -838,6 +886,10 @@ pub async fn download_bundle_to_dir(
             "destination already exists".into(),
         ));
     }
+    pinned
+        .verify_location(&stage_dir)
+        .map_err(|e| ModelDownloadError::filesystem("publish staging dir", e))?;
+    drop(pinned);
     std::fs::rename(&stage_dir, &final_dir).map_err(|error| {
         ModelDownloadError::filesystem(
             &format!(
@@ -976,7 +1028,6 @@ pub(crate) async fn download_model(
                     outcome
                 }
                 Err(ModelDownloadError::Cancelled) => {
-                    discard_bundle_partial(&dir, &spec);
                     if let Some(t) = telemetry.as_ref() {
                         t.record_model_download_cancelled(entry.public_id);
                     }
@@ -2145,6 +2196,63 @@ mod tests {
         discard_partial(dir.path(), &spec);
     }
 
+    #[test]
+    fn missing_verified_artifact_fails_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = BundleDownloadSpec {
+            model_id: "x".into(),
+            directory_name: "x".into(),
+            artifacts: vec![tiny_spec(String::new(), b"half")],
+        };
+        let stage = stage_dir_for(dir.path(), "x");
+        std::fs::create_dir(&stage).unwrap();
+        let file = stage.join(&spec.artifacts[0].file_name);
+        std::fs::write(&file, b"half").unwrap();
+        let remove = || std::fs::remove_file(&file).unwrap();
+        let outcome = block_on(download_bundle_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            dir.path(),
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            Some(&remove),
+        ));
+        assert!(outcome.is_err());
+        assert!(!dir.path().join("x").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancellation_cannot_remove_a_different_staging_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = BundleDownloadSpec {
+            model_id: "x".into(),
+            directory_name: "x".into(),
+            artifacts: vec![tiny_spec(String::new(), b"half")],
+        };
+        let stage = stage_dir_for(dir.path(), "x");
+        std::fs::create_dir(&stage).unwrap();
+        let file = stage.join(&spec.artifacts[0].file_name);
+        std::fs::write(&file, b"half").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let swap = || {
+            std::fs::rename(&stage, dir.path().join("other")).unwrap();
+            std::fs::create_dir(&stage).unwrap();
+            std::fs::write(&file, b"personal").unwrap();
+            cancel.store(true, Ordering::Relaxed);
+        };
+        let outcome = block_on(download_bundle_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            dir.path(),
+            &cancel,
+            None,
+            Some(&swap),
+        ));
+        assert!(matches!(outcome, Err(ModelDownloadError::Cancelled)));
+        assert_eq!(std::fs::read(&file).unwrap(), b"personal");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn never_publish_a_replaced_staging_directory() {
@@ -2194,7 +2302,7 @@ mod tests {
                 None
             ))
             .is_err());
-            discard_bundle_partial(dir.path(), &spec);
+            assert!(stage_files(&stage, &spec).is_err());
             assert!(!dir.path().join("x").exists());
         };
         std::fs::write(&stage, b"mine").unwrap();
@@ -2234,7 +2342,7 @@ mod tests {
         let installed = dir.path().join("gigaam-v3");
         std::fs::create_dir_all(&installed).unwrap();
 
-        discard_bundle_partial(dir.path(), &spec);
+        discard_bundle_partial(&stage, &spec, stage_files(&stage, &spec).unwrap());
 
         assert!(
             !stage.exists(),

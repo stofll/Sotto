@@ -118,7 +118,7 @@ impl MicrophoneTest {
             .is_some_and(|r| r.has_capture_error() || !r.is_recording())
         {
             drop(guard);
-            self.stop(app)?;
+            self.teardown(app, false)?;
             guard = crate::mutex_recover::lock(&self.inner);
         }
         if guard.recorder.is_some() {
@@ -162,6 +162,10 @@ impl MicrophoneTest {
     }
 
     pub fn stop(&self, app: &AppHandle) -> Result<bool, String> {
+        self.teardown(app, true)
+    }
+
+    fn teardown(&self, app: &AppHandle, notify: bool) -> Result<bool, String> {
         // Idempotent: double-clicks or errors from the frontend should
         // not cause issues. If no recorder is active, return immediately.
         let mut guard = crate::mutex_recover::lock(&self.inner);
@@ -189,7 +193,9 @@ impl MicrophoneTest {
             let _ = recorder.stop();
         }
         *crate::mutex_recover::lock(&self.app) = None;
-        let _ = app.emit("microphone-test-stopped", ());
+        if notify {
+            let _ = app.emit("microphone-test-stopped", ());
+        }
         Ok(false)
     }
 

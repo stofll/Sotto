@@ -678,7 +678,7 @@ fn save_config_locked(
     path: &Path,
     patch: Value,
     replacement_baseline: Option<&ReplacementBaseline>,
-    #[cfg(target_os = "linux")] prepared: Option<crate::linux_input::Prepared>,
+    #[cfg(target_os = "linux")] mut prepared: Option<crate::linux_input::Prepared>,
 ) -> Result<Value, String> {
     let device_before = resolve_device(current_config.as_value());
     let cloud_before = cloud_pipeline(current_config.as_value());
@@ -711,9 +711,10 @@ fn save_config_locked(
             #[cfg(target_os = "linux")]
             if crate::linux_input::wayland() {
                 // Keep the previous listener live through the disk transaction.
-                if prepared.is_none() {
+                let Some(binding) = prepared.as_mut() else {
                     return crate::linux_input::reuse(new);
-                }
+                };
+                binding.validate()?;
                 return Ok(Box::new(|| Ok(())));
             }
             crate::hotkey::re_register_with_rollback(app, state, old, new)
@@ -723,7 +724,11 @@ fn save_config_locked(
     .clone();
     #[cfg(target_os = "linux")]
     {
-        if let Some(binding) = prepared {
+        if let Some(mut binding) = prepared {
+            if let Err(error) = binding.validate() {
+                current_config.save_at(path)?;
+                return Err(error);
+            }
             crate::linux_input::install(app, binding);
         } else if patch.get("hotkey").is_some() && !crate::linux_input::wayland() {
             crate::linux_input::changed(app, false);

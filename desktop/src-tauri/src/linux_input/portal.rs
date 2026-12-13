@@ -222,12 +222,18 @@ impl Session {
         auto_submit: bool,
         v: i32,
         valid: impl FnMut() -> bool,
-    ) -> Result<(), ()> {
+    ) -> Result<(), KeyError> {
         send_keys(auto_submit, v, valid, |code, pressed| {
             self.key(code, pressed)
         })
         .await
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyError {
+    Changed,
+    Transport,
 }
 
 // A timed-out press may still have reached the compositor. Always release
@@ -237,24 +243,30 @@ async fn send_keys<F: std::future::Future<Output = Result<(), ()>>>(
     v: i32,
     mut valid: impl FnMut() -> bool,
     mut key: impl FnMut(i32, bool) -> F,
-) -> Result<(), ()> {
+) -> Result<(), KeyError> {
     // RemoteDesktop uses evdev keycodes, without X11's +8 offset.
     const CTRL: i32 = 29;
     const ENTER: i32 = 28;
-    valid().then_some(()).ok_or(())?;
+    valid().then_some(()).ok_or(KeyError::Changed)?;
     let mut result = key(CTRL, true).await;
     if result.is_ok() {
         result = if valid() {
             key(v, true).await.and(key(v, false).await)
         } else {
-            Err(())
+            key(CTRL, false).await.map_err(|_| KeyError::Transport)?;
+            return Err(KeyError::Changed);
         };
     }
-    result.and(key(CTRL, false).await)?;
+    result
+        .and(key(CTRL, false).await)
+        .map_err(|_| KeyError::Transport)?;
     if auto_submit {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        valid().then_some(()).ok_or(())?;
-        key(ENTER, true).await.and(key(ENTER, false).await)?;
+        valid().then_some(()).ok_or(KeyError::Changed)?;
+        key(ENTER, true)
+            .await
+            .and(key(ENTER, false).await)
+            .map_err(|_| KeyError::Transport)?;
     }
     Ok(())
 }
@@ -331,7 +343,7 @@ mod tests {
                 },
             )
             .await;
-            assert!(result.is_err());
+            assert_eq!(result, Err(KeyError::Changed));
             assert_eq!(
                 events,
                 [(29, true), (52, true), (52, false), (29, false)]

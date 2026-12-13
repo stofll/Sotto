@@ -204,6 +204,7 @@ export function useOverlaySession() {
       setPreviewText("");
       setArmedSession(null);
       setHovered(false);
+      setLateEntryId(null);
     };
 
     let disposed = false;
@@ -359,6 +360,7 @@ export function useOverlaySession() {
         );
       }),
       subscribe<ErrorPayload>("whisper-load-failed", (payload) => {
+        if (sessionId.current !== null) return;
         liveStateVersion.current++;
         setState("error");
         setErrorText(
@@ -372,9 +374,6 @@ export function useOverlaySession() {
         sessionId.current = null;
         setState(null);
         // Overlay hides via Rust's hide() call (subscribe_engine_events).
-      }),
-      subscribe<{ entry_id?: number }>("llm-late-answer", (payload) => {
-        if (typeof payload?.entry_id === "number") setLateEntryId(payload.entry_id);
       }),
       subscribe<unknown>("whisper-cancelled", (payload) => {
         if (!belongsToCurrentSession(payload)) return;

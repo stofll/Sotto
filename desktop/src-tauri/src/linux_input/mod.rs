@@ -41,6 +41,7 @@ struct Binding {
 }
 
 struct Keyboard {
+    generation: u64,
     session: Arc<Session>,
     _stop: oneshot::Sender<()>,
 }
@@ -141,6 +142,37 @@ pub struct Prepared {
     signals: SignalStream<'static>,
     closed: SignalStream<'static>,
     owner: zbus::proxy::OwnerChangedStream<'static>,
+}
+
+impl Prepared {
+    // Do not publish a revoked assignment or dispatch key presses that
+    // happened while the preferences dialog or disk transaction was open.
+    pub fn validate(&mut self) -> Result<(), String> {
+        use futures_util::FutureExt;
+        if self.owner.next().now_or_never().is_some() || self.closed.next().now_or_never().is_some()
+        {
+            return Err(shortcut_error());
+        }
+        let expected = shortcut_id(&self.spec);
+        while let Some(next) = self.signals.next().now_or_never() {
+            let message = next.ok_or_else(shortcut_error)?;
+            if message
+                .header()
+                .member()
+                .is_some_and(|m| m.as_str() == "ShortcutsChanged")
+            {
+                let (handle, shortcuts) = message
+                    .body()
+                    .deserialize::<(OwnedObjectPath, Shortcuts)>()
+                    .map_err(|_| shortcut_error())?;
+                if handle == self.session.handle {
+                    self.description =
+                        description(shortcuts, &expected).ok_or_else(shortcut_error)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 async fn bind(spec: HotkeySpec, app_id: &'static str) -> Result<Prepared, ()> {
@@ -258,9 +290,13 @@ impl PortalPress {
                 self.first.get_or_insert(now);
                 let previous = self.last.replace(now);
                 let repeated = previous.is_some_and(|last| {
-                    timestamp == 0
-                        || self.repeat_timeout.is_some()
-                        || now.duration_since(last) < Duration::from_millis(900)
+                    if self.repeat_timeout == Some(Duration::from_secs(15)) {
+                        now.duration_since(last) < Duration::from_millis(500)
+                    } else {
+                        timestamp == 0
+                            || self.repeat_timeout.is_some()
+                            || now.duration_since(last) < Duration::from_millis(900)
+                    }
                 });
                 self.release = self.repeat_timeout.map(|timeout| {
                     let start = if timeout == Duration::from_secs(15) {
@@ -321,6 +357,7 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
     let _ = app.emit_to("main", "linux-input-changed", ());
     tauri::async_runtime::spawn(async move {
         let mut dispatch = hotkey::shortcut_handler(&worker);
+        let mut owned = None;
         let mut press = PortalPress {
             repeat_timeout: gnome_repeat_timeout(),
             ..Default::default()
@@ -373,7 +410,18 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
                 continue;
             }
             if let Some(event) = member.and_then(|m| press.signal(m, timestamp)) {
-                dispatch(event);
+                if let Some(id) = dispatch(event) {
+                    owned = Some(id);
+                }
+            }
+        }
+        // Toggle outlives the key release. A vanished portal cannot
+        // deliver the next press, so stop only this listener's own capture.
+        if let Some(id) = owned {
+            if let Err(message) =
+                crate::dictation::stop_if_current(&worker, &worker.state::<AppState>(), id)
+            {
+                let _ = worker.emit("hotkey-error", message);
             }
         }
         drop(session);
@@ -418,8 +466,12 @@ pub fn startup(app: AppHandle, key: String) {
     });
 }
 
-pub fn can_paste() -> bool {
-    !wayland() || lock(&KEYBOARD).active.is_some()
+pub fn paste_grant() -> Option<u64> {
+    if !wayland() {
+        return Some(0);
+    }
+    let permission = lock(&KEYBOARD);
+    permission.active.as_ref().map(|k| k.generation)
 }
 
 pub fn disable_paste(app: &AppHandle) {
@@ -463,6 +515,7 @@ pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
         let mut permission = lock(&KEYBOARD);
         if cfg.as_value()["auto_paste"] != false && generation == permission.generation {
             permission.active = Some(Keyboard {
+                generation,
                 session,
                 _stop: stop,
             });
@@ -522,18 +575,31 @@ fn wayland_v(app: &AppHandle) -> Option<i32> {
     rx.recv_timeout(Duration::from_millis(250)).ok()?
 }
 
-pub fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), String> {
+pub fn send_paste(
+    app: &AppHandle,
+    text: &str,
+    auto_submit: bool,
+    grant: Option<u64>,
+) -> Result<(), String> {
     let matches = || crate::clipboard::linux_matches(text);
     if !wayland() {
         return x11::paste(auto_submit, matches);
     }
-    let keyboard = lock(&KEYBOARD).active.as_ref().map(|k| k.session.clone());
+    let keyboard = lock(&KEYBOARD)
+        .active
+        .as_ref()
+        .filter(|k| Some(k.generation) == grant)
+        .map(|k| k.session.clone());
     if let Some(session) = keyboard {
         let v = wayland_v(app)
             .ok_or_else(|| t("Не удалось определить клавишу вставки. Проверьте раскладку."))?;
         let valid = || matches() && wayland_v(app) == Some(v) && lock(&KEYBOARD).current(&session);
-        if tauri::async_runtime::block_on(session.paste(auto_submit, v, valid)).is_ok() {
-            return Ok(());
+        match tauri::async_runtime::block_on(session.paste(auto_submit, v, valid)) {
+            Ok(()) => return Ok(()),
+            Err(portal::KeyError::Changed) => {
+                return Err(t("Буфер обмена изменился. Вставка отменена."))
+            }
+            Err(portal::KeyError::Transport) => (),
         }
         if lock(&KEYBOARD)
             .active
@@ -676,7 +742,7 @@ mod tests {
         key.signal("Activated", 1);
         let deadline = key.release.unwrap();
         tokio::time::advance(Duration::from_secs(10)).await;
-        key.signal("Activated", 10001);
+        assert_eq!(key.signal("Activated", 10001), Some(ShortcutState::Pressed));
         assert_eq!(key.release, Some(deadline));
         tokio::time::sleep_until(deadline).await;
         assert_eq!(key.finish(), ShortcutState::Released);

@@ -9,7 +9,8 @@ trap 'rm -rf -- "$profile"' EXIT
 export HOME="$profile" XDG_RUNTIME_DIR="$profile/runtime" XDG_CONFIG_HOME="$profile/config"
 export XDG_DATA_HOME="$profile/data" XDG_CACHE_HOME="$profile/cache"
 export PULSE_SERVER="unix:$profile/pulse" XDG_SESSION_TYPE=x11
-unset WAYLAND_DISPLAY
+unset WAYLAND_DISPLAY WAYLAND_SOCKET PIPEWIRE_REMOTE ALSA_CONFIG_PATH
+if [[ -d /dev/snd ]]; then echo "Use a container without physical sound devices" >&2; exit 1; fi
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 printf 'pcm.!default { type pulse }\n' > "$HOME/.asoundrc"
 

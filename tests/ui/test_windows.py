@@ -136,7 +136,7 @@ def test_overlay_terminal_event_allows_next_recording(app, page, event):
 
 
 @pytest.mark.parametrize(
-    "event", ["whisper-failed", "paste-failed", "whisper-load-failed"]
+    "event", ["whisper-failed", "paste-failed"]
 )
 def test_overlay_error_and_recovery(app, page, event):
     ui = app("overlay")
@@ -149,6 +149,16 @@ def test_overlay_error_and_recovery(app, page, event):
     expect(page.get_by_test_id("overlay")).not_to_contain_text(
         "Synthetic pipeline failure"
     )
+
+
+def test_background_load_failure_does_not_hide_active_capture(app, page):
+    ui = app("overlay")
+    ui.emit("recording-started", 19)
+    ui.emit("whisper-load-failed", {"name": "tiny", "message": "Synthetic load failure"})
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
+    page.keyboard.press("Escape")
+    expect(page.get_by_test_id("overlay")).not_to_be_visible()
+    assert ui.calls("cancel_recording")[-1]["args"]["sessionId"] == 19
 
 
 def test_overlay_escape_cancels_active_session(app, page):
@@ -605,7 +615,9 @@ def test_overlay_late_answer_note_copies_and_opens_the_entry(app, page):
         ("Открыть в истории", "open_history_entry", 8),
     ]:
         ui.emit("llm-late-answer", {"entry_id": entry_id})
-        ui.emit("overlay-state", "late")
+        ui.emit("overlay-state", {"state": "late", "entry_id": entry_id})
+        # Another late answer cannot retarget the visible notification.
+        ui.emit("llm-late-answer", {"entry_id": 999})
         expect(overlay).to_have_attribute("data-state", "late")
         expect(overlay).to_contain_text("LLM ответила позже — результат в истории")
         page.get_by_role("button", name=action, exact=True).click()

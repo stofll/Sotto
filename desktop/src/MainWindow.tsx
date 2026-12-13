@@ -408,7 +408,7 @@ export function MainWindow() {
     }));
     unlisteners.push(subscribe<string>("whisper-loading", (name) => {
       if (!mounted) return;
-      setRecordingState("loading");
+      setRecordingState((current) => current === "recording" || current === "processing" ? current : "loading");
       setRuntime((current) => ({
         ...current,
         model_loaded: false,
@@ -433,7 +433,7 @@ export function MainWindow() {
       if (!mounted) return;
       setDownloadProgress(null);
       refreshRuntime();
-      setRecordingState("error");
+      setRecordingState((current) => current === "recording" || current === "processing" ? current : "error");
       if (payload?.message) setError(payload.message);
     }));
     // Unloading clears both the loaded model and its flag in the list — we

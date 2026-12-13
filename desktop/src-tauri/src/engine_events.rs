@@ -267,8 +267,11 @@ impl Dispatcher {
         // Without Wayland keyboard permission, use the existing copy/history
         // policy. Do not claim a paste or ask for control over a focused app.
         #[cfg(target_os = "linux")]
+        let grant = crate::linux_input::paste_grant();
+        #[cfg(target_os = "linux")]
         let delivery = crate::clipboard::DeliveryOptions {
-            auto_paste: delivery.auto_paste && crate::linux_input::can_paste(),
+            grant,
+            auto_paste: delivery.auto_paste && grant.is_some(),
             ..delivery
         };
         let entry_id = if delivery.waits_for_history() {
@@ -400,7 +403,18 @@ impl Dispatcher {
             // Measured on the text that is actually going in: `whisper-done`
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
-            match crate::clipboard::deliver(app.clone(), &paste.text, delivery, history_saved) {
+            let mut replaced = false;
+            let delivered_text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::clipboard::deliver(
+                    app.clone(),
+                    &paste.text,
+                    delivery,
+                    history_saved,
+                    &mut replaced,
+                )
+            }))
+            .unwrap_or_else(|_| Err("clipboard delivery interrupted".into()));
+            match delivered_text {
                 Ok(()) if history_only_unsaved => {
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
                     let _ = app.emit(
@@ -454,6 +468,12 @@ impl Dispatcher {
                     } else {
                         crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
                     };
+                    let emergency_copy = history_unsaved && replaced;
+                    let message = if emergency_copy {
+                        crate::ui_text::t("Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.")
+                    } else {
+                        message
+                    };
                     let _ = app.emit(
                         "app-error",
                         serde_json::json!({ "kind": "paste", "message": message }),
@@ -463,7 +483,7 @@ impl Dispatcher {
                     // stuck-overlay timeout — three minutes of pretending to work.
                     let _ = app.emit(
                         "paste-failed",
-                        serde_json::json!({ "session_id": session_id, "message": message }),
+                        serde_json::json!({ "session_id": session_id, "message": message,"emergency_copy":emergency_copy }),
                     );
                     paste
                         .telemetry

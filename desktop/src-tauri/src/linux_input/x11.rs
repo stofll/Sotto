@@ -108,7 +108,7 @@ fn paste_when_ready(
             "Буфер обмена изменился. Вставка отменена.",
         ));
     }
-    if target == 0 || target != focus()? {
+    if target <= 1 || target == root || target != focus()? {
         return Err(crate::ui_text::t(
             "Активное окно изменилось. Вставьте текст вручную.",
         ));

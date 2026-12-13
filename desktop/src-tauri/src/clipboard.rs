@@ -66,6 +66,8 @@ pub struct DeliveryOptions {
     /// Leave the user's clipboard as it was: an automatic paste puts it
     /// back afterwards, copy-only mode does not touch it at all.
     pub preserve_clipboard: bool,
+    #[cfg(target_os = "linux")]
+    pub grant: Option<u64>,
 }
 
 impl Default for DeliveryOptions {
@@ -75,6 +77,8 @@ impl Default for DeliveryOptions {
             trailing_space: false,
             auto_submit: false,
             preserve_clipboard: false,
+            #[cfg(target_os = "linux")]
+            grant: None,
         }
     }
 }
@@ -92,6 +96,8 @@ impl DeliveryOptions {
             trailing_space: flag("paste_trailing_space", false),
             auto_submit: flag("paste_auto_submit", false),
             preserve_clipboard: flag("preserve_clipboard", false),
+            #[cfg(target_os = "linux")]
+            grant: None,
         }
     }
 
@@ -212,7 +218,14 @@ pub fn deliver(
     text: &str,
     options: DeliveryOptions,
     history_saved: bool,
+    replaced: &mut bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if options.auto_paste && options.grant != crate::linux_input::paste_grant() {
+        return Err(crate::ui_text::t(
+            "Разрешите вставку Wayland в настройках Sotto или вставьте текст вручную.",
+        ));
+    }
     let text = apply_delivery_text(text, options);
     if !options.auto_paste {
         // With the clipboard preserved there is nothing to deliver to: the
@@ -231,7 +244,7 @@ pub fn deliver(
         return result;
     }
     if !options.preserve_clipboard {
-        return paste_text(app, text, options.auto_submit);
+        return paste_text(app, text, options);
     }
 
     // Checked before the clipboard is touched: the paste could not happen,
@@ -245,7 +258,8 @@ pub fn deliver(
         return Err(error);
     }
     let result = crate::clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
-        send_paste(&app, &text, options.auto_submit).map_err(|error| {
+        *replaced = true;
+        send_paste(&app, &text, options).map_err(|error| {
             if history_saved {
                 // The old clipboard comes back after this, so the text is
                 // not left there to paste by hand.
@@ -319,8 +333,6 @@ pub fn copy_to_clipboard<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(
     let text = windows_clipboard_text(text).into_owned();
     #[cfg(not(windows))]
     let text = text.to_owned();
-    #[cfg(target_os = "linux")]
-    let _guard = ClipboardAccess::acquire()?;
     app.clipboard()
         .write_text(text)
         .map_err(|e| format!("clipboard write failed: {e}"))
@@ -538,7 +550,7 @@ pub fn paste_strategy_2_osascript() -> Result<(), String> {
 /// On Linux: copy, confirm ownership, then XTest or an authorized keyboard portal.
 ///
 /// The caller runs this inside [`run_delivery`].
-fn paste_text(app: AppHandle, text: String, auto_submit: bool) -> Result<(), String> {
+fn paste_text(app: AppHandle, text: String, options: DeliveryOptions) -> Result<(), String> {
     copy_to_clipboard(&app, &text)?;
 
     // CGEventPost can report success while macOS silently rejects the keys.
@@ -551,32 +563,32 @@ fn paste_text(app: AppHandle, text: String, auto_submit: bool) -> Result<(), Str
         ));
     }
     #[cfg(target_os = "linux")]
-    return send_paste(&app, &text, auto_submit);
+    return send_paste(&app, &text, options);
     #[cfg(not(target_os = "linux"))]
-    send_paste(&app, &text, auto_submit)
+    send_paste(&app, &text, options)
         .map_err(|error| format!("{error}; the text is on the clipboard"))
 }
 
 // arboard can wait indefinitely for a foreign selection. Only a read may
 // outlive the deadline. Keep the plugin mutex out of the timed-out thread.
 #[cfg(target_os = "linux")]
-static CLIPBOARD_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static READ_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(target_os = "linux")]
-pub(crate) struct ClipboardAccess;
+struct ReadPermit;
 #[cfg(target_os = "linux")]
-impl ClipboardAccess {
+impl ReadPermit {
     pub fn acquire() -> Result<Self, String> {
         use std::sync::atomic::Ordering;
-        CLIPBOARD_BUSY
+        READ_BUSY
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self)
             .map_err(|_| "clipboard busy".to_owned())
     }
 }
 #[cfg(target_os = "linux")]
-impl Drop for ClipboardAccess {
+impl Drop for ReadPermit {
     fn drop(&mut self) {
-        CLIPBOARD_BUSY.store(false, std::sync::atomic::Ordering::Release);
+        READ_BUSY.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -584,7 +596,7 @@ impl Drop for ClipboardAccess {
 pub(crate) fn bounded_read<T: Send + 'static>(
     read: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let guard = ClipboardAccess::acquire()?;
+    let guard = ReadPermit::acquire()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("selection-read".into())
@@ -618,7 +630,7 @@ fn stalled_selection_cannot_block_delivery_or_accumulate_readers() {
     assert!(bounded_read(|| Ok(())).is_err());
     tx.send(()).unwrap();
     for _ in 0..100 {
-        if ClipboardAccess::acquire().is_ok() {
+        if ReadPermit::acquire().is_ok() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -642,11 +654,11 @@ fn confirm_linux_write(mut matches: impl FnMut() -> bool, mut wait: impl FnMut()
 }
 
 /// The keystroke half of [`paste_text`], for `text` already on the clipboard.
-fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), String> {
+fn send_paste(app: &AppHandle, text: &str, options: DeliveryOptions) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     {
         send_native_paste(app, text)?;
-        submit_if_requested(auto_submit);
+        submit_if_requested(options.auto_submit);
         Ok(())
     }
     #[cfg(target_os = "linux")]
@@ -661,7 +673,7 @@ fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), Stri
                 "Буфер обмена изменился. Вставка отменена.",
             ));
         }
-        crate::linux_input::send_paste(app, text, auto_submit)
+        crate::linux_input::send_paste(app, text, options.auto_submit, options.grant)
     }
 }
 
@@ -837,7 +849,15 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
     let paste_app = app.clone();
     let paste_text = test_text.clone();
     run_delivery(&app, move || {
-        let _ = reply.send(crate::clipboard::paste_text(paste_app, paste_text, false));
+        let _ = reply.send(crate::clipboard::paste_text(
+            paste_app,
+            paste_text,
+            DeliveryOptions {
+                #[cfg(target_os = "linux")]
+                grant: crate::linux_input::paste_grant(),
+                ..Default::default()
+            },
+        ));
     })?;
     match result
         .await

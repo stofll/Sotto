@@ -41,6 +41,21 @@ pub(super) fn start(
     if (version.major_version, version.minor_version) < (2, 1) {
         return Err("XInput 2.1 required".into());
     }
+    let mask = if button.is_some() {
+        XIEventMask::RAW_BUTTON_RELEASE
+    } else {
+        XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE | XIEventMask::RAW_BUTTON_PRESS
+    };
+    conn.xinput_xi_select_events(
+        root,
+        &[xinput::EventMask {
+            deviceid: xinput::Device::ALL_MASTER.into(),
+            mask: vec![mask],
+        }],
+    )
+    .map_err(|e| e.to_string())?
+    .check()
+    .map_err(|e| e.to_string())?;
     let code = if let Some(button) = button {
         conn.grab_button(
             false,
@@ -65,21 +80,6 @@ pub(super) fn start(
         };
         physical_key(&conn, name)?
     };
-    let mask = if button.is_some() {
-        XIEventMask::RAW_BUTTON_RELEASE
-    } else {
-        XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE | XIEventMask::RAW_BUTTON_PRESS
-    };
-    conn.xinput_xi_select_events(
-        root,
-        &[xinput::EventMask {
-            deviceid: xinput::Device::ALL_MASTER.into(),
-            mask: vec![mask],
-        }],
-    )
-    .map_err(|e| e.to_string())?
-    .check()
-    .map_err(|e| e.to_string())?;
     let (stop, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .name("x11-trigger".into())
@@ -89,10 +89,10 @@ pub(super) fn start(
             while let Some(event) = next_event(
                 &conn,
                 &wake,
-                (machine.is_down() && button.is_none()).then_some(code),
+                machine.is_down().then_some((code, button.is_some(), root)),
             ) {
                 let input = match event {
-                    None => TriggerEvent::Up,
+                    None => TriggerEvent::Interrupted,
                     Some(Event::ButtonPress(e)) if button == Some(e.detail) => {
                         // Only the trigger press is consumed. XI2 reports the release
                         // even if another window takes a grab in the meantime.
@@ -187,7 +187,11 @@ fn native_x11_physical_modifiers() {
 
 // Closing the control socket wakes an idle listener without polling or
 // synthesizing any keyboard events. Dropping its connection releases the grab.
-fn next_event(conn: &RustConnection, wake: &UnixStream, held: Option<u8>) -> Option<Option<Event>> {
+fn next_event(
+    conn: &RustConnection,
+    wake: &UnixStream,
+    held: Option<(u8, bool, u32)>,
+) -> Option<Option<Event>> {
     let mut fds = [wake.as_raw_fd(), conn.stream().as_raw_fd()].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -204,10 +208,30 @@ fn next_event(conn: &RustConnection, wake: &UnixStream, held: Option<u8>) -> Opt
             continue;
         }
         if result == 0 {
-            let code = held?;
-            let down = conn.query_keymap().ok()?.reply().ok()?.keys[usize::from(code / 8)]
-                & (1 << (code % 8))
-                != 0;
+            let (code, mouse, root) = held?;
+            let down = if mouse {
+                let device = conn
+                    .xinput_xi_get_client_pointer(x11rb::NONE)
+                    .ok()?
+                    .reply()
+                    .ok()?
+                    .deviceid;
+                conn.xinput_xi_query_pointer(root, device)
+                    .ok()?
+                    .reply()
+                    .ok()?
+                    .buttons
+                    .first()
+                    .is_some_and(|mask| mask & (1 << code) != 0)
+            } else {
+                conn.query_keymap().ok()?.reply().ok()?.keys[usize::from(code / 8)]
+                    & (1 << (code % 8))
+                    != 0
+            };
+            // A synchronous query can itself have buffered the real release.
+            if let Some(event) = conn.poll_for_event().ok()? {
+                return Some(Some(event));
+            }
             if !down {
                 return Some(None);
             }
