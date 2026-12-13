@@ -83,6 +83,8 @@ async fn sherpa_download_load_infer_and_reload() {
         } else {
             let mut recognizer = SherpaRecognizer::open(engine, &files, 2).unwrap();
             let text = recognizer.transcribe(16_000, &speech).unwrap();
+            let mut eight_workers = SherpaRecognizer::open(engine, &files, 8).unwrap();
+            assert_eq!(eight_workers.transcribe(16_000, &speech).unwrap(), text);
             // The last word is the whole point: a cache-aware model decodes a
             // chunk only once the look-ahead behind it arrives, so without the
             // silence `finish` pads the phrase with, the recording ends on

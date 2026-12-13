@@ -857,26 +857,36 @@ mod tests {
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn streaming_cpu_options_are_specific_to_nemotron() {
-        for (name, threads, limit) in [
-            ("nemotron-streaming", 8, true),
-            ("nemotron-streaming", 4, true),
-            ("nemotron-streaming", 2, false),
-            ("parakeet-streaming-en", 8, false),
-            ("zipformer-ru-streaming", 8, false),
+    fn streaming_model_selection_is_independent_of_cpu_scheduling() {
+        for (name, threads, model_type, limit) in [
+            ("nemotron-streaming", 8, None, true),
+            ("nemotron-streaming", 4, None, true),
+            ("nemotron-streaming", 2, None, false),
+            ("parakeet-streaming-en", 8, None, false),
+            ("zipformer-ru-streaming", 8, Some("zipformer2"), true),
+            ("zipformer-ru-streaming", 4, Some("zipformer2"), false),
+            ("zipformer-ru-streaming", 2, None, false),
         ] {
-            let mut provider = Some(PROVIDER_CPU.to_string());
-            let file = OnlineRecognizer::session_options(&mut provider, name, threads);
+            let mut model = sherpa_onnx::OnlineModelConfig {
+                num_threads: threads,
+                provider: Some(PROVIDER_CPU.to_string()),
+                ..Default::default()
+            };
+            let file = OnlineRecognizer::session_options(&mut model, name);
+            assert_eq!(model.model_type.as_deref(), model_type);
             if cfg!(windows) && limit {
                 let path = file.unwrap();
-                assert_eq!(provider.unwrap(), format!("cpu:{}", path.path().display()));
+                assert_eq!(
+                    model.provider.unwrap(),
+                    format!("cpu:{}", path.path().display())
+                );
                 assert_eq!(
                     std::fs::read_to_string(path.path()).unwrap(),
                     "SessionConfig.session.intra_op.spin_duration_us=100\n"
                 );
             } else {
                 assert!(file.is_none());
-                assert_eq!(provider.as_deref(), Some("cpu"));
+                assert_eq!(model.provider.as_deref(), Some("cpu"));
             }
         }
     }
@@ -1212,14 +1222,21 @@ impl std::fmt::Debug for OnlineRecognizer {
 #[cfg(any(windows, target_os = "macos"))]
 impl OnlineRecognizer {
     fn session_options(
-        provider: &mut Option<String>,
+        model: &mut sherpa_onnx::OnlineModelConfig,
         id: &str,
-        threads: i32,
     ) -> Option<tempfile::NamedTempFile> {
-        optional_cpu_options(
-            provider,
-            id == "nemotron-streaming" && matches!(threads, 4 | 8),
-        )
+        let limit_spinning = match id {
+            "zipformer-ru-streaming" if matches!(model.num_threads, 4 | 8) => {
+                // The pinned encoder declares zipformer2. Without this hint
+                // Sherpa opens the entire encoder just to read its metadata.
+                // Two-worker trials loaded faster but regressed during decode.
+                model.model_type = Some("zipformer2".into());
+                model.num_threads == 8
+            }
+            "nemotron-streaming" => matches!(model.num_threads, 4 | 8),
+            _ => false,
+        };
+        optional_cpu_options(&mut model.provider, limit_spinning)
     }
 
     fn streaming_transducer(
@@ -1251,11 +1268,7 @@ impl OnlineRecognizer {
             ..Default::default()
         };
 
-        let _options = Self::session_options(
-            &mut config.model_config.provider,
-            files.public_id,
-            num_threads,
-        );
+        let _options = Self::session_options(&mut config.model_config, files.public_id);
         let recognizer = sherpa_onnx::OnlineRecognizer::create(&config)
             .ok_or_else(|| "SHERPA_CREATE_FAILED: online recognizer returned null".to_string())?;
         let stream = recognizer.create_stream();

@@ -12,7 +12,9 @@ The recognition timer covers the final pass. Work completed during a streaming p
 
 ## Model reference measurements
 
-When comparing Whisper on CPU and GPU, measure automatic and explicit language selection separately. For the pinned whisper.cpp 1.7.4 source, the [CMake adaptation](../scripts/whisper-first-window.cmake) reuses the language detection encoder output within a single call. The native toolchain generates `sotto-whisper.cpp` under the CMake build directory with CMake 3.19 or newer. The dependency source stays unchanged. An unrecognized source revision retains upstream behavior and needs a fresh review before enabling reuse.
+When comparing Whisper on CPU and GPU, measure automatic and explicit language selection separately. For the pinned whisper.cpp 1.7.4 source, the [CMake adaptation](../scripts/whisper-decode.cmake) reuses the language detection encoder output within a single call and skips redundant probability conversions during greedy decoding. The native toolchain generates `sotto-whisper.cpp` under the CMake build directory with CMake 3.19 or newer. The dependency source stays unchanged. An unrecognized source revision retains upstream behavior and needs a fresh review.
+
+Compare runs that start with equivalent decoder states. When Whisper retries at a higher temperature, sampling advances its random number generator even if text context is disabled. A progress callback selects the reference path in the native speech tests. Check explicit language, automatic detection, timestamps and token probabilities.
 
 Cargo can reuse a previously compiled native library after a toolchain-only edit. If the generated source is missing, rebuild the dependency with `cargo clean -p whisper-rs-sys` in `desktop/src-tauri`, then repeat the [native setup](development.md) and build for the selected backend. Check the first and later windows, cancellation, detected language, segment timestamps and exact text. Keep shader compilation and model loading separate from decode time.
 

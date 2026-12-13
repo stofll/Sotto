@@ -20,7 +20,9 @@ During microphone dictation with a CTC model, Sotto skips punctuation-only resul
 
 The engine is selected from the manifest, not from the file name: `ModelEngine` knows which artifact roles each family requires, and the tests use the same knowledge to check manifest completeness.
 
-For offline Zipformer and Parakeet TDT and Ultra, the catalog also selects the decoder family before loading. This avoids opening the encoder twice to identify the model. The NeMo decoder still reads the TDT flag and feature dimensions from the verified encoder. No additional copy of the model is stored.
+For offline Zipformer and Parakeet TDT and Ultra, the catalog selects the decoder family before loading. This avoids opening the encoder twice to identify the model. The NeMo decoder still reads the TDT flag and feature dimensions from the verified encoder. No additional copy of the model is stored.
+
+Streaming Zipformer small uses the same shortcut with four or eight workers. Its pinned encoder declares the Zipformer2 architecture. Other worker counts retain automatic detection because two-worker trials showed slower recognition despite faster loading.
 
 | Family | Model | Engine | Languages | Size |
 |---|---|---|---|---|
@@ -48,7 +50,7 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
-On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and Moonshine with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
+On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and both Moonshine and streaming Zipformer small with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
 
 Sherpa reads this setting from a temporary file during model loading. Sotto removes the file once the recognizer opens. It contains only runtime settings, and the optional model cache is independent of this setting.
 

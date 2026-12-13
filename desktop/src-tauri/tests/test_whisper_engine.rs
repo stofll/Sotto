@@ -192,22 +192,39 @@ async fn check_whisper_speech(use_gpu: bool) {
             "a cancelled full() reported success"
         );
     }
-    // A progress callback retains the upstream encode path. Automatic
-    // detection must agree on both the language and transcription.
-    let mut reference = params();
-    reference.set_language(Some("auto"));
-    reference.set_progress_callback_safe(|_: i32| {});
-    let expected =
-        sotto_lib::whisper::run_whisper(&mut state, reference, &speech, || false).unwrap();
-    let language = state.full_lang_id_from_state().unwrap();
-    assert!(!expected.is_empty());
-    let mut automatic = params();
-    automatic.set_language(Some("auto"));
-    assert_eq!(
-        sotto_lib::whisper::run_whisper(&mut state, automatic, &speech, || false).unwrap(),
-        expected
-    );
-    assert_eq!(state.full_lang_id_from_state().unwrap(), language);
+    // A progress callback retains both reference paths. Start each comparison
+    // with the same RNG state in case Whisper retries at a higher temperature.
+    for language in ["en", "auto"] {
+        let recognize = |reference: bool| {
+            let mut probe = context.create_state().unwrap();
+            let mut options = params();
+            options.set_language(Some(language));
+            if reference {
+                options.set_progress_callback_safe(|_: i32| {});
+            }
+            let text =
+                sotto_lib::whisper::run_whisper(&mut probe, options, &speech, || false).unwrap();
+            assert!(!text.is_empty());
+            let mut segments = Vec::new();
+            for i in 0..probe.full_n_segments().unwrap() {
+                let tokens = (0..probe.full_n_tokens(i).unwrap())
+                    .map(|j| {
+                        (
+                            probe.full_get_token_id(i, j).unwrap(),
+                            probe.full_get_token_prob(i, j).unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                segments.push((
+                    probe.full_get_segment_t0(i).unwrap(),
+                    probe.full_get_segment_t1(i).unwrap(),
+                    tokens,
+                ));
+            }
+            (text, probe.full_lang_id_from_state().unwrap(), segments)
+        };
+        assert_eq!(recognize(true), recognize(false));
+    }
     // Reusing a state must not leak the previous recognition into the next one.
     for _ in 0..2 {
         let text =
