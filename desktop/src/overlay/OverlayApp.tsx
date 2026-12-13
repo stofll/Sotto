@@ -221,10 +221,16 @@ function StateDetail({ session }: { session: OverlaySession }) {
  *  it. Both close the note: it has been acted on. */
 function LateAnswerNote({ session, text }: { session: OverlaySession; text: string }) {
   const id = session.lateEntryId;
+  const visibleEntry = useRef(id);
+  useLayoutEffect(() => {
+    visibleEntry.current = id;
+    return () => { visibleEntry.current = null; };
+  }, [id]);
   const done = (request: Promise<unknown>) => {
-    // Close this note now. A delayed history reply may arrive during a new recording.
-    session.handleClose();
-    void request.catch(() => {});
+    // A history reply can arrive after this note has been replaced by a recording.
+    void request.then(() => {
+      if (id !== null && visibleEntry.current === id) session.handleClose();
+    }).catch(() => {});
   };
   return <div className="overlay-late">
     <Hint asChild ifClipped text={text}><div className="overlay-text">{text}</div></Hint>

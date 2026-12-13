@@ -633,14 +633,33 @@ def test_late_answer_action_cannot_hide_new_recording(app, page, command, label)
     before = len(ui.calls("hide"))
     page.get_by_role("button", name=label, exact=True).click()
     page.wait_for_function("c => window.__sottoTest.pending(c)", arg=command)
-    page.wait_for_function(
-        "n => window.__sottoTest.calls.filter(c => c.command === 'hide').length > n",
-        arg=before,
-    )
+    assert len(ui.calls("hide")) == before
     ui.emit("recording-started", 42)
-    ui.settle(command, result=True)
     expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
-    assert len(ui.calls("hide")) == before + 1
+    ui.settle(command, result=True)
+    assert len(ui.calls("hide")) == before
+
+
+def test_late_answer_waits_for_successful_copy(app, page):
+    ui = app("overlay")
+    ui.emit("overlay-state", {"state": "late", "entry_id": 41})
+    button = page.get_by_role("button", name="Копировать", exact=True)
+    expect(button).to_be_visible()
+    before = len(ui.calls("hide"))
+    for success in [False, True]:
+        ui.queue("copy_history_entry", {"hold": True})
+        button.click()
+        page.wait_for_function("window.__sottoTest.pending('copy_history_entry')")
+        assert len(ui.calls("hide")) == before
+        if not success:
+            ui.settle("copy_history_entry", error="Synthetic clipboard failure")
+            assert len(ui.calls("hide")) == before
+        else:
+            ui.settle("copy_history_entry", result=True)
+            page.wait_for_function(
+                "n => window.__sottoTest.calls.filter(c => c.command === 'hide').length > n",
+                arg=before,
+            )
 
 
 def test_overlay_late_answer_note_copies_and_opens_the_entry(app, page):
