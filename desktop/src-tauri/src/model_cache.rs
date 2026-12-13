@@ -39,11 +39,7 @@ pub(crate) async fn model_cache_action(model: String, action: Action) -> Result<
 
 pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
     #[cfg(any(windows, target_os = "macos"))]
-    if matches!(
-        entry.engine,
-        model::ModelEngine::SherpaNemoCtc | model::ModelEngine::SherpaNemoTransducer
-    ) && model::is_downloaded(entry.public_id)
-    {
+    if native::cache_role(entry).is_some() && model::is_downloaded(entry.public_id) {
         return native::Cache::new(entry).ok()?.info();
     }
     let _ = entry;
@@ -67,7 +63,7 @@ mod native {
     use super::*;
     use crate::model::{ArtifactRole, BundleFiles, ModelEngine};
     use crate::model_performance::Profile;
-    use crate::sherpa::{self, OfflineRecognizer, SherpaRecognizer};
+    use crate::sherpa::{self, SherpaRecognizer};
     use sha2::{Digest, Sha256};
     use std::fs;
     use std::io::Write;
@@ -98,17 +94,27 @@ mod native {
         source: &'a model::BundleArtifactManifestEntry,
     }
 
+    pub(super) fn cache_role(entry: &Entry) -> Option<ArtifactRole> {
+        match entry.engine {
+            ModelEngine::SherpaNemoCtc => Some(ArtifactRole::Model),
+            ModelEngine::SherpaNemoTransducer => Some(ArtifactRole::Encoder),
+            ModelEngine::SherpaQwen3Asr => Some(ArtifactRole::Decoder),
+            ModelEngine::SherpaStreamingTransducer
+                if entry.public_id == "parakeet-streaming-en" =>
+            {
+                Some(ArtifactRole::Encoder)
+            }
+            _ => None,
+        }
+    }
+
     impl<'a> Cache<'a> {
         pub(super) fn new(entry: &'a Entry) -> Result<Self, String> {
             Self::at(entry, &model::models_dir()?, &crate::user_data::data_dir())
         }
 
         fn at(entry: &'a Entry, models: &Path, data: &Path) -> Result<Self, String> {
-            let role = match entry.engine {
-                ModelEngine::SherpaNemoCtc => ArtifactRole::Model,
-                ModelEngine::SherpaNemoTransducer => ArtifactRole::Encoder,
-                _ => return Err("CACHE_UNSUPPORTED".into()),
-            };
+            let role = cache_role(entry).ok_or("CACHE_UNSUPPORTED")?;
             let source = entry
                 .artifacts
                 .iter()
@@ -223,7 +229,7 @@ mod native {
             sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
                 .map_err(|_| "CACHE_EXPORT")?;
             check_cancelled()?;
-            let mut probe = OfflineRecognizer::cached(&staged, &files, threads, self.entry.engine)
+            let mut probe = SherpaRecognizer::cached(&staged, &files, threads, self.entry.engine)
                 .map_err(|_| "CACHE_PROBE")?;
             probe
                 .transcribe(16000, &vec![0.0; 16000])
@@ -317,10 +323,10 @@ mod native {
         if valid {
             let started = std::time::Instant::now();
             if let Ok(recognizer) =
-                OfflineRecognizer::cached(&cache.graph, files, threads, cache.entry.engine)
+                SherpaRecognizer::cached(&cache.graph, files, threads, cache.entry.engine)
             {
                 crate::whisper::log_model_timing("cached_context", reason.label(), started, true);
-                return Ok(Some(SherpaRecognizer::Offline(recognizer)));
+                return Ok(Some(recognizer));
             }
         }
         cache.invalidate();
@@ -355,18 +361,26 @@ mod native {
         }
 
         #[test]
-        fn only_verified_nemo_families_get_cache_actions() {
+        fn cache_actions_select_the_pinned_heavy_graph() {
             let root = tempfile::tempdir().unwrap();
             let cache = |id| Cache::at(entry(id), root.path(), root.path());
             for id in [
                 "zipformer-ru",
                 "zipformer-ru-streaming",
                 "gigaam-multilingual-v2",
-                "qwen3-asr-0.6b",
+                "nemotron-streaming",
             ] {
                 assert!(cache(id).is_err(), "{id}");
             }
             assert_eq!(cache("gigaam-v4").unwrap().source.role, ArtifactRole::Model);
+            assert_eq!(
+                cache("qwen3-asr-0.6b").unwrap().source.role,
+                ArtifactRole::Decoder
+            );
+            assert_eq!(
+                cache("parakeet-streaming-en").unwrap().source.role,
+                ArtifactRole::Encoder
+            );
             assert_eq!(
                 cache("parakeet-ultra").unwrap().source.role,
                 ArtifactRole::Encoder
@@ -462,6 +476,7 @@ mod native {
             )
             .unwrap()
             .unwrap();
+            assert_eq!(cached.is_streaming(), normal.is_streaming());
             let samples = vec![0.0; 16000];
             assert_eq!(
                 cached.transcribe(16000, &samples).unwrap(),
@@ -487,7 +502,8 @@ mod native {
             update(entry, Action::Remove).unwrap();
             assert_eq!(cache.info().unwrap().state, "absent");
             assert!(model::is_downloaded(&id));
-            fs::write(files.path(ArtifactRole::Tokens).unwrap(), b"broken").unwrap();
+            drop(normal);
+            fs::write(files.path(cache.source.role).unwrap(), b"broken").unwrap();
             assert!(open(
                 &id,
                 &files,

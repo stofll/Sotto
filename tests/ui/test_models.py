@@ -104,13 +104,23 @@ def test_delete_model_updates_catalog(app, page):
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("locale", ["ru", "en"])
-def test_load_cache_is_opt_in_and_independent_of_model_selection(app, page, theme, locale):
+@pytest.mark.parametrize(
+    "model_id,cache_bytes",
+    [
+        ("parakeet-ultra", 612266760),
+        ("parakeet-streaming-en", 654046391),
+        ("qwen3-asr-0.6b", 755914231),
+    ],
+)
+def test_load_cache_is_opt_in_and_independent_of_model_selection(
+    app, page, theme, locale, model_id, cache_bytes
+):
     models, _ = catalog()
-    model = next(m for m in models if m["id"] == "parakeet-ultra")
-    model.update(downloaded=True, load_cache={"state": "absent", "bytes": 612266760, "insufficient": False})
+    model = next(m for m in models if m["id"] == model_id)
+    model.update(downloaded=True, load_cache={"state": "absent", "bytes": cache_bytes, "insufficient": False})
     ui = app(config={"theme": theme, "ui_language": locale}, models=models)
     ui.nav("models")
-    card = page.get_by_test_id("model-parakeet-ultra")
+    card = page.get_by_test_id(f"model-{model_id}")
     menu = card.locator(".model-card2__more")
     create = "Подготовить кэш" if locale == "ru" else "Prepare cache"
     remove = "Удалить кэш" if locale == "ru" else "Remove cache"
@@ -119,7 +129,7 @@ def test_load_cache_is_opt_in_and_independent_of_model_selection(app, page, them
     expect(item).to_be_visible(timeout=2500)
     item.press("Enter")
     dialog = page.get_by_role("dialog")
-    expect(dialog).to_contain_text("583.9")
+    expect(dialog).to_contain_text(f"{cache_bytes / 2**20:.1f}")
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
     assert not ui.calls("model_cache_action")

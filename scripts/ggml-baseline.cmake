@@ -1,5 +1,6 @@
 if(CMAKE_PROJECT_NAME STREQUAL "whisper.cpp" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
     include("${CMAKE_CURRENT_LIST_DIR}/whisper-decode.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/whisper-cpu.cmake")
     include("${CMAKE_CURRENT_LIST_DIR}/whisper-vulkan.cmake")
 endif()
 

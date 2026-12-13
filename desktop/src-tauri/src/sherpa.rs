@@ -161,20 +161,30 @@ fn path_string(path: &Path) -> Result<String, String> {
 #[cfg(any(windows, target_os = "macos"))]
 fn cpu_options(
     provider: &mut Option<String>,
-    cached: bool,
+    cached: Option<crate::model::ModelEngine>,
     limit_spinning: bool,
 ) -> Result<Option<tempfile::NamedTempFile>, String> {
+    use crate::model::ModelEngine;
     use std::io::Write;
     let limit_spinning = cfg!(windows) && limit_spinning;
-    if !cached && !limit_spinning {
+    if cached.is_none() && !limit_spinning {
         return Ok(None);
     }
     let mut options = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-    if cached {
+    if let Some(engine) = cached {
+        // The provider file is shared by every graph. In particular, turning
+        // off optimization for Qwen's uncached encoder changes its output.
+        if matches!(
+            engine,
+            ModelEngine::SherpaNemoCtc | ModelEngine::SherpaNemoTransducer
+        ) {
+            options
+                .write_all(b"GraphOptimizationLevel=0\n")
+                .map_err(|e| e.to_string())?;
+        }
         options
             .write_all(
                 concat!(
-                    "GraphOptimizationLevel=0\n",
                     "SessionConfig.session.use_memory_mapped_ort_model=1\n",
                     "SessionConfig.session.use_ort_model_bytes_for_initializers=1\n",
                 )
@@ -199,7 +209,7 @@ fn optional_cpu_options(
     provider: &mut Option<String>,
     limit_spinning: bool,
 ) -> Option<tempfile::NamedTempFile> {
-    cpu_options(provider, false, limit_spinning).unwrap_or_else(|_| {
+    cpu_options(provider, None, limit_spinning).unwrap_or_else(|_| {
         log::warn!("custom CPU options unavailable, using default settings");
         None
     })
@@ -218,7 +228,7 @@ impl OfflineRecognizer {
         }
     }
 
-    pub(crate) fn cached(
+    fn cached(
         graph: &Path,
         files: &crate::model::BundleFiles,
         threads: i32,
@@ -236,11 +246,15 @@ impl OfflineRecognizer {
                 Self::catalog_transducer_config(engine, files, graph, threads)?,
                 Some((16_000, 80)),
             ),
+            ModelEngine::SherpaQwen3Asr => (
+                Self::qwen3_config(files, graph, threads)?,
+                Some((16_000, 128)),
+            ),
             _ => return Err("CACHE_UNSUPPORTED".into()),
         };
         let _options = cpu_options(
             &mut model.provider,
-            true,
+            Some(engine),
             Self::limit_spinning(engine, threads),
         )?;
         Self::create(model, features)
@@ -285,7 +299,10 @@ impl OfflineRecognizer {
             ModelEngine::SherpaOmnilingualCtc => {
                 Self::omnilingual(files.path(R::Model)?, files.path(R::Tokens)?, num_threads)
             }
-            ModelEngine::SherpaQwen3Asr => Self::qwen3(files, num_threads),
+            ModelEngine::SherpaQwen3Asr => Self::create(
+                Self::qwen3_config(files, files.path(R::Decoder)?, num_threads)?,
+                Some((16_000, 128)),
+            ),
             ModelEngine::SherpaGigaamRnnt => Ok(Self {
                 backend: OfflineBackend::Gigaam(gigaam::Recognizer::open(files, num_threads)?),
                 qwen3: false,
@@ -421,7 +438,11 @@ impl OfflineRecognizer {
         })
     }
 
-    fn qwen3(files: &crate::model::BundleFiles, num_threads: i32) -> Result<Self, String> {
+    fn qwen3_config(
+        files: &crate::model::BundleFiles,
+        decoder: &Path,
+        num_threads: i32,
+    ) -> Result<sherpa_onnx::OfflineModelConfig, String> {
         use crate::model::ArtifactRole as R;
         check_threads(num_threads)?;
         // The tokenizer lives alongside the graphs. Keeping the bundle flat
@@ -435,11 +456,11 @@ impl OfflineRecognizer {
                 return Err("SHERPA_INVALID_PATH: tokenizer files must share a directory".into());
             }
         }
-        let model_config = sherpa_onnx::OfflineModelConfig {
+        Ok(sherpa_onnx::OfflineModelConfig {
             qwen3_asr: sherpa_onnx::OfflineQwen3ASRModelConfig {
                 conv_frontend: Some(path_string(files.path(R::ConvFrontend)?)?),
                 encoder: Some(path_string(files.path(R::Encoder)?)?),
-                decoder: Some(path_string(files.path(R::Decoder)?)?),
+                decoder: Some(path_string(decoder)?),
                 tokenizer: Some(path_string(tokenizer)?),
                 // This pinned decoder has a dynamic KV-cache axis. Leave room
                 // for 25 s of audio, bounded hints and generated text together.
@@ -450,8 +471,7 @@ impl OfflineRecognizer {
             num_threads,
             provider: Some(PROVIDER_CPU.to_string()),
             ..Default::default()
-        };
-        Self::create(model_config, Some((16_000, 128)))
+        })
     }
 
     /// An explicit family avoids opening the entire encoder for type detection.
@@ -821,7 +841,7 @@ mod tests {
             let mut model = common_model_config("tokens.txt".into(), threads);
             let options = cpu_options(
                 &mut model.provider,
-                cached,
+                cached.then_some(engine),
                 OfflineRecognizer::limit_spinning(engine, threads),
             )
             .unwrap();
@@ -857,12 +877,29 @@ mod tests {
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
+    fn mapped_qwen_and_streaming_parakeet_keep_onnx_optimizations() {
+        use crate::model::ModelEngine::{SherpaQwen3Asr, SherpaStreamingTransducer};
+        for engine in [SherpaQwen3Asr, SherpaStreamingTransducer] {
+            let mut provider = Some(PROVIDER_CPU.to_string());
+            let options = cpu_options(&mut provider, Some(engine), false)
+                .unwrap()
+                .unwrap();
+            let settings = std::fs::read_to_string(options.path()).unwrap();
+            assert!(settings.contains("session.use_memory_mapped_ort_model=1"));
+            assert!(settings.contains("session.use_ort_model_bytes_for_initializers=1"));
+            assert!(!settings.contains("GraphOptimizationLevel"));
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
     fn streaming_model_selection_is_independent_of_cpu_scheduling() {
         for (name, threads, model_type, limit) in [
             ("nemotron-streaming", 8, None, true),
             ("nemotron-streaming", 4, None, true),
             ("nemotron-streaming", 2, None, false),
-            ("parakeet-streaming-en", 8, None, false),
+            ("parakeet-streaming-en", 8, None, true),
+            ("parakeet-streaming-en", 4, None, false),
             ("zipformer-ru-streaming", 8, Some("zipformer2"), true),
             ("zipformer-ru-streaming", 4, Some("zipformer2"), false),
             ("zipformer-ru-streaming", 2, None, false),
@@ -872,7 +909,7 @@ mod tests {
                 provider: Some(PROVIDER_CPU.to_string()),
                 ..Default::default()
             };
-            let file = OnlineRecognizer::session_options(&mut model, name);
+            let file = OnlineRecognizer::session_options(&mut model, name, false).unwrap();
             assert_eq!(model.model_type.as_deref(), model_type);
             if cfg!(windows) && limit {
                 let path = file.unwrap();
@@ -1224,7 +1261,8 @@ impl OnlineRecognizer {
     fn session_options(
         model: &mut sherpa_onnx::OnlineModelConfig,
         id: &str,
-    ) -> Option<tempfile::NamedTempFile> {
+        cached: bool,
+    ) -> Result<Option<tempfile::NamedTempFile>, String> {
         let limit_spinning = match id {
             "zipformer-ru-streaming" if matches!(model.num_threads, 4 | 8) => {
                 // The pinned encoder declares zipformer2. Without this hint
@@ -1234,14 +1272,24 @@ impl OnlineRecognizer {
                 model.num_threads == 8
             }
             "nemotron-streaming" => matches!(model.num_threads, 4 | 8),
+            "parakeet-streaming-en" => model.num_threads == 8,
             _ => false,
         };
-        optional_cpu_options(&mut model.provider, limit_spinning)
+        if cached {
+            cpu_options(
+                &mut model.provider,
+                Some(crate::model::ModelEngine::SherpaStreamingTransducer),
+                limit_spinning,
+            )
+        } else {
+            Ok(optional_cpu_options(&mut model.provider, limit_spinning))
+        }
     }
 
     fn streaming_transducer(
         files: &crate::model::BundleFiles,
         num_threads: i32,
+        cached_encoder: Option<&Path>,
     ) -> Result<Self, String> {
         use crate::model::ArtifactRole as R;
         check_threads(num_threads)?;
@@ -1250,7 +1298,9 @@ impl OnlineRecognizer {
             // end every streaming zipformer export expects.
             model_config: sherpa_onnx::OnlineModelConfig {
                 transducer: sherpa_onnx::OnlineTransducerModelConfig {
-                    encoder: Some(path_string(files.path(R::Encoder)?)?),
+                    encoder: Some(path_string(
+                        cached_encoder.unwrap_or(files.path(R::Encoder)?),
+                    )?),
                     decoder: Some(path_string(files.path(R::Decoder)?)?),
                     joiner: Some(path_string(files.path(R::Joiner)?)?),
                 },
@@ -1268,7 +1318,11 @@ impl OnlineRecognizer {
             ..Default::default()
         };
 
-        let _options = Self::session_options(&mut config.model_config, files.public_id);
+        let _options = Self::session_options(
+            &mut config.model_config,
+            files.public_id,
+            cached_encoder.is_some(),
+        )?;
         let recognizer = sherpa_onnx::OnlineRecognizer::create(&config)
             .ok_or_else(|| "SHERPA_CREATE_FAILED: online recognizer returned null".to_string())?;
         let stream = recognizer.create_stream();
@@ -1413,6 +1467,7 @@ impl OnlineRecognizer {
     fn streaming_transducer(
         _files: &crate::model::BundleFiles,
         _num_threads: i32,
+        _cached_encoder: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         Err(UNSUPPORTED.to_string())
     }
@@ -1522,6 +1577,20 @@ impl SherpaRecognizer {
         )
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn cached(
+        graph: &Path,
+        files: &crate::model::BundleFiles,
+        threads: i32,
+        engine: crate::model::ModelEngine,
+    ) -> Result<Self, String> {
+        if engine.is_streaming() {
+            OnlineRecognizer::streaming_transducer(files, threads, Some(graph)).map(Self::Online)
+        } else {
+            OfflineRecognizer::cached(graph, files, threads, engine).map(Self::Offline)
+        }
+    }
+
     pub fn open(
         engine: crate::model::ModelEngine,
         files: &crate::model::BundleFiles,
@@ -1531,6 +1600,7 @@ impl SherpaRecognizer {
             return Ok(Self::Online(OnlineRecognizer::streaming_transducer(
                 files,
                 num_threads,
+                None,
             )?));
         }
         OfflineRecognizer::open(engine, files, num_threads).map(Self::Offline)

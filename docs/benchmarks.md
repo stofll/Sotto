@@ -20,6 +20,10 @@ Cargo can reuse a previously compiled native library after a toolchain-only edit
 
 For Vulkan, the [pipeline adaptation](../scripts/whisper-vulkan.cmake) generates `sotto-ggml-vulkan.cpp` for the pinned backend. Unknown backend revisions retain upstream behavior. Measure context creation, state allocation and the first decode separately and sum them for time to first text. Use fresh processes and rotate which model opens first. A model reload in a running process can reuse the Vulkan device. A fresh process may still benefit from driver caches. Report subsequent decodes and compare output and timestamps with the original build.
 
+On Windows x64 with MSVC, the [CPU adaptation](../scripts/whisper-cpu.cmake) reuses the existing AVX2 operations across pairs of rows and columns for FP16 and Q8_0. It keeps the original accumulation order and uses the original kernel for unsupported shapes. Compare both weight formats with the same audio, thread count and decoder settings.
+
+To check the generated CPU backend directly, run `cmake --build <build-dir> --config Release --target sotto-check-dots` from a Visual Studio developer shell. Use the directory containing `sotto-ggml-cpu.c` under the selected Cargo profile's `build/whisper-rs-sys-*/out/build`. The [test](../desktop/src-tauri/native/whisper/check-dots.cpp) compares matrix outputs byte for byte with single-row dot products, including odd extents, padded strides and multi-threaded partitions.
+
 From `desktop/src-tauri`, run `cargo test --locked --test test_whisper_engine whisper_download_load_and_recognize_speech -- --ignored` for the CPU comparison. For Vulkan, run `cargo test --locked --features gpu-vulkan --test test_whisper_engine whisper_gpu_recognize_speech -- --ignored --nocapture`. Use `gpu-metal` on macOS. Each test fetches verified tiny weights and a public speech sample. Check the native log for the active backend because a GPU request can fall back to CPU.
 
 The model catalog's speed hints use a separate explicit speech benchmark, not Criterion throughput. Prepare the frontend and verified native libraries as described in [Testing](testing.md), then run from `desktop/src-tauri`:
