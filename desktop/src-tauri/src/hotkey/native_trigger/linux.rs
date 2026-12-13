@@ -86,9 +86,11 @@ pub(super) fn start(
         .spawn(move || {
             let mut machine = TriggerStateMachine::new(trigger);
             let mut captured = false;
+            let mut checked = std::time::Instant::now();
             while let Some(event) = next_event(
                 &conn,
                 &wake,
+                &mut checked,
                 machine.is_down().then_some((code, button.is_some(), root)),
             ) {
                 let input = match event {
@@ -190,6 +192,7 @@ fn native_x11_physical_modifiers() {
 fn next_event(
     conn: &RustConnection,
     wake: &UnixStream,
+    checked: &mut std::time::Instant,
     held: Option<(u8, bool, u32)>,
 ) -> Option<Option<Event>> {
     let mut fds = [wake.as_raw_fd(), conn.stream().as_raw_fd()].map(|fd| libc::pollfd {
@@ -198,16 +201,27 @@ fn next_event(
         revents: 0,
     });
     loop {
-        if let Some(event) = conn.poll_for_event().ok()? {
-            return Some(Some(event));
+        let timeout = if held.is_some() {
+            100_i32.saturating_sub(checked.elapsed().as_millis().min(100) as i32)
+        } else {
+            -1
+        };
+        if timeout != 0 {
+            if let Some(event) = conn.poll_for_event().ok()? {
+                return Some(Some(event));
+            }
         }
         // Both descriptors are borrowed for this call and the array has two slots.
-        let result =
-            unsafe { libc::poll(fds.as_mut_ptr(), 2, if held.is_some() { 100 } else { -1 }) };
+        let result = if timeout == 0 {
+            0
+        } else {
+            unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) }
+        };
         if result < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
         if result == 0 {
+            *checked = std::time::Instant::now();
             let (code, mouse, root) = held?;
             let down = if mouse {
                 let device = conn

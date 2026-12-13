@@ -610,7 +610,8 @@ pub async fn download_spec_to_dir(
                 ));
             }
             let info = unsafe { info.assume_init() };
-            if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 {
+            let length = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+            if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 || length != offset {
                 return Err(ModelDownloadError::Other("unsafe partial download".into()));
             }
         }
@@ -669,8 +670,6 @@ pub async fn download_spec_to_dir(
     file.flush()
         .await
         .map_err(|error| ModelDownloadError::filesystem("flush", error))?;
-    drop(file);
-
     // Notify the UI before comparing the accumulated digest and size.
     if let Some(verifying_cb) = on_verifying {
         verifying_cb();
@@ -694,6 +693,25 @@ pub async fn download_spec_to_dir(
         });
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let written = file
+            .metadata()
+            .await
+            .map_err(|e| ModelDownloadError::filesystem("stat written part", e))?;
+        let current = std::fs::symlink_metadata(&part_path)
+            .map_err(|e| ModelDownloadError::filesystem("inspect part", e))?;
+        if (written.dev(), written.ino()) != (current.dev(), current.ino())
+            || written.nlink() != 1
+            || written.len() != downloaded
+        {
+            return Err(ModelDownloadError::Other(
+                "download replaced before publication".into(),
+            ));
+        }
+    }
+    drop(file);
     std::fs::rename(&part_path, &final_path).map_err(|error| {
         ModelDownloadError::filesystem(
             &format!("rename {} -> {}", part_path.display(), final_path.display()),
@@ -777,9 +795,6 @@ pub async fn download_bundle_to_dir(
         return Err(ModelDownloadError::Other(
             "bundle has no artifacts".to_string(),
         ));
-    }
-    if cancel_flag.load(Ordering::Relaxed) {
-        return Err(ModelDownloadError::Cancelled);
     }
     std::fs::create_dir_all(dir).map_err(|error| ModelDownloadError::filesystem("mkdir", error))?;
     let final_dir = dir.join(&spec.directory_name);

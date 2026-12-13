@@ -31,6 +31,8 @@ use tauri::AppHandle;
 mod macos;
 #[cfg(target_os = "linux")]
 mod portable;
+#[cfg(target_os = "linux")]
+pub(crate) use portable::matches as linux_matches;
 #[cfg(windows)]
 mod windows;
 

@@ -1383,16 +1383,18 @@ pub fn subscribe_engine_events(app: &AppHandle) {
 
     // whisper-empty: dispatcher fires this when a transcription returns
     // empty text — hide the overlay immediately (no "Текст готов" message).
-    app.listen("whisper-empty", move |_event| {
-        post(OverlayOp::Hide);
-    });
-
-    // whisper-cancelled: dispatcher fires this when a cancelled session
-    // finishes — hide the overlay immediately. No auto-hide delay
-    // because there's nothing for the user to look at.
-    app.listen("whisper-cancelled", move |_event| {
-        post(OverlayOp::Hide);
-    });
+    for event in ["whisper-empty", "whisper-cancelled"] {
+        app.listen(event, move |e| {
+            let Ok(id) = serde_json::from_str::<u64>(e.payload()) else {
+                return;
+            };
+            let mut snapshot = crate::mutex_recover::lock(&SESSION_SNAPSHOT);
+            if snapshot.as_ref().is_some_and(|s| s["session_id"] == id) {
+                *snapshot = None;
+                post(OverlayOp::Hide);
+            }
+        });
+    }
 
     // whisper-loading: dispatcher fires this when the engine starts
     // loading a model. Only worth showing when the user is waiting on it —

@@ -614,10 +614,9 @@ def test_overlay_late_answer_note_copies_and_opens_the_entry(app, page):
         ("Копировать", "copy_history_entry", 7),
         ("Открыть в истории", "open_history_entry", 8),
     ]:
-        ui.emit("llm-late-answer", {"entry_id": entry_id})
         ui.emit("overlay-state", {"state": "late", "entry_id": entry_id})
         # Another late answer cannot retarget the visible notification.
-        ui.emit("llm-late-answer", {"entry_id": 999})
+        page.evaluate("window.__sottoTest.emit('llm-late-answer', {entry_id: 999})")
         expect(overlay).to_have_attribute("data-state", "late")
         expect(overlay).to_contain_text("LLM ответила позже — результат в истории")
         page.get_by_role("button", name=action, exact=True).click()

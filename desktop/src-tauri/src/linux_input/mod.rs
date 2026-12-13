@@ -37,6 +37,7 @@ struct Binding {
     spec: HotkeySpec,
     path: OwnedObjectPath,
     description: String,
+    owned: Arc<Mutex<Option<u64>>>,
     _stop: oneshot::Sender<()>,
 }
 
@@ -345,7 +346,9 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
     let path = session.handle.clone();
     let expected = shortcut_id(&spec);
     let mut active = lock(&BINDING);
+    let owned = active.as_ref().map(|b| b.owned.clone()).unwrap_or_default();
     active.replace(Binding {
+        owned: owned.clone(),
         spec,
         path: path.clone(),
         description: label,
@@ -357,7 +360,6 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
     let _ = app.emit_to("main", "linux-input-changed", ());
     tauri::async_runtime::spawn(async move {
         let mut dispatch = hotkey::shortcut_handler(&worker);
-        let mut owned = None;
         let mut press = PortalPress {
             repeat_timeout: gnome_repeat_timeout(),
             ..Default::default()
@@ -411,24 +413,24 @@ pub fn install(app: &AppHandle, prepared: Prepared) {
             }
             if let Some(event) = member.and_then(|m| press.signal(m, timestamp)) {
                 if let Some(id) = dispatch(event) {
-                    owned = Some(id);
+                    *lock(&owned) = Some(id);
                 }
             }
         }
         // Toggle outlives the key release. A vanished portal cannot
         // deliver the next press, so stop only this listener's own capture.
-        if let Some(id) = owned {
-            if let Err(message) =
-                crate::dictation::stop_if_current(&worker, &worker.state::<AppState>(), id)
-            {
-                let _ = worker.emit("hotkey-error", message);
-            }
-        }
         drop(session);
         let mut active = lock(&BINDING);
         if active.take_if(|b| b.path == path).is_some() {
             *lock(&STARTUP_ERROR) = true;
             drop(active);
+            if let Some(id) = lock(&owned).take() {
+                if let Err(message) =
+                    crate::dictation::stop_if_current(&worker, &worker.state::<AppState>(), id)
+                {
+                    let _ = worker.emit("hotkey-error", message);
+                }
+            }
             let _ = worker.emit_to("main", "linux-input-changed", ());
         }
     });
@@ -593,7 +595,7 @@ pub fn send_paste(
     if let Some(session) = keyboard {
         let v = wayland_v(app)
             .ok_or_else(|| t("Не удалось определить клавишу вставки. Проверьте раскладку."))?;
-        let valid = || matches() && wayland_v(app) == Some(v) && lock(&KEYBOARD).current(&session);
+        let valid = || wayland_v(app) == Some(v) && matches() && lock(&KEYBOARD).current(&session);
         match tauri::async_runtime::block_on(session.paste(auto_submit, v, valid)) {
             Ok(()) => return Ok(()),
             Err(portal::KeyError::Changed) => {

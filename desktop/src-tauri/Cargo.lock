@@ -4529,6 +4529,7 @@ dependencies = [
  "gdk",
  "gio",
  "gtk-layer-shell",
+ "image",
  "keyring",
  "libc",
  "libloading 0.8.9",

@@ -55,14 +55,6 @@ fn confirm(expected: &Stamp, current: Result<Stamp, String>) -> Result<(), Write
 // An unsupported or interrupted transfer can look like missing content.
 // Clear on restore only if there really was no owner before the paste.
 fn no_selection() -> bool {
-    if crate::linux_input::wayland() {
-        use wl_clipboard_rs::paste::{get_mime_types, ClipboardType, Error, Seat};
-        match get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
-            Err(Error::ClipboardEmpty) => return true,
-            Err(Error::MissingProtocol { .. }) => (),
-            _ => return false,
-        }
-    }
     use x11rb::protocol::xproto::ConnectionExt;
     let Ok((conn, _)) = x11rb::connect(None) else {
         return false;
@@ -79,12 +71,116 @@ fn no_selection() -> bool {
     owner() == Some(x11rb::NONE)
 }
 
+// An owner can keep a Wayland data pipe open forever. Stop the read
+// itself so that the next dictation can acquire the reader permit.
+fn read_pipe(mut pipe: impl std::io::Read + std::os::fd::AsRawFd) -> std::io::Result<Vec<u8>> {
+    use std::{
+        io,
+        time::{Duration, Instant},
+    };
+    let deadline = Instant::now() + Duration::from_millis(220);
+    let mut fd = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 16384];
+    loop {
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as i32;
+        // SAFETY: this reader exclusively owns the pipe, and fd lives through poll.
+        if wait == 0 || unsafe { libc::poll(&mut fd, 1, wait) } <= 0 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let count = pipe.read(&mut chunk)?;
+        if count == 0 {
+            return Ok(bytes);
+        }
+        if bytes.len() + count > 64 * 1024 * 1024 {
+            return Err(io::Error::other("clipboard too large"));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+}
+
+fn wayland_snapshot(text_only: bool) -> Result<Option<Snapshot>, String> {
+    use wl_clipboard_rs::paste::{
+        get_contents, get_mime_types, ClipboardType, Error, MimeType, Seat,
+    };
+    let types = match get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
+        Err(Error::ClipboardEmpty) => return Ok(Some(Snapshot::Empty)),
+        Err(Error::MissingProtocol { .. }) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(types) => types,
+    };
+    let mime = [
+        "text/plain;charset=utf-8",
+        "text/plain;charset=UTF-8",
+        "UTF8_STRING",
+        "text/plain",
+        "image/png",
+    ]
+    .into_iter()
+    .find(|mime| types.contains(*mime) && (!text_only || *mime != "image/png"))
+    .ok_or("unsupported clipboard format")?;
+    let (pipe, _) = get_contents(
+        ClipboardType::Regular,
+        Seat::Unspecified,
+        MimeType::Specific(mime),
+    )
+    .map_err(|e| e.to_string())?;
+    let bytes = read_pipe(pipe).map_err(|e| e.to_string())?;
+    if mime == "image/png" {
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?
+            .into_rgba8();
+        return Ok(Some(Snapshot::Image {
+            width: image.width(),
+            height: image.height(),
+            rgba: image.into_raw(),
+        }));
+    }
+    Ok(Some(Snapshot::Text(
+        String::from_utf8(bytes).map_err(|e| e.to_string())?,
+    )))
+}
+
+#[test]
+fn wayland_pipe_deadline_does_not_depend_on_the_writer_closing() {
+    use std::{io::Write, os::unix::net::UnixStream};
+    let (mut owner, reader) = UnixStream::pair().unwrap();
+    owner.write_all(b"partial").unwrap();
+    assert_eq!(
+        read_pipe(reader).unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    let (mut owner, reader) = UnixStream::pair().unwrap();
+    owner.write_all(b"next").unwrap();
+    drop(owner);
+    assert_eq!(read_pipe(reader).unwrap(), b"next");
+}
+
+pub(crate) fn matches(text: &str) -> bool {
+    read_content(true).is_ok_and(|s| matches!(s.as_ref(),Snapshot::Text(current) if current==text))
+}
+
 fn read_snapshot() -> Result<Arc<Snapshot>, String> {
-    bounded_read(|| {
+    read_content(false)
+}
+
+fn read_content(text_only: bool) -> Result<Arc<Snapshot>, String> {
+    bounded_read(move || {
+        if crate::linux_input::wayland() {
+            if let Some(snapshot) = wayland_snapshot(text_only)? {
+                return Ok(Arc::new(snapshot));
+            }
+        }
         let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
         match clipboard.get_text() {
             Ok(text) => return Ok(Arc::new(Snapshot::Text(text))),
-            Err(ContentNotAvailable) => (),
+            Err(ContentNotAvailable) if !text_only => (),
             Err(e) => return Err(e.to_string()),
         }
         match clipboard.get_image() {

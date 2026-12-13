@@ -611,16 +611,7 @@ pub(crate) fn bounded_read<T: Send + 'static>(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn linux_matches(text: &str) -> bool {
-    bounded_read(|| {
-        arboard::Clipboard::new()
-            .and_then(|mut c| c.get_text())
-            .map_err(|e| e.to_string())
-    })
-    .as_deref()
-    .ok()
-        == Some(text)
-}
+pub(crate) use crate::clipboard_preserve::linux_matches;
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
