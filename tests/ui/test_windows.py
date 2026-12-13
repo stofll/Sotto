@@ -622,6 +622,27 @@ def test_original_glow_colors_and_full_width_processing(
         expect(beam).to_have_count(0)
 
 
+@pytest.mark.parametrize("command,label", [
+    ("copy_history_entry", "Копировать"),
+    ("open_history_entry", "Открыть в истории"),
+])
+def test_late_answer_action_cannot_hide_new_recording(app, page, command, label):
+    ui = app("overlay")
+    ui.emit("overlay-state", {"state": "late", "entry_id": 41})
+    ui.queue(command, {"hold": True})
+    before = len(ui.calls("hide"))
+    page.get_by_role("button", name=label, exact=True).click()
+    page.wait_for_function("c => window.__sottoTest.pending(c)", arg=command)
+    page.wait_for_function(
+        "n => window.__sottoTest.calls.filter(c => c.command === 'hide').length > n",
+        arg=before,
+    )
+    ui.emit("recording-started", 42)
+    ui.settle(command, result=True)
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
+    assert len(ui.calls("hide")) == before + 1
+
+
 def test_overlay_late_answer_note_copies_and_opens_the_entry(app, page):
     ui = app("overlay")
     overlay = page.get_by_test_id("overlay")
