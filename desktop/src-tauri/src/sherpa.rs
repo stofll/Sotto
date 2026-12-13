@@ -15,9 +15,82 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod gigaam;
 #[cfg(any(windows, target_os = "macos"))]
+pub(crate) use gigaam::export_ort;
+#[cfg(any(windows, target_os = "macos"))]
 pub use gigaam::runtime_path as gigaam_runtime_path;
 mod qwen3;
 mod stitching;
+
+/// Only used by GigaAM CTC, whose offline streams have no prompt or language
+/// conditioning. The microphone buffer is append-only within a session.
+pub(crate) struct EarlyFragments {
+    model: String,
+    offset: usize,
+    detector: crate::vad::FragmentDetector,
+    completed: Vec<(std::ops::Range<usize>, String)>,
+    failed: bool,
+}
+
+impl EarlyFragments {
+    pub(crate) fn new(model: String) -> Self {
+        Self {
+            model,
+            offset: 0,
+            detector: Default::default(),
+            completed: Vec::new(),
+            failed: false,
+        }
+    }
+
+    pub(crate) fn next_start(&self, model: &str) -> Option<usize> {
+        (!self.failed && self.model == model)
+            .then(|| self.offset + self.completed.last().map_or(0, |(range, _)| range.end))
+    }
+
+    pub(crate) fn matches_offset(&self, offset: usize) -> bool {
+        self.offset == offset
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        start: usize,
+        samples: &[f32],
+        trim: bool,
+        cancelled: impl Fn() -> bool,
+        decode: impl FnOnce(&[f32]) -> Result<String, String>,
+    ) {
+        if start == 0 && trim {
+            let Some(offset) = crate::vad::leading_trim(samples, &cancelled) else {
+                self.failed = true;
+                return;
+            };
+            if offset > 0 {
+                // Wait for a complete window starting at the first kept sample.
+                self.offset = offset;
+                return;
+            }
+        }
+        let Some(len) = self.detector.advance(samples, cancelled) else {
+            return;
+        };
+        // A failed speculative decode must not fail the dictation or move
+        // the detector forward a second time over the same samples.
+        self.failed = true;
+        if let Ok(text) = decode(&samples[..len]) {
+            let relative = start - self.offset;
+            self.completed.push((relative..relative + len, text));
+            self.failed = false;
+        }
+    }
+
+    pub(crate) fn for_model(&self, model: &str) -> &[(std::ops::Range<usize>, String)] {
+        if self.model == model {
+            &self.completed
+        } else {
+            &[]
+        }
+    }
+}
 
 #[cfg(any(windows, target_os = "macos"))]
 use std::marker::PhantomData;
@@ -83,8 +156,96 @@ fn path_string(path: &Path) -> Result<String, String> {
     Ok(path)
 }
 
+/// Sherpa reads CPU options while constructing the recognizer. Keep the
+/// file private and alive through creation, never in the models directory.
+#[cfg(any(windows, target_os = "macos"))]
+fn cpu_options(
+    provider: &mut Option<String>,
+    cached: bool,
+    limit_spinning: bool,
+) -> Result<Option<tempfile::NamedTempFile>, String> {
+    use std::io::Write;
+    let limit_spinning = cfg!(windows) && limit_spinning;
+    if !cached && !limit_spinning {
+        return Ok(None);
+    }
+    let mut options = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    if cached {
+        options
+            .write_all(
+                concat!(
+                    "GraphOptimizationLevel=0\n",
+                    "SessionConfig.session.use_memory_mapped_ort_model=1\n",
+                    "SessionConfig.session.use_ort_model_bytes_for_initializers=1\n",
+                )
+                .as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    if limit_spinning {
+        options
+            .write_all(b"SessionConfig.session.intra_op.spin_duration_us=100\n")
+            .map_err(|e| e.to_string())?;
+    }
+    *provider = Some(format!(
+        "cpu:{}",
+        options.path().to_str().ok_or("Invalid options path")?
+    ));
+    Ok(Some(options))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn optional_cpu_options(
+    provider: &mut Option<String>,
+    limit_spinning: bool,
+) -> Option<tempfile::NamedTempFile> {
+    cpu_options(provider, false, limit_spinning).unwrap_or_else(|_| {
+        log::warn!("custom CPU options unavailable, using default settings");
+        None
+    })
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 impl OfflineRecognizer {
+    // Idle ONNX pools compete with whichever graph is currently decoding.
+    // Moonshine only showed a consistent gain with the full eight workers.
+    fn limit_spinning(engine: crate::model::ModelEngine, threads: i32) -> bool {
+        use crate::model::ModelEngine;
+        match engine {
+            ModelEngine::SherpaNemoTransducer => threads > 1,
+            ModelEngine::SherpaMoonshine => threads == 8,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn cached(
+        graph: &Path,
+        files: &crate::model::BundleFiles,
+        threads: i32,
+        engine: crate::model::ModelEngine,
+    ) -> Result<Self, String> {
+        use crate::model::{ArtifactRole as R, ModelEngine};
+        // The exporter links a separate Sherpa build. Use the same decoder
+        // and feature extraction here as for the original catalog bundle.
+        let (mut model, features) = match engine {
+            ModelEngine::SherpaNemoCtc => (
+                Self::nemo_ctc_config(graph, files.path(R::Tokens)?, threads)?,
+                None,
+            ),
+            ModelEngine::SherpaNemoTransducer => (
+                Self::catalog_transducer_config(engine, files, graph, threads)?,
+                Some((16_000, 80)),
+            ),
+            _ => return Err("CACHE_UNSUPPORTED".into()),
+        };
+        let _options = cpu_options(
+            &mut model.provider,
+            true,
+            Self::limit_spinning(engine, threads),
+        )?;
+        Self::create(model, features)
+    }
+
     /// The single entry point for every sherpa family: the engine picks the
     /// constructor, file roles arrive from the manifest. Neither the engine
     /// thread nor the catalog knows how many graphs a given family consists of.
@@ -101,13 +262,9 @@ impl OfflineRecognizer {
             ModelEngine::SherpaNemoCtc => {
                 Self::nemo_ctc(files.path(R::Model)?, files.path(R::Tokens)?, num_threads)
             }
-            ModelEngine::SherpaTransducer => Self::transducer(
-                files.path(R::Encoder)?,
-                files.path(R::Decoder)?,
-                files.path(R::Joiner)?,
-                files.path(R::Tokens)?,
-                num_threads,
-            ),
+            ModelEngine::SherpaTransducer | ModelEngine::SherpaNemoTransducer => {
+                Self::open_transducer(engine, files, num_threads, None)
+            }
             ModelEngine::SherpaCanary => Self::canary(
                 files.path(R::Encoder)?,
                 files.path(R::Decoder)?,
@@ -179,7 +336,7 @@ impl OfflineRecognizer {
         num_threads: i32,
     ) -> Result<Self, String> {
         check_threads(num_threads)?;
-        let model_config = sherpa_onnx::OfflineModelConfig {
+        let mut model_config = sherpa_onnx::OfflineModelConfig {
             moonshine: sherpa_onnx::OfflineMoonshineModelConfig {
                 preprocessor: Some(path_string(preprocessor_path)?),
                 encoder: Some(path_string(encoder_path)?),
@@ -191,6 +348,10 @@ impl OfflineRecognizer {
             },
             ..common_model_config(path_string(tokens_path)?, num_threads)
         };
+        let _options = optional_cpu_options(
+            &mut model_config.provider,
+            Self::limit_spinning(crate::model::ModelEngine::SherpaMoonshine, num_threads),
+        );
         Self::create(model_config, None)
     }
 
@@ -240,14 +401,24 @@ impl OfflineRecognizer {
         tokens_path: &Path,
         num_threads: i32,
     ) -> Result<Self, String> {
+        Self::create(
+            Self::nemo_ctc_config(model_path, tokens_path, num_threads)?,
+            None,
+        )
+    }
+
+    fn nemo_ctc_config(
+        model_path: &Path,
+        tokens_path: &Path,
+        num_threads: i32,
+    ) -> Result<sherpa_onnx::OfflineModelConfig, String> {
         check_threads(num_threads)?;
-        let model_config = sherpa_onnx::OfflineModelConfig {
+        Ok(sherpa_onnx::OfflineModelConfig {
             nemo_ctc: sherpa_onnx::OfflineNemoEncDecCtcModelConfig {
                 model: Some(path_string(model_path)?),
             },
             ..common_model_config(path_string(tokens_path)?, num_threads)
-        };
-        Self::create(model_config, None)
+        })
     }
 
     fn qwen3(files: &crate::model::BundleFiles, num_threads: i32) -> Result<Self, String> {
@@ -283,13 +454,47 @@ impl OfflineRecognizer {
         Self::create(model_config, Some((16_000, 128)))
     }
 
-    /// NeMo transducer (Parakeet TDT): three graphs — encoder, decoder and
-    /// joiner — over the shared token table.
-    ///
-    /// `model_type` stays unset on purpose so sherpa-onnx reads the variant
-    /// out of the encoder's ONNX metadata. Spelling it as `"transducer"`,
-    /// which is what the wrapper crates default to, would mis-decode a TDT
-    /// graph: those emit a duration alongside every symbol.
+    /// An explicit family avoids opening the entire encoder for type detection.
+    /// The NeMo decoder still reads the TDT flag and feature dimensions itself.
+    pub fn open_transducer(
+        engine: crate::model::ModelEngine,
+        files: &crate::model::BundleFiles,
+        num_threads: i32,
+        beam_size: Option<i32>,
+    ) -> Result<Self, String> {
+        let graph = files.path(crate::model::ArtifactRole::Encoder)?;
+        let mut config = Self::catalog_transducer_config(engine, files, graph, num_threads)?;
+        let _options = optional_cpu_options(
+            &mut config.provider,
+            Self::limit_spinning(engine, num_threads),
+        );
+        Self::create_with_beam(config, Some((16_000, 80)), beam_size)
+    }
+
+    fn catalog_transducer_config(
+        engine: crate::model::ModelEngine,
+        files: &crate::model::BundleFiles,
+        graph: &Path,
+        num_threads: i32,
+    ) -> Result<sherpa_onnx::OfflineModelConfig, String> {
+        use crate::model::{ArtifactRole as R, ModelEngine};
+        let model_type = match engine {
+            ModelEngine::SherpaTransducer => "transducer",
+            ModelEngine::SherpaNemoTransducer => "nemo_transducer",
+            _ => return Err("SHERPA_WRONG_ENGINE: expected an offline transducer".into()),
+        };
+        let mut config = Self::transducer_config(
+            graph,
+            files.path(R::Decoder)?,
+            files.path(R::Joiner)?,
+            files.path(R::Tokens)?,
+            num_threads,
+        )?;
+        config.model_type = Some(model_type.into());
+        Ok(config)
+    }
+
+    /// Raw paths lack a catalog family, so let Sherpa inspect the encoder.
     pub fn transducer(
         encoder_path: &Path,
         decoder_path: &Path,
@@ -316,21 +521,32 @@ impl OfflineRecognizer {
         num_threads: i32,
         beam_size: Option<i32>,
     ) -> Result<Self, String> {
-        if beam_size.is_some_and(|size| !(1..=8).contains(&size)) {
-            return Err("SHERPA_INVALID_BEAM: beam size must be in 1..=8".into());
-        }
+        let config = Self::transducer_config(
+            encoder_path,
+            decoder_path,
+            joiner_path,
+            tokens_path,
+            num_threads,
+        )?;
+        Self::create_with_beam(config, Some((16_000, 80)), beam_size)
+    }
+
+    fn transducer_config(
+        encoder_path: &Path,
+        decoder_path: &Path,
+        joiner_path: &Path,
+        tokens_path: &Path,
+        num_threads: i32,
+    ) -> Result<sherpa_onnx::OfflineModelConfig, String> {
         check_threads(num_threads)?;
-        let model_config = sherpa_onnx::OfflineModelConfig {
+        Ok(sherpa_onnx::OfflineModelConfig {
             transducer: sherpa_onnx::OfflineTransducerModelConfig {
                 encoder: Some(path_string(encoder_path)?),
                 decoder: Some(path_string(decoder_path)?),
                 joiner: Some(path_string(joiner_path)?),
             },
             ..common_model_config(path_string(tokens_path)?, num_threads)
-        };
-        // Zipformer defaults to 80 bins. NeMo overrides this from feat_dim
-        // metadata (128 for Parakeet TDT/Ultra) in the pinned runtime.
-        Self::create_with_beam(model_config, Some((16_000, 80)), beam_size)
+        })
     }
 
     /// # Panics
@@ -347,6 +563,9 @@ impl OfflineRecognizer {
         feat_config: Option<(i32, i32)>,
         beam_size: Option<i32>,
     ) -> Result<Self, String> {
+        if beam_size.is_some_and(|size| !(1..=8).contains(&size)) {
+            return Err("SHERPA_INVALID_BEAM: beam size must be in 1..=8".into());
+        }
         let qwen3 = model_config.qwen3_asr.conv_frontend.is_some();
         let mut config = sherpa_onnx::OfflineRecognizerConfig {
             model_config,
@@ -583,6 +802,85 @@ impl OfflineRecognizer {
 mod tests {
     use super::*;
 
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn offline_session_settings_preserve_cache_mapping_and_expire_after_open() {
+        use crate::model::ModelEngine::{
+            SherpaMoonshine, SherpaNemoCtc, SherpaNemoTransducer, SherpaTransducer,
+        };
+        for (engine, threads, cached, limit) in [
+            (SherpaNemoTransducer, 8, false, true),
+            (SherpaNemoTransducer, 8, true, true),
+            (SherpaNemoTransducer, 1, false, false),
+            (SherpaTransducer, 8, false, false),
+            (SherpaNemoCtc, 8, true, false),
+            (SherpaNemoCtc, 8, false, false),
+            (SherpaMoonshine, 8, false, true),
+            (SherpaMoonshine, 4, false, false),
+        ] {
+            let mut model = common_model_config("tokens.txt".into(), threads);
+            let options = cpu_options(
+                &mut model.provider,
+                cached,
+                OfflineRecognizer::limit_spinning(engine, threads),
+            )
+            .unwrap();
+            let provider = model.provider.as_deref().unwrap();
+            let limit = cfg!(windows) && limit;
+            if !cached && !limit {
+                assert!(options.is_none());
+                assert_eq!(provider, "cpu");
+                continue;
+            }
+            let path = Path::new(provider.strip_prefix("cpu:").unwrap());
+            let settings = std::fs::read_to_string(path).unwrap();
+            assert_eq!(
+                settings
+                    .lines()
+                    .any(|s| s == "SessionConfig.session.intra_op.spin_duration_us=100"),
+                limit
+            );
+            assert_eq!(
+                settings
+                    .lines()
+                    .any(|s| s == "SessionConfig.session.use_memory_mapped_ort_model=1"),
+                cached
+            );
+            assert_eq!(
+                settings.lines().any(|s| s == "GraphOptimizationLevel=0"),
+                cached
+            );
+            drop(options);
+            assert!(!path.exists());
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn streaming_cpu_options_are_specific_to_nemotron() {
+        for (name, threads, limit) in [
+            ("nemotron-streaming", 8, true),
+            ("nemotron-streaming", 4, true),
+            ("nemotron-streaming", 2, false),
+            ("parakeet-streaming-en", 8, false),
+            ("zipformer-ru-streaming", 8, false),
+        ] {
+            let mut provider = Some(PROVIDER_CPU.to_string());
+            let file = OnlineRecognizer::session_options(&mut provider, name, threads);
+            if cfg!(windows) && limit {
+                let path = file.unwrap();
+                assert_eq!(provider.unwrap(), format!("cpu:{}", path.path().display()));
+                assert_eq!(
+                    std::fs::read_to_string(path.path()).unwrap(),
+                    "SessionConfig.session.intra_op.spin_duration_us=100\n"
+                );
+            } else {
+                assert!(file.is_none());
+                assert_eq!(provider.as_deref(), Some("cpu"));
+            }
+        }
+    }
+
     #[test]
     fn recognized_text_removes_unknown_tokens_without_stripping_user_markup() {
         for (input, expected) in [
@@ -606,6 +904,7 @@ mod tests {
             &audio,
             false,
             crate::vad::FRAGMENT_SECONDS,
+            &[],
             || false,
             |fragment| {
                 assert!(fragment.len() <= 25 * 16_000);
@@ -623,6 +922,7 @@ mod tests {
             &audio,
             false,
             crate::vad::FRAGMENT_SECONDS,
+            &[],
             || true,
             |_| {
                 decoded = true;
@@ -698,6 +998,83 @@ mod tests {
         assert!(result.unwrap_err().contains("cancelled"));
         assert!(!decoded);
         assert_eq!(checks.get(), 12);
+    }
+
+    #[test]
+    fn early_ctc_reuses_only_the_same_cut_and_still_checks_the_seam() {
+        let audio = vec![0.0; 31 * 16_000];
+        let mut early = EarlyFragments::new("gigaam-v4".into());
+        early.prepare(0, &audio, false, || false, |_| Ok("Остались новые".into()));
+        assert!(early.for_model("gigaam-v3").is_empty());
+        let first = early.next_start("gigaam-v4").unwrap();
+        assert!(first > 0);
+        let prepared = early.for_model("gigaam-v4");
+        let mut calls = Vec::new();
+        let result = transcribe_segments(
+            &audio,
+            true,
+            crate::vad::FRAGMENT_SECONDS,
+            prepared,
+            || false,
+            |part| {
+                calls.push(part.len());
+                Ok(if calls.len() == 1 {
+                    "Записи для проверки."
+                } else {
+                    "Остались новые записи для проверки"
+                }
+                .into())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, "Остались новые записи для проверки.");
+        assert_eq!(calls, [audio.len() - first, 8 * 16_000]);
+
+        // Trimming the tail can turn the recording back into one utterance.
+        let shorter = &audio[..24 * 16_000];
+        let result = transcribe_segments(
+            shorter,
+            true,
+            crate::vad::FRAGMENT_SECONDS,
+            prepared,
+            || false,
+            |part| {
+                assert_eq!(part.len(), shorter.len());
+                Ok("Целая фраза".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(result, "Целая фраза");
+    }
+
+    #[test]
+    fn early_failure_retries_on_stop_and_cancellation_does_not_decode() {
+        let audio = vec![0.0; 26 * 16_000];
+        let mut early = EarlyFragments::new("gigaam-v4".into());
+        early.prepare(0, &audio, false, || true, |_| panic!("cancelled"));
+        early.prepare(
+            0,
+            &audio,
+            false,
+            || false,
+            |_| Err("synthetic failure".into()),
+        );
+        assert!(early.next_start("gigaam-v4").is_none());
+        let mut seen = 0;
+        let result = transcribe_segments(
+            &audio,
+            true,
+            crate::vad::FRAGMENT_SECONDS,
+            early.for_model("gigaam-v4"),
+            || false,
+            |part| {
+                seen += part.len();
+                Ok("да".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, audio.len());
+        assert_eq!(result, "да да");
     }
 
     #[test]
@@ -834,24 +1211,33 @@ impl std::fmt::Debug for OnlineRecognizer {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl OnlineRecognizer {
-    pub fn streaming_transducer(
-        encoder_path: &Path,
-        decoder_path: &Path,
-        joiner_path: &Path,
-        tokens_path: &Path,
+    fn session_options(
+        provider: &mut Option<String>,
+        id: &str,
+        threads: i32,
+    ) -> Option<tempfile::NamedTempFile> {
+        optional_cpu_options(
+            provider,
+            id == "nemotron-streaming" && matches!(threads, 4 | 8),
+        )
+    }
+
+    fn streaming_transducer(
+        files: &crate::model::BundleFiles,
         num_threads: i32,
     ) -> Result<Self, String> {
+        use crate::model::ArtifactRole as R;
         check_threads(num_threads)?;
-        let config = sherpa_onnx::OnlineRecognizerConfig {
+        let mut config = sherpa_onnx::OnlineRecognizerConfig {
             // The default feature config is the 16 kHz, 80-dim log-mel front
             // end every streaming zipformer export expects.
             model_config: sherpa_onnx::OnlineModelConfig {
                 transducer: sherpa_onnx::OnlineTransducerModelConfig {
-                    encoder: Some(path_string(encoder_path)?),
-                    decoder: Some(path_string(decoder_path)?),
-                    joiner: Some(path_string(joiner_path)?),
+                    encoder: Some(path_string(files.path(R::Encoder)?)?),
+                    decoder: Some(path_string(files.path(R::Decoder)?)?),
+                    joiner: Some(path_string(files.path(R::Joiner)?)?),
                 },
-                tokens: Some(path_string(tokens_path)?),
+                tokens: Some(path_string(files.path(R::Tokens)?)?),
                 num_threads,
                 debug: false,
                 provider: Some(PROVIDER_CPU.to_string()),
@@ -865,6 +1251,11 @@ impl OnlineRecognizer {
             ..Default::default()
         };
 
+        let _options = Self::session_options(
+            &mut config.model_config.provider,
+            files.public_id,
+            num_threads,
+        );
         let recognizer = sherpa_onnx::OnlineRecognizer::create(&config)
             .ok_or_else(|| "SHERPA_CREATE_FAILED: online recognizer returned null".to_string())?;
         let stream = recognizer.create_stream();
@@ -1006,11 +1397,8 @@ pub struct OnlineRecognizer;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 impl OnlineRecognizer {
-    pub fn streaming_transducer(
-        _encoder_path: &std::path::Path,
-        _decoder_path: &std::path::Path,
-        _joiner_path: &std::path::Path,
-        _tokens_path: &std::path::Path,
+    fn streaming_transducer(
+        _files: &crate::model::BundleFiles,
         _num_threads: i32,
     ) -> Result<Self, String> {
         Err(UNSUPPORTED.to_string())
@@ -1078,6 +1466,7 @@ impl SherpaRecognizer {
             samples,
             false,
             fragment_seconds,
+            &[],
             cancelled,
             |fragment| match self {
                 Self::Offline(recognizer) => recognizer.transcribe_with_context(
@@ -1101,9 +1490,23 @@ impl SherpaRecognizer {
         samples: &[f32],
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
-        transcribe_gigaam_segments(samples, cancelled, |fragment| {
-            self.transcribe(16_000, fragment)
-        })
+        self.finish_gigaam(samples, &[], cancelled)
+    }
+
+    pub(crate) fn finish_gigaam(
+        &mut self,
+        samples: &[f32],
+        prepared: &[(std::ops::Range<usize>, String)],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String, String> {
+        transcribe_segments(
+            samples,
+            true,
+            crate::vad::FRAGMENT_SECONDS,
+            prepared,
+            cancelled,
+            |fragment| self.transcribe(16_000, fragment),
+        )
     }
 
     pub fn open(
@@ -1111,13 +1514,9 @@ impl SherpaRecognizer {
         files: &crate::model::BundleFiles,
         num_threads: i32,
     ) -> Result<Self, String> {
-        use crate::model::{ArtifactRole as R, ModelEngine};
-        if engine == ModelEngine::SherpaStreamingTransducer {
+        if engine.is_streaming() {
             return Ok(Self::Online(OnlineRecognizer::streaming_transducer(
-                files.path(R::Encoder)?,
-                files.path(R::Decoder)?,
-                files.path(R::Joiner)?,
-                files.path(R::Tokens)?,
+                files,
                 num_threads,
             )?));
         }
@@ -1200,6 +1599,7 @@ impl SherpaRecognizer {
     }
 }
 
+#[cfg(test)]
 fn transcribe_gigaam_segments(
     samples: &[f32],
     cancelled: impl Fn() -> bool,
@@ -1209,6 +1609,7 @@ fn transcribe_gigaam_segments(
         samples,
         true,
         crate::vad::FRAGMENT_SECONDS,
+        &[],
         cancelled,
         decode,
     )
@@ -1218,6 +1619,7 @@ fn transcribe_segments(
     samples: &[f32],
     recover_boundary: bool,
     fragment_seconds: usize,
+    prepared: &[(std::ops::Range<usize>, String)],
     cancelled: impl Fn() -> bool,
     mut decode: impl FnMut(&[f32]) -> Result<String, String>,
 ) -> Result<String, String> {
@@ -1228,11 +1630,14 @@ fn transcribe_segments(
     let ranges = crate::vad::recognition_segments_unless(samples, fragment_seconds, &cancelled)
         .ok_or_else(cancel_error)?;
     let mut text = String::new();
-    for range in ranges {
+    for (index, range) in ranges.into_iter().enumerate() {
         if cancelled() {
             return Err(cancel_error());
         }
-        let fragment = decode(&samples[range.clone()])?;
+        let fragment = match prepared.get(index) {
+            Some((prior, text)) if *prior == range => text.clone(),
+            _ => decode(&samples[range.clone()])?,
+        };
         if cancelled() {
             return Err(cancel_error());
         }

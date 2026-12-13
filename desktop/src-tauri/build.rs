@@ -45,6 +45,7 @@ const APP_COMMANDS: &[&str] = &[
     "install_update",
     "list_microphones",
     "list_models",
+    "model_cache_action",
     "model_assessments",
     "get_runtime_status",
     "download_model",

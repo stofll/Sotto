@@ -54,6 +54,7 @@ mod late_answer;
 mod macos_cli;
 pub mod mic_test;
 pub mod model;
+mod model_cache;
 pub mod model_download;
 pub mod model_performance;
 pub mod mutex_recover;
@@ -465,6 +466,49 @@ pub(crate) async fn load_model_into_engine(
     result
 }
 
+pub(crate) struct CaptureRestore {
+    model: String,
+    opened: tokio::sync::oneshot::Sender<()>,
+}
+
+impl CaptureRestore {
+    fn confirm(self, config: &Value) -> Option<String> {
+        if startup_model(config) != Some(self.model.as_str()) {
+            return None;
+        }
+        self.opened.send(()).ok().map(|()| self.model)
+    }
+}
+
+/// Let the engine check the bundle while the audio worker opens the device.
+/// No file access or waiting on the audio thread. An unavailable queue or
+/// a missed handoff leaves the ordinary post-start restore in place.
+pub(crate) fn begin_capture_restore(
+    state: &AppState,
+    session_id: u64,
+    config: &Value,
+) -> Option<CaptureRestore> {
+    let name = startup_model(config)?;
+    if crate::mutex_recover::lock(&state.engine_current_model).is_some()
+        || !crate::model::model_engine(name).ok()?.is_sherpa()
+    {
+        return None;
+    }
+    let (opened, ready) = tokio::sync::oneshot::channel();
+    state
+        .engine_cmd_tx
+        .try_send(crate::whisper::EngineCommand::PrepareRestore {
+            session_id,
+            name: name.to_owned(),
+            ready,
+        })
+        .ok()?;
+    Some(CaptureRestore {
+        model: name.to_owned(),
+        opened,
+    })
+}
+
 /// Queue a restore before any preview or transcription commands can follow.
 /// Verification and loading run on the engine thread, in queue order; capture
 /// only does cheap metadata checks. Returns the model that will handle audio,
@@ -874,10 +918,8 @@ pub(crate) fn spawn_level_emitter(app: &AppHandle, recorder: Arc<crate::audio::A
                         // Read before measuring: a recording started after
                         // the read measures short, so the id can only name
                         // the recording being measured or an older one.
-                        let session_id = app
-                            .state::<AppState>()
-                            .current_session_id
-                            .load(Ordering::Acquire);
+                        let state = app.state::<AppState>();
+                        let session_id = state.current_session_id.load(Ordering::Acquire);
                         let recorded = recorder.recorded_seconds();
                         match recording_limit(recorded, warned, limit_minutes) {
                             RecordingLimit::Within => {}
@@ -896,8 +938,20 @@ pub(crate) fn spawn_level_emitter(app: &AppHandle, recorder: Arc<crate::audio::A
                                 log::info!(
                                     "recording limit reached after {recorded:.0}s, stopping"
                                 );
-                                let state = app.state::<AppState>();
                                 let _ = dictation::stop_if_current(&app, &state, session_id);
+                            }
+                        }
+                        if !limited && recorded > crate::vad::FRAGMENT_SECONDS as f64 {
+                            if let Some(cfg) = config
+                                .as_ref()
+                                .map(crate::config::Config::as_value)
+                                .filter(|cfg| !crate::config::cloud_pipeline(cfg))
+                            {
+                                state.queue_completed_fragment(
+                                    session_id,
+                                    recorded,
+                                    crate::vad::enabled(cfg),
+                                );
                             }
                         }
                     }
@@ -1192,16 +1246,24 @@ pub(crate) fn build_dictation_command(
 ///
 /// Called by `dictation::start` once the recorder is running, for the global
 /// hotkey path (`hotkey::hotkey_do_start`).
-pub(crate) fn on_recording_started(app: &AppHandle) {
+pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureRestore>) {
+    let state = app.state::<AppState>();
+    let session_id = state.dictation_id();
+    let config = crate::config::Config::load(app).ok();
+    let model = config.as_ref().and_then(|cfg| {
+        if state.is_cancelled(session_id) {
+            return None;
+        }
+        restore
+            .and_then(|pending| pending.confirm(cfg.as_value()))
+            .or_else(|| restore_model_for_config(&state, cfg.as_value()))
+    });
     crate::sounds::play(app, crate::sounds::Cue::Start);
     // Ducking skips our own audio session, so the cue stays audible even
     // though it is still playing when this lands.
-    if let Ok(cfg) = crate::config::Config::load(app) {
+    if let Some(cfg) = config {
         crate::output_volume::duck(cfg.as_value());
     }
-    let state = app.state::<AppState>();
-    let model = restore_unloaded_model(app, &state);
-    let session_id = state.dictation_id();
     let armed = start_live_preview(&state, session_id, model.as_deref());
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
@@ -1831,6 +1893,7 @@ pub fn run() {
             updater::install_update,
             audio::list_microphones,
             model::list_models,
+            model_cache::model_cache_action,
             model_performance::model_assessments,
             get_runtime_status,
             // Model lifecycle.

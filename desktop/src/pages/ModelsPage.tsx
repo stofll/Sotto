@@ -9,6 +9,7 @@ import { useAnchoredMenu } from "../components/anchoredMenu";
 import type { ConfigResult, ModelInfo } from "../bridge/types";
 import { t } from "../i18n";
 import { ModelActionOverlays, useModelActions } from "./modelActions";
+import { formatFileSize } from "./fileSize";
 import { downloadSpaceText } from "./modelAssessment";
 import { ModelMeters } from "./ModelMeters";
 import { useModelAssessments } from "./useModelAssessments";
@@ -145,6 +146,7 @@ export function ModelsPage({ models, config, onConfigChanged, onModelsChanged }:
                     onSelect={() => actions.requestSelect(model)}
                     onDownload={() => void actions.startDownload(model)}
                     onDelete={() => actions.requestDelete(model)}
+                    onCache={() => actions.requestCache(model)}
                   />
                 ))}
               </div>
@@ -166,10 +168,18 @@ export function ModelsPage({ models, config, onConfigChanged, onModelsChanged }:
  * noticeably quieter than the first — otherwise "delete" ends up one stray click
  * away from "select".
  */
-function CardMenu({ busy, onDelete }: { busy: boolean; onDelete: () => void }) {
+function CardMenu({ busy, onDelete, cache, onCache }: {
+  busy: boolean;
+  onDelete: () => void;
+  cache: ModelInfo["load_cache"];
+  onCache: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const { menuRef, style } = useAnchoredMenu(open, anchorRef, 160, "end");
+  const { menuRef, style, placed } = useAnchoredMenu(open, anchorRef, 160, "end");
+  useEffect(() => {
+    if (open && placed) menuRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [menuRef, open, placed]);
   useOutsideClose(open, anchorRef, () => setOpen(false), menuRef);
   return (
     // A click on the menu must not reach the card: the card is all one
@@ -187,9 +197,20 @@ function CardMenu({ busy, onDelete }: { busy: boolean; onDelete: () => void }) {
         {busy ? <span className="mini-spinner"/> : <Icon name="more" size={15}/>}
       </button>
       {open && createPortal((
-        <div className="custom-select__menu card-menu" role="menu" ref={menuRef} style={style}>
+        <div className={`custom-select__menu ${cache ? "row-menu__list" : "card-menu"}`} role="menu" ref={menuRef} style={style}>
+          {cache && (
+            <button type="button" className="custom-select__option" role="menuitem"
+              onClick={() => { setOpen(false); onCache(); }}>
+              <Icon name="spark" size={13}/>
+              <span className="custom-select__text"><span className="custom-select__label">
+                {cache.state === "absent" ? t("Подготовить кэш") :
+                  cache.state === "preparing" ? t("Отменить подготовку") : t("Удалить кэш")}
+              </span></span>
+            </button>
+          )}
           <button
             className="custom-select__option card-menu__item--danger"
+            disabled={cache?.state === "preparing"}
             type="button"
             role="menuitem"
             onClick={() => { setOpen(false); onDelete(); }}
@@ -203,7 +224,7 @@ function CardMenu({ busy, onDelete }: { busy: boolean; onDelete: () => void }) {
   );
 }
 
-function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDelete }: {
+function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDelete, onCache }: {
   model: ModelInfo;
   assessment?: ModelAssessment;
   active: boolean;
@@ -211,6 +232,7 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
   onSelect: () => void;
   onDownload: () => void;
   onDelete: () => void;
+  onCache: () => void;
 }) {
   const installed = model.downloaded || model.local;
   const insufficient = !installed && !busy && assessment?.download?.insufficient;
@@ -266,7 +288,7 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
         {/* A user's own file is deleted from here too. What differs is not the
             presence of a button but that the app cannot download it again —
             which is what the confirmation says. */}
-        {installed && <CardMenu busy={busy} onDelete={onDelete}/>}
+        {installed && <CardMenu busy={busy} onDelete={onDelete} cache={model.load_cache} onCache={onCache}/>}
       </div>
 
       {/* The model's properties on one line and in one form: language and
@@ -295,6 +317,14 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
         <Hint asChild ifClipped text={metadata}><span className="model-card2__meta">
           {metadata}
         </span></Hint>
+        {installed && model.load_cache && model.load_cache.state !== "absent" && (
+          <Hint asChild text={formatFileSize(model.load_cache.bytes)}>
+            <span className="model-card2__state model-card2__state--own">
+              {model.load_cache.state === "ready" ? t("Кэш") :
+                model.load_cache.state === "invalid" ? t("Кэш устарел") : t("Подготовка…")}
+            </span>
+          </Hint>
+        )}
         {/* Downloading is the only button on the card: everything else is done
             by clicking the card itself. One icon instead of a word: labelling
             the single action means spending a row on the obvious. */}

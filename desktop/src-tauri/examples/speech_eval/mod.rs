@@ -294,16 +294,8 @@ fn open_sherpa(
     if let Some(size) = beam_size {
         #[cfg(any(windows, target_os = "macos"))]
         {
-            use model::ArtifactRole as R;
             return Ok(sherpa::SherpaRecognizer::Offline(
-                sherpa::OfflineRecognizer::transducer_with_beam(
-                    files.path(R::Encoder)?,
-                    files.path(R::Decoder)?,
-                    files.path(R::Joiner)?,
-                    files.path(R::Tokens)?,
-                    threads,
-                    Some(size),
-                )?,
+                sherpa::OfflineRecognizer::open_transducer(engine, files, threads, Some(size))?,
             ));
         }
         #[cfg(not(any(windows, target_os = "macos")))]

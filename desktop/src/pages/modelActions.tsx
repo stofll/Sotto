@@ -7,6 +7,7 @@ import { Hint } from "../components/Hint";
 import type { ConfigResult, ModelInfo } from "../bridge/types";
 import { t } from "../i18n";
 import { loadThenPersistModel } from "./modelSelection";
+import { formatFileSize } from "./fileSize";
 import { downloadToastCopy, fallbackLanguage, type DownloadProgressEvent } from "./modelCatalog";
 
 export type ModelOperationStatus = {
@@ -56,6 +57,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
   const [status, setStatus] = useState<ModelOperationStatus | null>(null);
   const [pendingDownload, setPendingDownload] = useState<ModelInfo | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ModelInfo | null>(null);
+  const [pendingCache, setPendingCache] = useState<ModelInfo | null>(null);
   const [pendingSelect, setPendingSelect] = useState<ModelInfo | null>(null);
   const toastDismissTimer = useRef<number | null>(null);
   const toastRemoveTimer = useRef<number | null>(null);
@@ -116,16 +118,17 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
   // Esc closes the confirmation. `useOutsideClose` is no help here: by the time
   // the modal is shown the menu is already closed and its listener removed.
   useEffect(() => {
-    if (!pendingDownload && !pendingDelete && !pendingSelect) return;
+    if (!pendingDownload && !pendingDelete && !pendingSelect && !pendingCache) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       setPendingDownload(null);
       setPendingDelete(null);
       setPendingSelect(null);
+      setPendingCache(null);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [pendingDownload, pendingDelete, pendingSelect]);
+  }, [pendingDownload, pendingDelete, pendingSelect, pendingCache]);
 
   // For a monolingual model the language is pinned to its own by the same patch
   // that saves the model itself: a separate write would leave a window in which
@@ -193,6 +196,48 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
   function requestDelete(model: ModelInfo) {
     onBeforeDialog?.();
     setPendingDelete(model);
+  }
+
+  function requestCache(model: ModelInfo) {
+    if (model.load_cache?.state === "preparing") {
+      void changeCache(model, "cancel");
+    } else {
+      setPendingCache(model);
+    }
+  }
+
+  async function changeCache(model: ModelInfo, action: "prepare" | "remove" | "cancel") {
+    setPendingCache(null);
+    if (action === "prepare") {
+      onModelsChanged(models.map((item) => item.id === model.id && item.load_cache
+        ? { ...item, load_cache: { ...item.load_cache, state: "preparing" } } : item));
+    }
+    showStatus({ kind: "loading", detail: model.label, text: action === "prepare"
+      ? t("Подготавливаю кэш…") : action === "cancel" ? t("Отменяю…") : t("Удаляю кэш…") });
+    try {
+      await invoke("model_cache_action", { model: model.id, action });
+      if (action === "cancel") {
+        showStatus({ kind: "info", text: t("Отменяю…"), detail: model.label }, 5000);
+      } else {
+        showStatus({ kind: "ok", detail: model.label, text: action === "prepare"
+          ? t("Кэш готов. Он включится при следующей загрузке модели.") : t("Кэш удалён") }, 5000);
+      }
+    } catch (error) {
+      const code = error instanceof Error ? error.message : String(error);
+      const text = code === "CACHE_CANCELLED" ? t("Подготовка отменена")
+        : code === "CACHE_SPACE" ? t("Не хватает места")
+        : code === "CACHE_BUSY" ? t("Дождитесь завершения другой операции и повторите попытку.")
+        : code === "CACHE_ORIGINAL" ? t("Файлы модели не прошли проверку. Скачайте модель заново.")
+        : action === "remove" ? t("Не удалось удалить кэш. Повторите попытку после выгрузки модели.")
+        : t("Не удалось подготовить кэш. Попробуйте ещё раз.");
+      showStatus({ kind: code === "CACHE_CANCELLED" ? "info" : "error", text, detail: model.label }, 8000);
+    } finally {
+      try {
+        onModelsChanged(await invoke<ModelInfo[]>("list_models"));
+      } catch {
+        showStatus({ kind: "error", text: t("Не удалось обновить список моделей.") }, 8000);
+      }
+    }
   }
 
   async function deleteModel(model: ModelInfo) {
@@ -282,6 +327,10 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
     isBusy: (id: string) => downloading.includes(id) || activeDownloads.includes(id) || deleting.includes(id),
     pendingDownload,
     pendingDelete,
+    pendingCache,
+    setPendingCache,
+    requestCache,
+    changeCache,
     setPendingDownload,
     setPendingDelete,
     selectModel,
@@ -303,6 +352,10 @@ export type ModelActions = ReturnType<typeof useModelActions>;
  * caller does not care where in the markup it places this.
  */
 export function ModelActionOverlays({ actions }: { actions: ModelActions }) {
+  const { pendingCache, setPendingCache, changeCache } = actions;
+  const cache = pendingCache?.load_cache;
+  const prepare = cache?.state === "absent";
+  const cacheTitle = prepare ? t("Подготовить кэш") : t("Удалить кэш");
   const { status, dismissStatus, cancelDownload, pendingDownload, pendingDelete, pendingSelect, setPendingDownload, setPendingDelete, setPendingSelect, startDownload, deleteModel, selectModel } = actions;
   return (
     <>
@@ -349,7 +402,26 @@ export function ModelActionOverlays({ actions }: { actions: ModelActions }) {
           )}
         </div>
       ), document.body)}
-      {/* None of these three questions carries a close cross: «Отмена» beside
+      {pendingCache && cache && createPortal((
+        <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setPendingCache(null); }}>
+          <div className="modal modal--ask" role="dialog" aria-modal="true" aria-label={cacheTitle}>
+            <div className="modal__head"><h2>{cacheTitle}</h2></div>
+            <div className="modal__body">
+              <p>{prepare
+                ? t("Для ускорения загрузки «{p0}» Sotto создаст локальный кэш. Он займёт около {p1} на диске и начнёт работать при следующей загрузке модели.", { p0: pendingCache.label, p1: formatFileSize(cache.bytes) })
+                : t("Удалить кэш «{p0}» ({p1})? Сама модель останется на диске.", { p0: pendingCache.label, p1: formatFileSize(cache.bytes) })}</p>
+              {cache.insufficient && <p role="alert">{t("Не хватает места")}</p>}
+              {cache.state === "invalid" && <p>{t("Sotto использует оригинал. После удаления можно подготовить кэш заново.")}</p>}
+            </div>
+            <div className="modal__foot">
+              <button className="btn btn--primary" type="button" disabled={cache.insufficient}
+                onClick={() => void changeCache(pendingCache, prepare ? "prepare" : "remove")}>{cacheTitle}</button>
+              <button className="btn btn--ghost" type="button" autoFocus onClick={() => setPendingCache(null)}>{t("Отмена")}</button>
+            </div>
+          </div>
+        </div>
+      ), document.body)}
+      {/* None of these questions carries a close cross: «Отмена» beside
           the confirming button is the same answer, and two controls for one
           answer is a choice without a difference. */}
       {pendingDownload && createPortal((

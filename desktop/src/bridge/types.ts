@@ -391,6 +391,12 @@ export interface ModelInfo {
   streaming?: boolean;
   /** Weight quantisation: `q8_0`, `int8`, `f16`. Empty for a foreign file. */
   quantization?: string | null;
+  /** Only installed bundles with a supported local graph expose cache actions. */
+  load_cache?: {
+    state: "absent" | "preparing" | "ready" | "invalid";
+    bytes: number;
+    insufficient: boolean;
+  };
 }
 
 export interface ApiKeyInfo {

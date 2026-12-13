@@ -243,7 +243,7 @@ jobs:
           workspaces: |
             desktop/src-tauri -> target
             desktop/setup/src-tauri -> target
-          key: ggml-baseline-${{ hashFiles('.cargo/config.toml', 'scripts/ggml-baseline.cmake') }}
+          key: ggml-baseline-${{ hashFiles('.cargo/config.toml', 'scripts/ggml-baseline.cmake', 'scripts/whisper-first-window.cmake', 'scripts/whisper-vulkan.cmake') }}
           cache-on-failure: false
           # Only main writes (a Prepare Release call runs on main too and saves
           # under the same key); see the note on the triggers above. A pull

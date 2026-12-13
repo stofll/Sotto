@@ -6,6 +6,7 @@
 //! that has claimed final delivery can no longer turn into a cancel.
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -168,6 +169,7 @@ impl Dispatcher {
     }
 
     async fn deliver(&self, session_id: u64, inference: InferenceResult) {
+        let recognized = Instant::now();
         // The engine completion and the overlay cancel are independent async
         // events. Do not even enter formatting/LLM when the cancel won the race.
         if self.state.is_cancelled(session_id) {
@@ -231,9 +233,13 @@ impl Dispatcher {
             return;
         }
 
+        let ready = Instant::now();
         let config = crate::config::Config::load(&self.app).ok();
         let paste = PendingPaste {
             session_id,
+            recognized,
+            ready,
+            inference_ms: inference.inference_time_ms,
             text: processed.final_text.clone(),
             // Whether the LLM fell back to the local text is only known now,
             // so the overlay's warning rides along with the paste rather than
@@ -386,7 +392,27 @@ impl Dispatcher {
             // Measured on the text that is actually going in: `whisper-done`
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
-            match crate::clipboard::deliver(app.clone(), &paste.text, delivery, history_saved) {
+            let result =
+                crate::clipboard::deliver(app.clone(), &paste.text, delivery, history_saved);
+            let delivered = Instant::now();
+            if let Some(stop) = state.stop_requested(session_id) {
+                let mode = if delivery.auto_paste {
+                    "paste"
+                } else if delivery.history_only() {
+                    "history"
+                } else {
+                    "copy"
+                };
+                log::info!(
+                    "dictation timing: session={session_id} recognized_ms={} inference_ms={} ready_ms={} delivered_ms={} mode={mode} ok={}",
+                    paste.recognized.duration_since(stop).as_millis(),
+                    paste.inference_ms,
+                    paste.ready.duration_since(stop).as_millis(),
+                    delivered.duration_since(stop).as_millis(),
+                    result.is_ok(),
+                );
+            }
+            match result {
                 Ok(()) if history_only_unsaved => {
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
                     let _ = app.emit(
@@ -439,7 +465,7 @@ impl Dispatcher {
             }
             log::info!(
                 "delivery timing: session={session_id} queue_ms={queue_ms} paste_ms={}",
-                started.elapsed().as_millis()
+                delivered.duration_since(started).as_millis()
             );
             dictation::finish(&state, session_id);
         };
@@ -468,6 +494,9 @@ impl Dispatcher {
 /// What the delivery thread needs once the text is final.
 struct PendingPaste {
     session_id: u64,
+    recognized: Instant,
+    ready: Instant,
+    inference_ms: u64,
     text: String,
     ai: Option<serde_json::Value>,
     telemetry: DictationTelemetry,

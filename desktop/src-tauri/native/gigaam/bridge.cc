@@ -1,11 +1,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <string>
 
 #include "sherpa-onnx/csrc/offline-recognizer-gigaam-impl.h"
 #include "sherpa-onnx/csrc/offline-recognizer-impl.h"
+#include "onnxruntime_cxx_api.h"
 
 #ifdef _WIN32
 #define SOTTO_EXPORT __declspec(dllexport)
@@ -25,6 +27,33 @@ void ReportError(char *buffer, size_t size, const char *message) noexcept {
 }
 
 }  // namespace
+
+// Export only the heavy graph. Giving every session in a transducer the
+// same output path would overwrite the encoder with the decoder or joiner.
+extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  try {
+    Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(threads);
+    options.SetInterOpNumThreads(threads);
+    options.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
+    options.SetOptimizedModelFilePath(std::filesystem::u8path(output).c_str());
+    {
+      Ort::Session session(env, std::filesystem::u8path(input).c_str(), options);
+    }
+    // Reject a truncated or unsupported export before Sherpa sees the graph.
+    Ort::SessionOptions check;
+    check.SetIntraOpNumThreads(threads);
+    check.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    check.AddConfigEntry("session.use_memory_mapped_ort_model", "1");
+    check.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
+    Ort::Session probe(env, std::filesystem::u8path(output).c_str(), check);
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
 
 extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
     const char *encoder, const char *advance, const char *tokenizer,

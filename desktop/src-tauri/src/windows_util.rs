@@ -129,15 +129,15 @@ pub fn clear_captured_hwnd() {
 
 /// Restore the dictation target without injecting Alt, which activates menu
 /// access keys in editors such as Notepad. Refuse to paste into another app
-/// when Windows denies the foreground request.
-pub fn force_focus(hwnd: HWND) -> Result<(), String> {
+/// when Windows denies the foreground request. Returns whether focus changed.
+fn force_focus(hwnd: HWND) -> Result<bool, String> {
     // SAFETY: Win32 validates these opaque handles; no pointers are dereferenced.
     unsafe {
         if hwnd == 0 || IsWindow(hwnd) == 0 {
             return Err("paste target no longer exists".into());
         }
         if GetForegroundWindow() == hwnd {
-            return Ok(());
+            return Ok(false);
         }
         SetForegroundWindow(hwnd);
         if GetForegroundWindow() != hwnd {
@@ -146,7 +146,25 @@ pub fn force_focus(hwnd: HWND) -> Result<(), String> {
             return Err("could not restore paste target focus".into());
         }
     }
+    Ok(true)
+}
+
+pub fn prepare_paste_target(hwnd: HWND, clipboard_confirmed: bool) -> Result<(), String> {
+    let restored = force_focus(hwnd)?;
+    let released = release_stuck_modifiers();
+    if needs_paste_delay(clipboard_confirmed, restored, released) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Focus may have moved again while the input queue was settling.
+    // SAFETY: this only queries the foreground window handle.
+    if unsafe { GetForegroundWindow() } != hwnd {
+        return Err("paste target lost focus".into());
+    }
     Ok(())
+}
+
+fn needs_paste_delay(clipboard_confirmed: bool, restored: bool, released: bool) -> bool {
+    !clipboard_confirmed || restored || released
 }
 
 /// `V`. Hardcoded rather than imported because windows-sys does not
@@ -293,7 +311,7 @@ pub fn send_ctrl_v_keybd_event() -> Result<(), String> {
     Ok(())
 }
 
-/// Synthesize a key-up event for every modifier VK in `MODIFIER_VKS`.
+/// Release held modifiers and report whether any key-up events were queued.
 ///
 /// Rationale: if the user is holding (say) Shift when a paste failure
 /// cancels mid-flight, Shift stays "logically down" in the OS. Without
@@ -301,7 +319,8 @@ pub fn send_ctrl_v_keybd_event() -> Result<(), String> {
 /// catastrophic UX bug. Iterating every modifier VK guarantees none
 /// remain stuck regardless of which side of the keyboard the user was
 /// pressing.
-pub fn release_stuck_modifiers() -> Result<(), String> {
+pub fn release_stuck_modifiers() -> bool {
+    let mut released = false;
     // SAFETY: `keybd_event` takes scalars only — see
     // `send_ctrl_v_keybd_event`.
     unsafe {
@@ -309,10 +328,11 @@ pub fn release_stuck_modifiers() -> Result<(), String> {
             // Do not send unsolicited Alt releases to the target menu.
             if GetAsyncKeyState(vk as i32) < 0 {
                 keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+                released = true;
             }
         }
     }
-    Ok(())
+    released
 }
 
 /// Synthesize a `WM_PASTE` message targeted at `hwnd`. This is Strategy 3
@@ -440,6 +460,20 @@ pub fn clipboard_contains(expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_paste_into_an_unchanged_target_can_skip_settling() {
+        assert!(!needs_paste_delay(true, false, false));
+        assert!(needs_paste_delay(false, false, false));
+        assert!(needs_paste_delay(true, true, false));
+        assert!(needs_paste_delay(true, false, true));
+        assert!(needs_paste_delay(true, true, true));
+    }
+
+    #[test]
+    fn a_missing_paste_target_is_rejected_even_with_confirmed_text() {
+        assert!(prepare_paste_target(0, true).is_err());
+    }
 
     /// Regression guard: a refactor that drops any modifier VK from
     /// `MODIFIER_VKS` would leave that key "stuck" on the user's

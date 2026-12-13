@@ -102,6 +102,90 @@ def test_delete_model_updates_catalog(app, page):
     expect(page.get_by_role("dialog", name="Скачать модель?")).to_be_visible()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("locale", ["ru", "en"])
+def test_load_cache_is_opt_in_and_independent_of_model_selection(app, page, theme, locale):
+    models, _ = catalog()
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
+    model.update(downloaded=True, load_cache={"state": "absent", "bytes": 612266760, "insufficient": False})
+    ui = app(config={"theme": theme, "ui_language": locale}, models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("model-parakeet-ultra")
+    menu = card.locator(".model-card2__more")
+    create = "Подготовить кэш" if locale == "ru" else "Prepare cache"
+    remove = "Удалить кэш" if locale == "ru" else "Remove cache"
+    menu.press("Enter")
+    item = page.get_by_role("menuitem", name=create)
+    expect(item).to_be_visible(timeout=2500)
+    item.press("Enter")
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text("583.9")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert not ui.calls("model_cache_action")
+    menu.click()
+    item.click()
+    dialog.get_by_role("button", name=create).click()
+    expect(card).to_contain_text("Кэш" if locale == "ru" else "Cached")
+    menu.click()
+    page.get_by_role("menuitem", name=remove).click()
+    dialog.get_by_role("button", name=remove).click()
+    menu.click()
+    expect(item).to_be_visible()
+    assert not ui.calls("delete_model")
+    assert not ui.calls("set_model")
+
+
+def test_cache_insufficient_space_and_unsupported_model(app, page):
+    models, _ = catalog()
+    for model in models:
+        model["downloaded"] = True
+        if model["id"] == "parakeet-ultra":
+            model["load_cache"] = {"state": "absent", "bytes": 612266760, "insufficient": True}
+    ui = app(models=models)
+    ui.nav("models")
+    page.get_by_test_id("model-tiny").locator(".model-card2__more").click()
+    expect(page.get_by_role("menuitem", name="Подготовить кэш")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.get_by_test_id("model-parakeet-ultra").locator(".model-card2__more").click()
+    page.get_by_role("menuitem", name="Подготовить кэш").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("alert")).to_have_text("Не хватает места")
+    expect(dialog.get_by_role("button", name="Подготовить кэш")).to_be_disabled()
+    assert not ui.calls("model_cache_action")
+
+
+def test_cache_error_cancel_and_retry(app, page):
+    models, _ = catalog()
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
+    model.update(downloaded=True, load_cache={"state": "absent", "bytes": 612266760, "insufficient": False})
+    ui = app(models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("model-parakeet-ultra")
+    menu = card.locator(".model-card2__more")
+
+    def prepare():
+        menu.click()
+        page.get_by_role("menuitem", name="Подготовить кэш").click()
+        page.get_by_role("dialog").get_by_role("button", name="Подготовить кэш").click()
+
+    ui.queue("model_cache_action", {"error": "CACHE_EXPORT"}, {"hold": True})
+    prepare()
+    expect(page.get_by_role("alert")).to_contain_text("Не удалось подготовить кэш")
+    prepare()
+    expect(card).to_contain_text("Подготовка…")
+    menu.click()
+    expect(page.get_by_role("menuitem", name="Удалить", exact=True)).to_be_disabled()
+    page.get_by_role("menuitem", name="Отменить подготовку").click()
+    ui.settle("model_cache_action", error="CACHE_CANCELLED")
+    expect(card).not_to_contain_text("Подготовка…")
+    prepare()
+    expect(card).to_contain_text("Кэш")
+    assert [call["args"]["action"] for call in ui.calls("model_cache_action")] == [
+        "prepare", "prepare", "cancel", "prepare"
+    ]
+
+
 def test_no_model_banner_navigates_to_catalog(app, page):
     app(
         models=[

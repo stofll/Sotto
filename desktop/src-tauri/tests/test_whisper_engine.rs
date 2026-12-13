@@ -128,6 +128,17 @@ fn channels_accept_all_engine_event_variants() {
 #[tokio::test]
 #[ignore = "downloads approximately 75 MB of verified Whisper weights and a speech fixture"]
 async fn whisper_download_load_and_recognize_speech() {
+    check_whisper_speech(false).await;
+}
+
+#[cfg(any(feature = "gpu-vulkan", feature = "gpu-metal"))]
+#[tokio::test]
+#[ignore = "requests GPU acceleration and downloads verified Whisper tiny weights and speech"]
+async fn whisper_gpu_recognize_speech() {
+    check_whisper_speech(true).await;
+}
+
+async fn check_whisper_speech(use_gpu: bool) {
     use sotto_lib::model_download::{download_spec_to_dir, DownloadSpec};
     use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -154,7 +165,7 @@ async fn whisper_download_load_and_recognize_speech() {
     let context = WhisperContext::new_with_params(
         path.to_str().unwrap(),
         WhisperContextParameters {
-            use_gpu: false,
+            use_gpu,
             ..Default::default()
         },
     )
@@ -171,13 +182,32 @@ async fn whisper_download_load_and_recognize_speech() {
     };
     // A cancel stops `full()` early, and the state still serves the next run.
     let cancel = AtomicBool::new(true);
-    let mut aborted = params();
-    // SAFETY: `cancel` outlives the `full()` call below.
-    unsafe { sotto_lib::whisper::abort_when(&mut aborted, &cancel) };
-    assert!(
-        state.full(aborted, &speech).is_err(),
-        "a cancelled full() reported success"
+    for language in ["en", "auto"] {
+        let mut aborted = params();
+        aborted.set_language(Some(language));
+        // SAFETY: `cancel` outlives the `full()` call below.
+        unsafe { sotto_lib::whisper::abort_when(&mut aborted, &cancel) };
+        assert!(
+            state.full(aborted, &speech).is_err(),
+            "a cancelled full() reported success"
+        );
+    }
+    // A progress callback retains the upstream encode path. Automatic
+    // detection must agree on both the language and transcription.
+    let mut reference = params();
+    reference.set_language(Some("auto"));
+    reference.set_progress_callback_safe(|_: i32| {});
+    let expected =
+        sotto_lib::whisper::run_whisper(&mut state, reference, &speech, || false).unwrap();
+    let language = state.full_lang_id_from_state().unwrap();
+    assert!(!expected.is_empty());
+    let mut automatic = params();
+    automatic.set_language(Some("auto"));
+    assert_eq!(
+        sotto_lib::whisper::run_whisper(&mut state, automatic, &speech, || false).unwrap(),
+        expected
     );
+    assert_eq!(state.full_lang_id_from_state().unwrap(), language);
     // Reusing a state must not leak the previous recognition into the next one.
     for _ in 0..2 {
         let text =

@@ -680,7 +680,7 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
         public_id: "parakeet-ultra",
         directory_name: "parakeet-ultra",
         artifacts: PARAKEET_ULTRA_ARTIFACTS,
-        engine: ModelEngine::SherpaTransducer,
+        engine: ModelEngine::SherpaNemoTransducer,
         family: "Parakeet",
         languages: Some(PARAKEET_V3_LANGUAGES),
         label: "Parakeet Ultra",
@@ -872,7 +872,7 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
         public_id: "parakeet-tdt-v2-en",
         directory_name: "parakeet-tdt-v2-en",
         artifacts: PARAKEET_TDT_V2_EN_ARTIFACTS,
-        engine: ModelEngine::SherpaTransducer,
+        engine: ModelEngine::SherpaNemoTransducer,
         family: "Parakeet",
         languages: Some(&["en"]),
         label: "Parakeet TDT v2",
@@ -884,7 +884,7 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
         public_id: "parakeet-tdt-v3",
         directory_name: "parakeet-tdt-v3",
         artifacts: PARAKEET_TDT_V3_ARTIFACTS,
-        engine: ModelEngine::SherpaTransducer,
+        engine: ModelEngine::SherpaNemoTransducer,
         family: "Parakeet",
         languages: Some(PARAKEET_V3_LANGUAGES),
         label: "Parakeet TDT v3",
@@ -1176,6 +1176,9 @@ pub struct ModelInfo {
     /// Weight quantisation: `q8_0`, `int8`, `f16`. `None` means unknown, which
     /// happens only for a foreign file from the models folder.
     pub quantization: Option<String>,
+    #[cfg(desktop)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_cache: Option<crate::model_cache::CacheInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1183,6 +1186,7 @@ pub enum ModelEngine {
     Whisper,
     SherpaNemoCtc,
     SherpaTransducer,
+    SherpaNemoTransducer,
     SherpaCanary,
     SherpaMoonshine,
     SherpaSenseVoice,
@@ -1223,7 +1227,9 @@ impl ModelEngine {
             Self::SherpaNemoCtc | Self::SherpaSenseVoice | Self::SherpaOmnilingualCtc => {
                 &[ArtifactRole::Model, ArtifactRole::Tokens]
             }
-            Self::SherpaTransducer => &[
+            Self::SherpaTransducer
+            | Self::SherpaNemoTransducer
+            | Self::SherpaStreamingTransducer => &[
                 ArtifactRole::Encoder,
                 ArtifactRole::Decoder,
                 ArtifactRole::Joiner,
@@ -1249,12 +1255,6 @@ impl ModelEngine {
                 ArtifactRole::TokenizerMerges,
                 ArtifactRole::TokenizerConfig,
             ],
-            Self::SherpaStreamingTransducer => &[
-                ArtifactRole::Encoder,
-                ArtifactRole::Decoder,
-                ArtifactRole::Joiner,
-                ArtifactRole::Tokens,
-            ],
         }
     }
 }
@@ -1277,11 +1277,14 @@ pub enum ModelLoadSpec {
 
 /// Paths to a bundle's files, laid out by role.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BundleFiles(Vec<(ArtifactRole, PathBuf)>);
+pub struct BundleFiles {
+    pub(crate) public_id: &'static str,
+    paths: Vec<(ArtifactRole, PathBuf)>,
+}
 
 impl BundleFiles {
     pub fn path(&self, role: ArtifactRole) -> Result<&Path, String> {
-        self.0
+        self.paths
             .iter()
             .find(|(candidate, _)| *candidate == role)
             .map(|(_, path)| path.as_path())
@@ -1477,7 +1480,10 @@ pub fn model_load_spec(model_id: &str, use_gpu: bool) -> Result<ModelLoadSpec, S
     }
     Ok(ModelLoadSpec::Sherpa {
         engine,
-        files: BundleFiles(files),
+        files: BundleFiles {
+            public_id: entry.public_id,
+            paths: files,
+        },
     })
 }
 
@@ -1688,21 +1694,7 @@ fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(),
             metadata.len()
         ));
     }
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| format!("MODEL_OPEN_FAILED: {}: {error}", path.display()))?;
-    use std::io::Read;
-    let mut hasher = sha2::Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| format!("MODEL_READ_FAILED: {}: {error}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = file_digest(path)?;
     if !actual.eq_ignore_ascii_case(sha256) {
         return Err(format!(
             "MODEL_SHA256_MISMATCH: {} expected {}, got {}",
@@ -1712,6 +1704,26 @@ fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(),
         ));
     }
     Ok(())
+}
+
+#[cfg(desktop)]
+pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("MODEL_OPEN_FAILED: {}: {error}", path.display()))?;
+    use std::io::Read;
+    let mut hasher = sha2::Sha256::new();
+    // Keep large sequential reads off the engine thread's stack.
+    let mut buffer = vec![0_u8; 256 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("MODEL_READ_FAILED: {}: {error}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Verify an existing closed-registry bundle and remove it when it is
@@ -1796,6 +1808,7 @@ pub fn quantization_of(file_name: &str) -> Option<&'static str> {
 pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<ModelInfo> {
     let selected = normalize_model_id(selected).unwrap_or(selected);
     let catalogue = MODELS.iter().map(|model| ModelInfo {
+        load_cache: None,
         id: model.id.to_string(),
         label: model.label.to_string(),
         size: model.size.to_string(),
@@ -1823,6 +1836,7 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
         ),
     });
     let bundles = BUNDLE_MODEL_MANIFEST.iter().map(|model| ModelInfo {
+        load_cache: crate::model_cache::info(model),
         id: model.public_id.to_string(),
         label: model.label.to_string(),
         size: model.size.to_string(),
@@ -1851,6 +1865,7 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
     });
     let local = discover_local_models().into_iter().map(|(stem, bytes)| {
         ModelInfo {
+            load_cache: None,
             id: stem.clone(),
             label: local_model_label(&stem).to_string(),
             size: human_size(bytes),
@@ -1902,7 +1917,7 @@ pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
     if model_engine(model_id)?.is_sherpa() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
-        return remove_bundle_path(&path);
+        return crate::model_cache::delete_bundle(entry, &path);
     }
     let path = model_path(model_id)?;
     if !path.exists() {
@@ -2234,10 +2249,29 @@ mod tests {
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
+    fn offline_transducers_distinguish_nemo_from_zipformer_before_loading() {
+        let zipformer = model_engine("zipformer-ru").unwrap();
+        let nemo = model_engine("parakeet-ultra").unwrap();
+        assert_ne!(nemo, zipformer);
+        for id in ["parakeet-tdt-v2-en", "parakeet-tdt-v3"] {
+            assert_eq!(model_engine(id).unwrap(), nemo, "{id}");
+        }
+        assert_eq!(nemo.required_roles(), zipformer.required_roles());
+        assert!(!nemo.is_streaming() && !zipformer.is_streaming());
+        assert!(model_engine("parakeet-streaming-en")
+            .unwrap()
+            .is_streaming());
+        assert!(model_engine("zipformer-ru-streaming")
+            .unwrap()
+            .is_streaming());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
     fn parakeet_is_a_multilingual_transducer_bundle() {
         assert_eq!(
             model_engine("parakeet-tdt-v3").unwrap(),
-            ModelEngine::SherpaTransducer
+            ModelEngine::SherpaNemoTransducer
         );
         // A multilingual model must not inherit GigaAM's language restriction:
         // with it an English dictation would be rejected.
@@ -2330,7 +2364,7 @@ mod tests {
         let ModelLoadSpec::Sherpa { engine, files } = spec else {
             panic!("the transducer did not load as sherpa: {spec:?}");
         };
-        assert_eq!(engine, ModelEngine::SherpaTransducer);
+        assert_eq!(engine, ModelEngine::SherpaNemoTransducer);
         // The names are literals rather than fetched via `artifact_named`:
         // checking a function against itself would pass even with roles swapped.
         let name =
@@ -2575,6 +2609,21 @@ mod tests {
 
     /// sha256("hello") — the reference for the tests below.
     const HELLO_SHA: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+    #[test]
+    fn artifact_digest_includes_full_blocks_and_a_partial_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("artifact.bin");
+        let mut bytes = vec![0x5a; 512 * 1024 + 17];
+        let expected = format!("{:x}", sha2::Sha256::digest(&bytes));
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(verify_artifact(&path, bytes.len() as u64, &expected).is_ok());
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(verify_artifact(&path, bytes.len() as u64, &expected)
+            .unwrap_err()
+            .contains("SHA256_MISMATCH"));
+    }
 
     #[test]
     fn an_artifact_that_matches_is_accepted() {

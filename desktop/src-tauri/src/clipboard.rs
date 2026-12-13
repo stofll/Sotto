@@ -560,7 +560,7 @@ fn send_paste(app: &AppHandle, text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use crate::windows_util::{
-            clear_captured_hwnd, force_focus, get_captured_hwnd, release_stuck_modifiers,
+            clear_captured_hwnd, get_captured_hwnd, prepare_paste_target, release_stuck_modifiers,
             send_ctrl_v_sendinput,
         };
         let _ = app;
@@ -579,16 +579,15 @@ fn send_paste(app: &AppHandle, text: &str) -> Result<(), String> {
         // target receives whatever the user copied previously. Not being
         // able to confirm it is not a reason to abort: the read can fail
         // purely because another process holds the clipboard open.
-        if !wait_for_clipboard_write(&windows_clipboard_text(text), 200) {
+        let confirmed = wait_for_clipboard_write(&windows_clipboard_text(text), 200);
+        if !confirmed {
             log::warn!("clipboard write unconfirmed after 200ms, pasting anyway");
         }
 
-        if let Err(error) = force_focus(h) {
+        if let Err(error) = prepare_paste_target(h, confirmed) {
             clear_captured_hwnd();
             return Err(error);
         }
-        let _ = release_stuck_modifiers();
-        std::thread::sleep(std::time::Duration::from_millis(20));
 
         // Strategy 1: raw-VK SendInput. NOT enigo — see
         // `send_ctrl_v_sendinput` for why enigo cannot do this under a

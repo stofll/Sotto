@@ -3,6 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Default)]
+struct ActiveSession {
+    stop: Option<Instant>,
+    fragments: Option<Box<crate::sherpa::EarlyFragments>>,
+    fragment_pending: bool,
+}
 
 /// Application-level state machine (visible to UI via events).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +68,8 @@ pub struct AppState {
     /// terminal delivery path yet.  `current_session_id` alone is not enough:
     /// `dictation::stop` clears it before the audio worker finishes, which used
     /// to leave a cancellation click with no session it could claim.
-    pub active_sessions: Arc<Mutex<HashSet<u64>>>,
+    /// Only microphone sessions get a stop timestamp, removed on every exit.
+    active_sessions: Arc<Mutex<HashMap<u64, ActiveSession>>>,
     /// Sessions that have atomically entered final delivery (stats/history +
     /// paste).  Cancellation cannot overtake a session after this point; the
     /// claim is the linearization point between a user cancel and success.
@@ -170,7 +179,7 @@ impl AppState {
             dictation_session_id: Arc::new(AtomicU64::new(0)),
             capture_commands: Arc::new(Mutex::new(())),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
-            active_sessions: Arc::new(Mutex::new(HashSet::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
             committing_sessions: Arc::new(Mutex::new(HashSet::new())),
             cancelled_sessions: Arc::new(Mutex::new(HashSet::new())),
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
@@ -339,12 +348,76 @@ impl AppState {
     /// is still waiting for the audio worker.
     pub fn begin_session(&self, session_id: u64) {
         if session_id != 0 {
-            crate::mutex_recover::lock(&self.active_sessions).insert(session_id);
+            crate::mutex_recover::lock(&self.active_sessions)
+                .entry(session_id)
+                .or_default();
         }
     }
 
     pub fn is_session_active(&self, session_id: u64) -> bool {
-        crate::mutex_recover::lock(&self.active_sessions).contains(&session_id)
+        crate::mutex_recover::lock(&self.active_sessions).contains_key(&session_id)
+    }
+
+    pub(crate) fn mark_stop(&self, session_id: u64, requested: Instant) {
+        if let Some(session) =
+            crate::mutex_recover::lock(&self.active_sessions).get_mut(&session_id)
+        {
+            session.stop.get_or_insert(requested);
+        }
+    }
+
+    pub(crate) fn stop_requested(&self, session_id: u64) -> Option<Instant> {
+        crate::mutex_recover::lock(&self.active_sessions)
+            .get(&session_id)
+            .and_then(|session| session.stop)
+    }
+
+    pub(crate) fn queue_completed_fragment(&self, session_id: u64, seconds: f64, trim: bool) {
+        if !self.owns_dictation(session_id)
+            || !crate::preview_has_room(self.engine_cmd_tx.capacity())
+        {
+            return;
+        }
+        let Some(model) = crate::mutex_recover::lock(&self.engine_current_model).clone() else {
+            return;
+        };
+        if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
+        {
+            return;
+        }
+        let mut active = crate::mutex_recover::lock(&self.active_sessions);
+        let Some(session) = active.get_mut(&session_id) else {
+            return;
+        };
+        if session.fragment_pending || session.stop.is_some() {
+            return;
+        }
+        let start = session
+            .fragments
+            .as_ref()
+            .map_or(Some(0), |f| f.next_start(&model));
+        if start.is_some_and(|s| seconds * 16_000.0 >= (s + crate::vad::FRAGMENT_WINDOW) as f64) {
+            session.fragment_pending = self
+                .engine_cmd_tx
+                .try_send(crate::whisper::EngineCommand::PrepareFragment { session_id, trim })
+                .is_ok();
+        }
+    }
+
+    // The engine is the sole consumer. Never hold the session lock during a
+    // decode, and never bring back an already cancelled session on completion.
+    pub(crate) fn take_fragments(&self, id: u64) -> Option<Box<crate::sherpa::EarlyFragments>> {
+        crate::mutex_recover::lock(&self.active_sessions)
+            .get_mut(&id)?
+            .fragments
+            .take()
+    }
+
+    pub(crate) fn store_fragments(&self, id: u64, fragments: Box<crate::sherpa::EarlyFragments>) {
+        if let Some(session) = crate::mutex_recover::lock(&self.active_sessions).get_mut(&id) {
+            session.fragments = Some(fragments);
+            session.fragment_pending = false;
+        }
     }
 
     /// Claim the final delivery phase.  Cancellation and this claim use the
@@ -352,7 +425,7 @@ impl AppState {
     /// an async completion arrive together.
     pub fn begin_commit(&self, session_id: u64) -> bool {
         let active = crate::mutex_recover::lock(&self.active_sessions);
-        if !active.contains(&session_id) {
+        if !active.contains_key(&session_id) {
             return false;
         }
         let mut committing = crate::mutex_recover::lock(&self.committing_sessions);
@@ -391,7 +464,7 @@ impl AppState {
     /// already claimed the commit point.
     pub fn request_cancel(&self, session_id: u64) -> bool {
         let active = crate::mutex_recover::lock(&self.active_sessions);
-        if !active.contains(&session_id) {
+        if !active.contains_key(&session_id) {
             return false;
         }
         let committing = crate::mutex_recover::lock(&self.committing_sessions);
@@ -828,6 +901,132 @@ mod tests {
         assert!(state.claim_live_session(current));
         assert!(!state.claim_live_session(current));
         assert!(!state.claim_live_session(0));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn microphone_restore_is_optional_and_stays_ahead_of_the_final_audio() {
+        use crate::whisper::{capture_confirmed, EngineCommand};
+        let mut state = test_state();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        state.engine_cmd_tx = tx;
+        let id = state.try_begin_dictation().unwrap();
+        let local = serde_json::json!({"model":"parakeet-ultra"});
+        let cloud =
+            serde_json::json!({"model":"parakeet-ultra","ai_processing":{"pipeline_mode":"cloud"}});
+        for config in [serde_json::json!({"model":"tiny"}), cloud.clone()] {
+            assert!(crate::begin_capture_restore(&state, id, &config).is_none());
+        }
+        *state.engine_current_model.lock().unwrap() = Some("parakeet-ultra".into());
+        assert!(crate::begin_capture_restore(&state, id, &local).is_none());
+        *state.engine_current_model.lock().unwrap() = None;
+        assert!(rx.try_recv().is_err());
+
+        let pending = crate::begin_capture_restore(&state, id, &local).unwrap();
+        assert!(crate::begin_capture_restore(&state, id, &local).is_none());
+        // A very quick release already claimed capture, but still needs its restore.
+        assert!(state.claim_live_session(id));
+        assert!(state.owns_dictation(id));
+        assert_eq!(pending.confirm(&local).as_deref(), Some("parakeet-ultra"));
+        let EngineCommand::PrepareRestore {
+            session_id,
+            name,
+            ready,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected the restore first");
+        };
+        assert_eq!(session_id, id);
+        assert_eq!(name, "parakeet-ultra");
+        assert!(capture_confirmed(ready));
+        state.finish_session(id);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn abandoned_microphone_restore_never_authorizes_a_native_open() {
+        use crate::whisper::{capture_confirmed, EngineCommand};
+        let mut state = test_state();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        state.engine_cmd_tx = tx;
+        let id = state.try_begin_dictation().unwrap();
+        let local = serde_json::json!({"model":"gigaam-v4"});
+        let mut begin = || {
+            let pending = crate::begin_capture_restore(&state, id, &local).unwrap();
+            let EngineCommand::PrepareRestore { ready, .. } = rx.try_recv().unwrap() else {
+                panic!("unexpected command");
+            };
+            (pending, ready)
+        };
+        let (pending, ready) = begin();
+        drop(pending);
+        assert!(!capture_confirmed(ready));
+        for changed in [
+            serde_json::json!({"model":"gigaam-v3"}),
+            serde_json::json!({"model":"gigaam-v4","ai_processing":{"pipeline_mode":"cloud"}}),
+        ] {
+            let (pending, ready) = begin();
+            assert!(pending.confirm(&changed).is_none());
+            assert!(!capture_confirmed(ready));
+        }
+        // A fast verification can finish while the microphone is opening.
+        let (pending, ready) = begin();
+        std::thread::scope(|scope| {
+            let engine = scope.spawn(|| capture_confirmed(ready));
+            assert!(pending.confirm(&local).is_some());
+            assert!(engine.join().unwrap());
+        });
+        // A permission prompt can outlast the handoff. Retry after startup.
+        let (pending, ready) = begin();
+        assert!(!capture_confirmed(ready));
+        assert!(pending.confirm(&local).is_none());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn offline_work_is_bounded_and_late_results_expire_with_the_recording() {
+        let mut state = test_state();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(crate::PREVIEW_QUEUE_RESERVE + 1);
+        state.engine_cmd_tx = tx;
+        let id = state.try_begin_dictation().unwrap();
+        *state.engine_current_model.lock().unwrap() = Some("parakeet-ultra".into());
+        state.queue_completed_fragment(id, 32.0, true);
+        assert!(rx.try_recv().is_err());
+        *state.engine_current_model.lock().unwrap() = Some("gigaam-v4".into());
+        state.queue_completed_fragment(id, 25.0, true);
+        assert!(rx.try_recv().is_err());
+        state.queue_completed_fragment(id, 26.0, true);
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::whisper::EngineCommand::PrepareFragment { session_id, .. }) if session_id == id)
+        );
+        state.queue_completed_fragment(id, 27.0, true);
+        assert!(rx.try_recv().is_err());
+        state.finish_session(id);
+        let next = state.try_begin_dictation().unwrap();
+        state.store_fragments(
+            id,
+            Box::new(crate::sherpa::EarlyFragments::new("gigaam-v4".into())),
+        );
+        assert!(state.take_fragments(id).is_none());
+        assert!(state.take_fragments(next).is_none());
+    }
+
+    #[test]
+    fn stop_timing_belongs_to_one_active_session_and_expires_on_cancel() {
+        let state = test_state();
+        let first = state.try_begin_dictation().unwrap();
+        let requested = Instant::now();
+        state.mark_stop(first, requested);
+        state.mark_stop(first, requested + std::time::Duration::from_secs(1));
+        assert_eq!(state.stop_requested(first), Some(requested));
+        assert!(state.request_cancel(first));
+        state.finish_session(first);
+        let next = state.try_begin_dictation().unwrap();
+        state.mark_stop(first, requested);
+        assert!(!state.is_session_active(first));
+        assert_eq!(state.stop_requested(first), None);
+        assert_eq!(state.stop_requested(next), None);
+        state.finish_session(next);
     }
 
     #[test]

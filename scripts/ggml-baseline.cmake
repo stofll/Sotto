@@ -1,3 +1,8 @@
+if(CMAKE_PROJECT_NAME STREQUAL "whisper.cpp" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+    include("${CMAKE_CURRENT_LIST_DIR}/whisper-first-window.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/whisper-vulkan.cmake")
+endif()
+
 # Whisper's CPU backend must also be portable when a GPU backend is enabled.
 # FORCE replaces instruction flags left in an existing CMake cache.
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
