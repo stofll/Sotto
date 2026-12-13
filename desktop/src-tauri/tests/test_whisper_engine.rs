@@ -201,6 +201,8 @@ async fn check_whisper_speech(use_gpu: bool) {
             options.set_language(Some(language));
             if reference {
                 options.set_progress_callback_safe(|_: i32| {});
+                // Explicit full context also keeps the original convolutions.
+                options.set_audio_ctx(1500);
             }
             let text =
                 sotto_lib::whisper::run_whisper(&mut probe, options, &speech, || false).unwrap();

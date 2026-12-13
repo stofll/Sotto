@@ -22,6 +22,10 @@ For Vulkan, the [pipeline adaptation](../scripts/whisper-vulkan.cmake) generates
 
 On Windows x64 with MSVC, the [CPU adaptation](../scripts/whisper-cpu.cmake) reuses the existing AVX2 operations across pairs of rows and columns for FP16 and Q8_0. It keeps the original accumulation order and uses the original kernel for unsupported shapes. Compare both weight formats with the same audio, thread count and decoder settings.
 
+On the same CPU build, the [convolution step](../desktop/src-tauri/native/whisper/constant-tail.hpp) checks for identical trailing mel frames in each channel. When enough padding is available, it computes the repeated interior once and preserves the right boundary. The encoder still receives all 1,500 positions. Explicit audio contexts, external encoders and GPU backends retain the original convolutions.
+
+Compare the default context with `audio_ctx = 1500` using an explicit language to isolate this step. Measure the complete transcription as well as convolution time. Include short clips, full windows and the final window of longer recordings. A smaller attention window changes the model input and needs a separate accuracy evaluation.
+
 To check the generated CPU backend directly, run `cmake --build <build-dir> --config Release --target sotto-check-dots` from a Visual Studio developer shell. Use the directory containing `sotto-ggml-cpu.c` under the selected Cargo profile's `build/whisper-rs-sys-*/out/build`. The [test](../desktop/src-tauri/native/whisper/check-dots.cpp) compares matrix outputs byte for byte with single-row dot products, including odd extents, padded strides and multi-threaded partitions.
 
 From `desktop/src-tauri`, run `cargo test --locked --test test_whisper_engine whisper_download_load_and_recognize_speech -- --ignored` for the CPU comparison. For Vulkan, run `cargo test --locked --features gpu-vulkan --test test_whisper_engine whisper_gpu_recognize_speech -- --ignored --nocapture`. Use `gpu-metal` on macOS. Each test fetches verified tiny weights and a public speech sample. Check the native log for the active backend because a GPU request can fall back to CPU.

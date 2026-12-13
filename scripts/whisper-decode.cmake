@@ -60,6 +60,31 @@ function(sotto_optimize_whisper_decode)
     } else {
         whisper_compute_probs(logits, n_logits, logprobs, probs);
     }]=] source "${source}")
+
+    # Reconstruct the verified constant tail before adding positional
+    # embeddings. Only the convolution input shrinks, never the attention window.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+        set(header "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../desktop/src-tauri/native/whisper/constant-tail.hpp")
+        set(conv "static struct ggml_cgraph * whisper_build_graph_conv(")
+        string(REPLACE "${conv}\n        whisper_context & wctx,\n          whisper_state & wstate) {"
+            "#include \"${header}\"\n\n${conv}\n        whisper_context & wctx,\n          whisper_state & wstate, int offset = -1) {"
+            source "${source}")
+        string(REPLACE "    struct ggml_tensor * mel = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 2*n_ctx, n_mels);"
+            [=[    const int frames = whisper_encode_external(wstate) ? n_ctx : sotto_conv_frames(wstate, offset, n_ctx);
+    struct ggml_tensor * mel = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 2*frames, n_mels);]=]
+            source "${source}")
+        string(REPLACE [=[        ggml_set_name(cur, "embd_conv");]=]
+            [=[        if (frames < n_ctx) {
+            auto * output = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_ctx, n_state);
+            cur = ggml_map_custom2_inplace(ctx0, output, cur, sotto_expand_conv, GGML_N_TASKS_MAX, nullptr);
+        }
+        ggml_set_name(cur, "embd_conv");]=]
+            source "${source}")
+        string(REPLACE "whisper_build_graph_conv(wctx, wstate);"
+            "whisper_build_graph_conv(wctx, wstate, mel_offset);" source "${source}")
+        string(REPLACE "            const int n_ctx      = wstate.exp_n_audio_ctx > 0 ? wstate.exp_n_audio_ctx : wctx.model.hparams.n_audio_ctx;"
+            "            const int n_ctx      = (int) mel->ne[0]/2;" source "${source}")
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/sotto-whisper.cpp")
     file(CONFIGURE OUTPUT "${output}" CONTENT "@source@" @ONLY)
     list(TRANSFORM sources REPLACE "^whisper[.]cpp$" "${output}")
