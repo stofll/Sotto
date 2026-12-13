@@ -1104,7 +1104,7 @@ fn apply_hide(app: &AppHandle) -> Result<(), String> {
 
 const AUTO_HIDE_DELAY_MS: u64 = 1800;
 
-/// Whether the "inserted" note carries an LLM warning. Mirrors
+/// Whether the delivery note carries an LLM warning. Mirrors
 /// `shortAiProblem` in useOverlaySession.ts.
 fn pasted_note_warns(payload: &serde_json::Value) -> bool {
     let ai = &payload["ai_processing"];
@@ -1179,11 +1179,8 @@ pub fn subscribe_engine_events(app: &AppHandle) {
         ));
     });
 
-    // paste-done: dispatcher fires this once the text is actually in the
-    // focused window. This is the real end of the cycle and the only
-    // point where a character count is true. The recipe sets how long the
-    // note stays, but never shorter than usual when it carries an LLM
-    // warning: that one has to be read.
+    // paste-done completes all three routes: insertion, clipboard or history.
+    // The recipe controls the duration unless an LLM warning needs more time.
     app.listen("paste-done", move |event| {
         let warned = serde_json::from_str::<serde_json::Value>(event.payload())
             .is_ok_and(|payload| pasted_note_warns(&payload));

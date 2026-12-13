@@ -586,7 +586,7 @@ fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), Stri
                 "Буфер обмена изменился. Вставка отменена.",
             ));
         }
-        crate::linux_input::send_paste(app, auto_submit)
+        crate::linux_input::send_paste(app, text, auto_submit)
     }
 }
 

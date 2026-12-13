@@ -419,9 +419,12 @@ pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub fn send_paste(app: &AppHandle, auto_submit: bool) -> Result<(), String> {
+pub fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), String> {
     if !wayland() {
-        return x11::paste(auto_submit);
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        return x11::paste(auto_submit, || {
+            app.clipboard().read_text().as_deref().ok() == Some(text)
+        });
     }
     let keyboard = lock(&KEYBOARD).as_ref().map(|k| k.session.clone());
     if let Some(session) = keyboard {
@@ -434,6 +437,9 @@ pub fn send_paste(app: &AppHandle, auto_submit: bool) -> Result<(), String> {
         {
             let _ = app.emit_to("main", "linux-input-changed", ());
         }
+        // A failed key-up may follow a successful paste. Drop the session
+        // and never send a second Ctrl+V to find out.
+        return Err(t("Сеанс вставки Wayland прерван. Проверьте текст в активном окне и заново разрешите вставку в настройках."));
     }
     Err(t(
         "Разрешите вставку Wayland в настройках Sotto или вставьте текст вручную.",

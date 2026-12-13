@@ -121,6 +121,7 @@ fn en(key: &str) -> Option<&'static str> {
         "Микрофон недоступен. Проверьте вход PipeWire или PulseAudio и выберите микрофон в настройках." => "Microphone unavailable. Check your PipeWire or PulseAudio input and choose a microphone in Settings.",
         "Диктовка Sotto" => "Sotto dictation",
         "Начать или завершить диктовку" => "Start or stop dictation",
+        "Сеанс вставки Wayland прерван. Проверьте текст в активном окне и заново разрешите вставку в настройках." => "The Wayland paste session was interrupted. Check the text in the active window and allow paste again in Settings.",
         "Wayland требует сочетание клавиш." => "Choose a keyboard shortcut on Wayland.",
         "Wayland не назначил сочетание. Проверьте разрешение или настройте команду Sotto --toggle-dictation в системе." => "Wayland did not assign a shortcut. Check permissions or bind Sotto --toggle-dictation in system settings.",
         "Wayland не разрешил автоматическую вставку. Скопируйте текст из истории или повторите запрос." => "Wayland did not grant automatic paste. Copy from History or try again.",

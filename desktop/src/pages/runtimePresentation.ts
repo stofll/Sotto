@@ -1,4 +1,25 @@
-import type { RuntimeStatusResult } from "../bridge/types";
+import type { ConfigResult, LinuxInput, RuntimeStatusResult } from "../bridge/types";
+import { hotkeyParts } from "../hotkey";
+import { t } from "../i18n";
+
+// Wayland treats the configured shortcut as a preference. Its returned
+// description is already formatted and can name a different combination.
+export function dictationControls(config: ConfigResult | null, input?: LinuxInput) {
+  const shortcutNotice = input?.shortcut_failed
+    ? input.wayland
+      ? t("Wayland не назначил сочетание. В системных настройках можно привязать Sotto --toggle-dictation.")
+      : t("Не удалось назначить сочетание. Выберите другое или повторите попытку.")
+    : input?.wayland && !input.shortcut ? t("Подтвердите сочетание в системном диалоге.") : null;
+  const keys = shortcutNotice ? [] : input?.shortcut ? [input.shortcut] : hotkeyParts(config?.hotkey);
+  const grantRequired = config?.auto_paste !== false && !!input?.wayland && !input.paste_granted;
+  const manual = config?.auto_paste === false || grantRequired;
+  const deliveryHint = !manual ? null : config?.preserve_clipboard
+    ? t("Откройте «Историю» и скопируйте текст оттуда.")
+    : t("Текст попадёт в буфер обмена. Вставьте его вручную.");
+  const grantHint = grantRequired ? t("Для автовставки выберите «Разрешить вставку Wayland» в настройках Sotto.") : null;
+  const manualHint = [deliveryHint, grantHint].filter(Boolean).join(" ");
+  return { keys, shortcutNotice, manualHint, grantRequired };
+}
 
 /**
  * Runtime is authoritative for what can be claimed as loaded. The persisted

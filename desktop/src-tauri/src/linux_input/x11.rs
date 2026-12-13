@@ -39,7 +39,17 @@ fn clear_modifiers(mask: KeyButMask) -> bool {
         == KeyButMask::default()
 }
 
-pub fn paste(auto_submit: bool) -> Result<(), String> {
+pub fn paste(auto_submit: bool, matches: impl Fn() -> bool) -> Result<(), String> {
+    paste_when_ready(auto_submit, matches, || {
+        std::thread::sleep(Duration::from_millis(10))
+    })
+}
+
+fn paste_when_ready(
+    auto_submit: bool,
+    matches: impl Fn() -> bool,
+    mut wait: impl FnMut(),
+) -> Result<(), String> {
     let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
     let root = conn.setup().roots[screen].root;
     // A physical V works across XKB groups. With only a Cyrillic group
@@ -71,7 +81,14 @@ pub fn paste(auto_submit: bool) -> Result<(), String> {
                 "Отпустите клавиши и вставьте текст вручную.",
             ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        wait();
+    }
+    // A copy in the same window can change the selection while Ctrl is
+    // held. Read it again, then check focus after the potentially slow read.
+    if !matches() {
+        return Err(crate::ui_text::t(
+            "Буфер обмена изменился. Вставка отменена.",
+        ));
     }
     if target == 0 || target != focus()? {
         return Err(crate::ui_text::t(
@@ -100,7 +117,7 @@ pub fn paste(auto_submit: bool) -> Result<(), String> {
             .and_then(|reply| reply.reply().ok())
             .is_some_and(|reply| clear_modifiers(reply.mask));
         if let Ok(enter) = keycode(&conn, &[0xff0d]) {
-            if idle && focus().ok() == Some(target) {
+            if idle && matches() && focus().ok() == Some(target) {
                 let _ = key(enter, KEY_PRESS_EVENT);
                 let _ = key(enter, KEY_RELEASE_EVENT);
             }
@@ -130,6 +147,49 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated X server and a focused test editor"]
     fn native_x11_paste() {
-        paste(std::env::var_os("SOTTO_TEST_ENTER").is_some()).unwrap();
+        paste(
+            std::env::var_os("SOTTO_TEST_ENTER").is_some(),
+            expected_clipboard,
+        )
+        .unwrap();
+    }
+
+    fn expected_clipboard() -> bool {
+        let read = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-o"])
+            .output()
+            .unwrap();
+        read.status.success() && read.stdout == "Sotto тест".as_bytes()
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X server and a focused test editor"]
+    fn native_x11_changed_selection_aborts_before_paste_and_submit() {
+        use std::process::Command;
+
+        assert!(expected_clipboard());
+        let mut waited = false;
+        let result = paste_when_ready(true, expected_clipboard, || {
+            assert!(!waited);
+            waited = true;
+            assert!(Command::new("xclip")
+                .args(["-selection", "clipboard", "replacement"])
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new("xdotool")
+                .args(["keyup", "Control_L"])
+                .status()
+                .unwrap()
+                .success());
+        });
+        assert!(waited);
+        assert!(!expected_clipboard());
+        assert_eq!(
+            result,
+            Err(crate::ui_text::t(
+                "Буфер обмена изменился. Вставка отменена."
+            ))
+        );
     }
 }

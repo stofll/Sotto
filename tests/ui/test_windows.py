@@ -62,6 +62,47 @@ def test_glow_module_failure_keeps_cancel_available(app, page, pytestconfig):
     expect(page.get_by_test_id("overlay")).to_be_visible()
 
 
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize(
+    "destination,ru,en",
+    [
+        ("clipboard", "Текст скопирован в буфер", "Text copied to clipboard"),
+        ("history", "Текст сохранён в истории", "Text saved to History"),
+    ],
+)
+def test_overlay_delivery_destination(app, page, locale, theme, destination, ru, en):
+    ui = app(
+        "overlay",
+        config={
+            "overlay": {"form": "bead"},
+            "auto_paste": True,
+            "ui_language": locale,
+            "theme": theme,
+        },
+    )
+    overlay = page.get_by_test_id("overlay")
+    for session, warning in [(1, False), (2, True)]:
+        ui.emit("recording-started", session)
+        expect(overlay).to_have_attribute("data-layout", "bead")
+        ui.emit(
+            "paste-done",
+            {
+                "session_id": session,
+                "destination": destination,
+                "length": None,
+                "ai_processing": {"fallback": warning},
+            },
+        )
+        expect(overlay).to_have_attribute("data-layout", "compact")
+        expect(overlay).to_contain_text(ru if locale == "ru" else en)
+        if warning:
+            expect(overlay).to_contain_text("LLM")
+        for incorrect in ["вставлен", "inserted", "pasted"]:
+            expect(overlay).not_to_contain_text(incorrect)
+        ui.emit("overlay-reset")
+
+
 def test_overlay_full_lifecycle_and_stale_events(app, page):
     ui = app("overlay")
     overlay = page.get_by_test_id("overlay")

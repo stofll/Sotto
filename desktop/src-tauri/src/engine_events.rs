@@ -376,14 +376,7 @@ impl Dispatcher {
         let unsaved_if_rejected = history_unsaved.then(|| paste.text.clone());
         let history_saved = history == History::Saved;
         let delivery = delivery.after_history_write(history != History::Unsaved);
-        let success = if delivery.auto_paste {
-            telemetry::PasteResult::Success
-        } else if delivery.history_only() {
-            // Neither pasted nor copied: the text stays in the history.
-            telemetry::PasteResult::NotApplicable
-        } else {
-            telemetry::PasteResult::ClipboardOnly
-        };
+        let (destination, success) = delivery_result(delivery);
         let session_id = paste.session_id;
         let (app, state, recorder) = (self.app.clone(), self.state.clone(), self.telemetry.clone());
         let queued = std::time::Instant::now();
@@ -413,7 +406,8 @@ impl Dispatcher {
                         "paste-done",
                         serde_json::json!({
                             "session_id": session_id,
-                            "length": length,
+                            "destination": destination,
+                            "length": delivery.auto_paste.then_some(length),
                             "ai_processing": paste.ai,
                         }),
                     );
@@ -478,6 +472,19 @@ struct PendingPaste {
     text: String,
     ai: Option<serde_json::Value>,
     telemetry: DictationTelemetry,
+}
+
+// Use the final policy, including permission and history-write fallbacks.
+fn delivery_result(
+    delivery: crate::clipboard::DeliveryOptions,
+) -> (&'static str, telemetry::PasteResult) {
+    if delivery.auto_paste {
+        ("paste", telemetry::PasteResult::Success)
+    } else if delivery.history_only() {
+        ("history", telemetry::PasteResult::NotApplicable)
+    } else {
+        ("clipboard", telemetry::PasteResult::ClipboardOnly)
+    }
 }
 
 /// The history entry as the delivery sees it.
@@ -637,6 +644,24 @@ fn persist_dictation(
 mod persist_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn completion_reports_where_the_transcript_went() {
+        use crate::clipboard::DeliveryOptions;
+        let mut delivery = DeliveryOptions::default();
+        assert_eq!(delivery_result(delivery).0, "paste");
+        delivery.auto_paste = false;
+        assert_eq!(delivery_result(delivery).0, "clipboard");
+        delivery.preserve_clipboard = true;
+        assert_eq!(
+            delivery_result(delivery.after_history_write(true)).0,
+            "history"
+        );
+        assert_eq!(
+            delivery_result(delivery.after_history_write(false)).0,
+            "clipboard"
+        );
+    }
 
     fn database() -> Mutex<rusqlite::Connection> {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

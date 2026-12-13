@@ -6,34 +6,33 @@ import { isCurrentSession, isCurrentSessionOrUnscoped } from "../bridge/sessionE
 import type { ConfigResult } from "../bridge/types";
 import { applyLocaleFromConfig, t } from "../i18n";
 import { overlayPreferences, overlayLayout } from "./overlayPreferences";
-import type { OverlayDetailState as OverlayState } from "./overlayDetail";
+import type { DeliveryDestination, OverlayDetailState as OverlayState } from "./overlayDetail";
 
 type PreviewPayload = { session_id: number; text: string };
 
-// `done` means the speech is decoded; `pasted` means the text is in the
-// window. They used to be one state, so a slow LLM pass produced an
-// overlay that announced a character count before anything was inserted.
+// The legacy "pasted" phase means delivery completed. Only the event
+// payload tells us whether the result reached a window, clipboard or history.
 
 type AiProcessingPayload = { fallback?: boolean; skipped_reason?: string; late_pending?: boolean };
 type TranscriptionPayload = { text?: string; length?: number; ai_processing?: AiProcessingPayload; ai_problem?: string };
-type PastePayload = { session_id?: number; length?: number; ai_processing?: AiProcessingPayload };
+type PastePayload = { session_id?: number; destination?: DeliveryDestination; length?: number | null; ai_processing?: AiProcessingPayload };
 type ErrorPayload = { session_id?: number; message?: string };
 
-function shortAiProblem(payload?: TranscriptionPayload) {
+function shortAiProblem(payload?: Pick<TranscriptionPayload, "ai_problem" | "ai_processing">) {
   if (payload?.ai_problem) return payload.ai_problem;
   const ai = payload?.ai_processing;
   // An unconfigured provider is not a fallback: no request was made at all, and
   // before this line such a dictation arrived without a single word about why
   // unprocessed text was inserted in a mode with an LLM.
   if (ai?.skipped_reason === "missing_provider" || ai?.skipped_reason === "missing_api_key" || ai?.skipped_reason === "missing_system_prompt") {
-    return t("LLM не настроена, вставлен локальный текст");
+    return t("LLM не настроена, использован локальный текст");
   }
   if (!ai?.fallback) return "";
   // Still running: the answer, if it comes, goes into the history entry.
   if (ai.skipped_reason === "provider_timeout" && ai.late_pending) return t("LLM не успела — ответ появится в истории");
-  if (ai.skipped_reason === "provider_timeout") return t("LLM не ответила, вставлен локальный текст");
-  if (ai.skipped_reason === "provider_quota_or_rate_limit") return t("Лимит LLM, вставлен локальный текст");
-  return t("Ошибка LLM, вставлен локальный текст");
+  if (ai.skipped_reason === "provider_timeout") return t("LLM не ответила, использован локальный текст");
+  if (ai.skipped_reason === "provider_quota_or_rate_limit") return t("Лимит LLM, использован локальный текст");
+  return t("Ошибка LLM, использован локальный текст");
 }
 
 /** The visible body of the overlay. The window around it is transparent and
@@ -86,6 +85,7 @@ export function useOverlaySession() {
   // `paste-done`. Deliberately NOT derived from the `whisper-done` payload:
   // that text is the pre-LLM draft, so counting it announced a number for
   // characters that were never inserted.
+  const [destination, setDestination] = useState<DeliveryDestination | null>(null);
   const [pastedLength, setPastedLength] = useState<number | null>(null);
   // When decoding finished, so "Распознано" can start showing how long the
   // post-processing has been running.
@@ -154,6 +154,7 @@ export function useOverlaySession() {
     setRecordingStartedAt(startedAt);
     setRecordingStoppedAt(null);
     setLimitAt(null);
+    setDestination(null);
     setPastedLength(null);
     setDecodedAt(null);
     setErrorText("");
@@ -245,7 +246,8 @@ export function useOverlaySession() {
   // warm-up: there is nowhere to show a hypothesis inside the pill.
   const streaming = state === "recording" && (armedSession !== null || previewText.length > 0);
   // The late-answer note and LLM warnings need full text width; recipe errors stay in their shell's own size.
-  const needsText = (state === "error" && !preferences.recipe) || state === "late" || (state === "pasted" && !!aiProblem);
+  const fallback = config?.auto_paste !== false && (destination === "clipboard" || destination === "history");
+  const needsText = (state === "error" && !preferences.recipe) || state === "late" || (state === "pasted" && (!!aiProblem || fallback));
   const layout = overlayLayout(preferences.form, streaming, needsText);
   useEffect(() => {
     void tauriInvoke("set_overlay_presentation", { streaming, needsText }).catch(() => {});
@@ -304,13 +306,13 @@ export function useOverlaySession() {
         setAiProblem("");
         setDecodedAt(Date.now());
       }),
-      // The text is in the window: the only moment a character count is
-      // true, and the first moment the LLM outcome is known.
+      // Only a confirmed paste carries a count. Older events lack a destination.
       subscribe<PastePayload>("paste-done", (payload) => {
         if (!belongsToCurrentSession(payload)) return;
         liveStateVersion.current++;
         sessionId.current = null;
         setState("pasted");
+        setDestination(payload?.destination ?? "paste");
         setPastedLength(typeof payload?.length === "number" ? payload.length : null);
         setAiProblem(shortAiProblem(payload));
         setDecodedAt(null);
@@ -375,7 +377,7 @@ export function useOverlaySession() {
 
   return {
     state, config, preferences, layout, dictationKey, streaming, recordingStartedAt, recordingStoppedAt, limitAt,
-    pastedLength, decodedAt, previewText, errorText, aiProblem, isClosing, leaving, hovered, setHovered, handleClose,
+    destination, needsText, pastedLength, decodedAt, previewText, errorText, aiProblem, isClosing, leaving, hovered, setHovered, handleClose,
     lateEntryId,
   };
 }

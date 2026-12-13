@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke, subscribe } from "../bridge";
 import { checkUpdate } from "../bridge/updates";
-import type { ConfigResult, UpdateDownloadProgress, UpdateInfo } from "../bridge/types";
+import type { ConfigResult, LinuxInput, UpdateDownloadProgress, UpdateInfo } from "../bridge/types";
 import { Card, CardHead, PageHeader, SectionLabel, Switch } from "../components/Shell";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
@@ -9,7 +9,7 @@ import { confirmDestructive } from "../components/ConfirmDialog";
 import { CustomSelect, type SelectOption } from "../components/CustomSelect";
 import { t } from "../i18n";
 import { FeedbackCard } from "./FeedbackCard";
-import { hotkeyParts } from "../hotkey";
+import { dictationControls } from "./runtimePresentation";
 import { WhatsNewDialog } from "../components/WhatsNewDialog";
 import { formatFileSize } from "./fileSize";
 
@@ -337,19 +337,27 @@ function DiagnosticsCard({ config, onConfigChanged }: { config: ConfigResult | n
   );
 }
 
-export function InfoPage({ version, config, onConfigChanged, onStartOnboarding, installRequested, onInstallRequestHandled }: { version?: string | null; config: ConfigResult | null; onConfigChanged?: (partial: Partial<ConfigResult>, onError?: (message: string) => void) => Promise<ConfigResult | null>; onStartOnboarding?: () => void; installRequested?: boolean; onInstallRequestHandled?: () => void }) {
+export function InfoPage({ version, config, linuxInput, onConfigChanged, onStartOnboarding, installRequested, onInstallRequestHandled }: { version?: string | null; config: ConfigResult | null; linuxInput?: LinuxInput; onConfigChanged?: (partial: Partial<ConfigResult>, onError?: (message: string) => void) => Promise<ConfigResult | null>; onStartOnboarding?: () => void; installRequested?: boolean; onInstallRequestHandled?: () => void }) {
   const pipelineMode = config?.ai_processing?.pipeline_mode ?? "local";
-  const hotkey = hotkeyParts(config?.hotkey);
+  const { keys, shortcutNotice, manualHint, grantRequired } = dictationControls(config, linuxInput);
   const recordingMode = config?.recording_mode === "push_to_talk" ? t("Удержание клавиш") : t("Переключатель");
   const llmThreshold = config?.ai_processing?.llm_min_duration_seconds ?? 0;
 
+  const instructions = [
+    t("Откройте окно, куда нужно вставить результат."),
+    shortcutNotice ?? t("Нажмите горячую клавишу и продиктуйте фразу."),
+    shortcutNotice && linuxInput?.wayland
+      ? t("Запустить и остановить диктовку также можно из меню в трее.")
+      : t("Остановите запись тем же hotkey или отпустите клавиши в режиме удержания."),
+    manualHint || t("Дождитесь обработки: текст вставится автоматически, если включен auto-paste."),
+  ];
   const pipelineSteps = [
-    { icon: "kbd", title: t("Горячая клавиша"), detail: t("Приложение слушает глобальный hotkey, не забирая фокус у текущего окна. При старте запоминается окно, куда потом нужно вставить текст.") },
-    { icon: "mic", title: t("Запись и overlay"), detail: t("Микрофон пишет фразу, поверх экрана появляется компактный overlay с уровнем звука и кнопкой отмены.") },
+    { icon: "kbd", title: t("Горячая клавиша"), detail: shortcutNotice ?? (linuxInput ? t("Во время диктовки оставьте курсор в нужном поле.") : t("Приложение слушает глобальный hotkey, не забирая фокус у текущего окна. При старте запоминается окно, куда потом нужно вставить текст.")) },
+    { icon: "mic", title: t("Запись и overlay"), detail: linuxInput?.wayland ? t("Во время записи появляется оверлей или системное уведомление.") : t("Микрофон пишет фразу, поверх экрана появляется компактный overlay с уровнем звука и кнопкой отмены.") },
     { icon: "cpu", title: t("Локальное распознавание"), detail: t("Аудио распознается локальной моделью. На этом этапе появляется сырой текст без ручной правки.") },
     { icon: "wand", title: t("Форматирование"), detail: t("Локальные правила удаляют заполнители, слова-паразиты, повторы, лишние пробелы и добавляют базовую пунктуацию.") },
-    { icon: "spark", title: t("LLM-этап"), detail: pipelineMode === "local" ? t("В текущем режиме LLM пропускается: итогом становится локально отформатированный текст.") : llmThreshold > 0 ? t("Если запись не короче {p0} с, текст отправляется выбранному LLM-провайдеру. При таймауте вставляется локальный fallback.", { p0: llmThreshold }) : t("Текст отправляется выбранному LLM-провайдеру. При таймауте вставляется локальный fallback.") },
-    { icon: "copy", title: t("Вставка и история"), detail: t("Готовый текст вставляется в исходное окно, а запись сохраняется в истории вместе с raw/formatted/final версиями и статистикой обработки.") },
+    { icon: "spark", title: t("LLM-этап"), detail: pipelineMode === "local" ? t("В текущем режиме LLM пропускается: итогом становится локально отформатированный текст.") : llmThreshold > 0 ? t("Если запись не короче {p0} с, текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.", { p0: llmThreshold }) : t("Текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.") },
+    { icon: "copy", title: t("Вставка и история"), detail: manualHint || (linuxInput ? t("Текст вставляется в активное поле и сохраняется в истории.") : t("Готовый текст вставляется в исходное окно, а запись сохраняется в истории вместе с raw/formatted/final версиями и статистикой обработки.")) },
   ];
 
   return (
@@ -362,16 +370,18 @@ export function InfoPage({ version, config, onConfigChanged, onStartOnboarding, 
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.15fr) minmax(280px, .85fr)", gap: 14, marginBottom: 14 }} className="help-top">
         <HelpCard title={t("Как пользоваться")} icon="play" accent>
           <div style={{ display: "grid", gap: 10 }}>
-            {[t("Откройте окно, куда нужно вставить результат."), t("Нажмите горячую клавишу и продиктуйте фразу."), t("Остановите запись тем же hotkey или отпустите клавиши в режиме удержания."), t("Дождитесь обработки: текст вставится автоматически, если включен auto-paste.")].map((text, i) => <div key={text} style={{ display: "grid", gridTemplateColumns: "22px 1fr", gap: 14, alignItems: "start", padding: "10px 0", borderBottom: i < 3 ? "1px solid var(--line-soft)" : "none" }}><span style={{ width: 22, height: 22, borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent-text)", display: "grid", placeItems: "center", font: "600 11px/1 var(--font-mono)" }}>{i + 1}</span><span style={{ font: "500 13.5px/1.55 var(--font-sans)", color: "var(--ink)" }}>{text}</span></div>)}
+            {instructions.map((text, i) => <div key={text} style={{ display: "grid", gridTemplateColumns: "22px 1fr", gap: 14, alignItems: "start", padding: "10px 0", borderBottom: i < 3 ? "1px solid var(--line-soft)" : "none" }}><span style={{ width: 22, height: 22, borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent-text)", display: "grid", placeItems: "center", font: "600 11px/1 var(--font-mono)" }}>{i + 1}</span><span style={{ font: "500 13.5px/1.55 var(--font-sans)", color: "var(--ink)" }}>{text}</span></div>)}
           </div>
         </HelpCard>
 
         <HelpCard title={t("Текущие команды")} icon="kbd">
           <div style={{ display: "grid", gap: 0 }}>
-            <InfoRow label={t("Начать / остановить")} value={<KbdSequence keys={hotkey}/>}/>
-            <InfoRow label={t("Отменить overlay")} value={<KbdSequence keys={["Esc"]}/>}/>
+            <InfoRow label={t("Начать / остановить")} value={shortcutNotice ? t("Не назначено") : <KbdSequence keys={keys}/>}/>
+            {linuxInput
+              ? <InfoRow label={t("Отменить запись")} value="Sotto --cancel-dictation"/>
+              : <InfoRow label={t("Отменить overlay")} value={<KbdSequence keys={["Esc"]}/>}/>}
             <InfoRow label={t("Режим записи")} value={recordingMode}/>
-            <InfoRow label={t("Автовставка")} value={config?.auto_paste ? t("Включена") : t("Выключена")}/>
+            <InfoRow label={t("Автовставка")} value={grantRequired ? t("Нужно разрешение Wayland") : manualHint ? t("Выключена") : t("Включена")}/>
           </div>
           {/* The "in … mode recording runs …" line is gone: the mode itself is
               on the row above, and how it works is written in the hint on

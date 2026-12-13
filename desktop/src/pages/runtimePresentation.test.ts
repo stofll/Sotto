@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { actualModelLabel } from "./runtimePresentation";
+import { actualModelLabel, dictationControls } from "./runtimePresentation";
 
 describe("runtime presentation", () => {
+  it("waits for the desktop assignment and updates after the grant", () => {
+    const input = { wayland: true, shortcut: null, shortcut_failed: false, paste_granted: false };
+    const pending = dictationControls(null, input);
+    expect(pending.keys).toEqual([]);
+    expect(pending.shortcutNotice).toBeTruthy();
+    expect(pending.grantRequired).toBe(true);
+    expect(pending.manualHint).toBeTruthy();
+    const active = dictationControls(null, { ...input, shortcut: "Super + F9", paste_granted: true });
+    expect(active.keys).toEqual(["Super + F9"]);
+    expect(active.shortcutNotice).toBeNull();
+    expect(active.grantRequired).toBe(false);
+    expect(active.manualHint).toBe("");
+  });
+
   it("prefers the actually loaded GigaAM model over persisted turbo", () => {
     const runtime = { loaded_model: "gigaam-v3", engine: "sherpa-onnx" };
     expect(actualModelLabel(runtime, "turbo")).toBe("gigaam-v3");

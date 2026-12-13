@@ -29,7 +29,17 @@ export type OverlayDetail =
     | { kind: "text"; text: string }
     | { kind: "text"; text: string; warning: string };
 
+export type DeliveryDestination = "paste" | "clipboard" | "history";
+
+export function deliveryLabel(destination: DeliveryDestination | null, length: number | null) {
+    if (destination === "history") return t("Текст сохранён в истории");
+    if (destination === "clipboard") return t("Текст скопирован в буфер");
+    if (destination !== "paste") return t("Готово");
+    return length === null ? t("Текст вставлен") : t("{p0} символов вставлено", { p0: length });
+}
+
 export interface OverlayDetailInput {
+    destination: DeliveryDestination | null;
     state: OverlayDetailState;
     /// The length of the text actually inserted, from `paste-done`. `null` — the
     /// event arrived without it; then we mention the insertion without a number
@@ -79,8 +89,6 @@ export function overlayDetail(input: OverlayDetailInput): OverlayDetail {
         };
     }
 
-    const text = pastedLength === null
-        ? t("Текст вставлен")
-        : t("{p0} символов вставлено", { p0: pastedLength });
+    const text = deliveryLabel(input.destination, pastedLength);
     return aiProblem ? { kind: "text", text, warning: aiProblem } : { kind: "text", text };
 }

@@ -189,25 +189,30 @@ impl Session {
     }
 
     pub async fn paste(&self, auto_submit: bool) -> Result<(), ()> {
-        // RemoteDesktop uses evdev keycodes, without X11's +8 offset.
-        const CTRL: i32 = 29;
-        const V: i32 = 47;
-        const ENTER: i32 = 28;
-        let mut released = false;
-        let mut result = self.key(CTRL, true).await;
-        if result.is_ok() {
-            result = self.key(V, true).await;
-            released = self.key(V, false).await.is_ok();
-        }
-        released &= self.key(CTRL, false).await.is_ok();
-        result?;
-        if auto_submit && released {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            let _ = self.key(ENTER, true).await;
-            let _ = self.key(ENTER, false).await;
-        }
-        Ok(())
+        send_keys(auto_submit, |code, pressed| self.key(code, pressed)).await
     }
+}
+
+// A timed-out press may still have reached the compositor. Always release
+// attempted presses, including Ctrl if either V event failed.
+async fn send_keys<F: std::future::Future<Output = Result<(), ()>>>(
+    auto_submit: bool,
+    mut key: impl FnMut(i32, bool) -> F,
+) -> Result<(), ()> {
+    // RemoteDesktop uses evdev keycodes, without X11's +8 offset.
+    const CTRL: i32 = 29;
+    const V: i32 = 47;
+    const ENTER: i32 = 28;
+    let mut result = key(CTRL, true).await;
+    if result.is_ok() {
+        result = key(V, true).await.and(key(V, false).await);
+    }
+    result.and(key(CTRL, false).await)?;
+    if auto_submit {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        key(ENTER, true).await.and(key(ENTER, false).await)?;
+    }
+    Ok(())
 }
 
 impl Drop for Session {
@@ -222,6 +227,37 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_failed_key_event_returns_an_error_without_replaying() {
+        let chord = [(29, true), (47, true), (47, false), (29, false)];
+        for failure in 0..=6 {
+            let mut events = Vec::new();
+            let result = send_keys(true, |code, pressed| {
+                let failed = events.len() == failure;
+                events.push((code, pressed));
+                std::future::ready(if failed { Err(()) } else { Ok(()) })
+            })
+            .await;
+            assert_eq!(result.is_ok(), failure == 6);
+            match failure {
+                0 => assert_eq!(events, [(29, true), (29, false)]),
+                1..=3 => assert_eq!(events, chord),
+                _ => assert_eq!(
+                    events,
+                    [chord.as_slice(), &[(28, true), (28, false)]].concat()
+                ),
+            }
+        }
+        let mut events = Vec::new();
+        send_keys(false, |code, pressed| {
+            events.push((code, pressed));
+            std::future::ready(Ok(()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(events, chord);
+    }
 
     #[test]
     fn appimage_portal_entry_is_hidden_and_cannot_inject_fields_or_arguments() {

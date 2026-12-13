@@ -51,6 +51,14 @@ xvfb-run -a dbus-run-session -- bash -eu -s -- "$binary" <<'SH'
   trap "kill $editor $writer $server 2>/dev/null || true" EXIT
   timeout 10 xdotool search --sync --onlyvisible --name "^SottoPasteTest$" windowfocus --sync
   printf "Sotto тест" | xclip -selection clipboard
+  printf "another selection" >"$HOME/replacement"
+  xdotool keydown Control_L
+  (cd "$HOME" && "$1" native_x11_changed_selection --ignored --nocapture)
+  sleep .5
+  test ! -f "$HOME/result"
+  test ! -f "$HOME/submitted"
+  test "$(xclip -selection clipboard -o)" = "another selection"
+  printf "Sotto тест" | xclip -selection clipboard
   unset SOTTO_TEST_ENTER
   for layout in us ru; do
     setxkbmap -layout "$layout"
