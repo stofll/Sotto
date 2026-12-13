@@ -1521,22 +1521,28 @@ fn local_model_stem(model_id: &str) -> Result<&str, String> {
 // Older Linux builds had no bundle catalog, so a saved bare ID
 // could only designate a local GGML file. Never override an installed bundle.
 #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
-pub(crate) fn migrate_local_selection(data: &mut serde_json::Value) {
+pub(crate) fn migrate_local_selection(data: &mut serde_json::Value) -> Result<(), String> {
     let Some(id) = data.get("model").and_then(|v| v.as_str()) else {
-        return;
+        return Ok(());
     };
     let Ok(entry) = bundle_manifest_entry(id) else {
-        return;
+        return Ok(());
     };
     if local_model_stem(id).is_err() {
-        return;
+        return Ok(());
     }
-    let Ok(dir) = models_dir() else { return };
-    let missing = std::fs::symlink_metadata(dir.join(entry.directory_name))
-        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    if missing && is_model_file_ready(&dir.join(format!("{id}.bin"))) {
+    let dir = models_dir()?;
+    match std::fs::symlink_metadata(dir.join(entry.directory_name)) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("MODEL_BUNDLE_STAT_FAILED: {e}")),
+    }
+    if inspect_model_file(&dir.join(format!("{id}.bin")))
+        .map_err(|e| format!("MODEL_FILE_STAT_FAILED: {e}"))?
+    {
         data["model"] = format!("local:{id}").into();
     }
+    Ok(())
 }
 
 /// GGML files sitting in the models directory that the catalogue does not
@@ -1623,12 +1629,17 @@ fn human_size(bytes: u64) -> String {
 }
 
 #[cfg(desktop)]
+fn inspect_model_file(path: &Path) -> std::io::Result<bool> {
+    match path.metadata() {
+        Ok(meta) => Ok(meta.is_file() && meta.len() >= MIN_VALID_MODEL_BYTES),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(desktop)]
 pub fn is_model_file_ready(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .metadata()
-            .map(|metadata| metadata.len() >= MIN_VALID_MODEL_BYTES)
-            .unwrap_or(false)
+    inspect_model_file(path).unwrap_or(false)
 }
 
 #[cfg(desktop)]

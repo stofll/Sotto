@@ -162,6 +162,23 @@ def test_background_load_failure_does_not_hide_active_capture(app, page):
     assert ui.calls("cancel_recording")[-1]["args"]["sessionId"] == 19
 
 
+def test_accepted_cancel_dismisses_processing_before_terminal_event(app, page):
+    ui = app("overlay")
+    ui.emit("recording-started", 19)
+    ui.emit("recording-stopped", 19)
+    overlay = page.get_by_test_id("overlay")
+    expect(overlay).to_have_attribute("data-state", "processing")
+    # The decoder can acknowledge cancellation while a native fragment is running.
+    ui.queue("cancel_recording", {"result": True})
+    page.keyboard.press("Escape")
+    assert ui.calls("cancel_recording")[-1]["args"] == {"sessionId": 19}
+    assert ui.calls("hide")[-1]["args"] == {"sessionId": 19, "entryId": None}
+    ui.emit("overlay-reset")
+    ui.emit("recording-started", 20)
+    ui.emit("whisper-cancelled", 19)
+    expect(overlay).to_have_attribute("data-state", "recording")
+
+
 def test_late_cancel_response_never_hides_a_new_recording(app, page):
     ui = app("overlay")
     ui.emit("recording-started", 19)

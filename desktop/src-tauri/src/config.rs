@@ -192,12 +192,23 @@ fn validate_onboarding_patch(patch: &Value) -> Result<(), String> {
 
 /// Classify the installation before startup migrations or UI preferences write
 /// to an empty config. An explicit unfinished introduction survives updates.
-pub fn initialize_onboarding(app: &AppHandle) -> Result<(), String> {
-    initialize_onboarding_at(&config_path(app)?, || {
+pub fn initialize_startup_config(app: &AppHandle) -> Result<(), String> {
+    initialize_startup_config_at(&config_path(app)?, || {
         crate::model::list_model_infos("", None)
             .iter()
             .any(|model| model.downloaded)
     })
+}
+
+fn initialize_startup_config_at(
+    path: &Path,
+    has_models: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    initialize_onboarding_at(path, has_models)?;
+    // A migration marker alone would make a fresh installation look configured.
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    migrate_linux_model(path)?;
+    Ok(())
 }
 
 fn initialize_onboarding_at(path: &Path, has_models: impl FnOnce() -> bool) -> Result<(), String> {
@@ -219,7 +230,7 @@ fn initialize_onboarding_at(path: &Path, has_models: impl FnOnce() -> bool) -> R
 }
 
 #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
-pub fn migrate_linux_model(path: &Path) -> Result<(), String> {
+fn migrate_linux_model(path: &Path) -> Result<(), String> {
     with_locked_config(path, |config, path| {
         const MIGRATED: &str = "linux_model_ids_migrated";
         if config.data.get(MIGRATED) == Some(&Value::Bool(true)) {
@@ -227,7 +238,7 @@ pub fn migrate_linux_model(path: &Path) -> Result<(), String> {
         }
         // Even an unchanged selection is final. Deleting a bundle later must
         // never reinterpret its ID as a colliding Whisper file on restart.
-        crate::model::migrate_local_selection(Arc::make_mut(&mut config.data));
+        crate::model::migrate_local_selection(Arc::make_mut(&mut config.data))?;
         config.set(MIGRATED, Value::Bool(true))?;
         config.save_at(path)
     })
@@ -1465,6 +1476,56 @@ mod tests {
             "https://opencode.ai/inference/openai/v1"
         );
         assert_eq!(ai["profiles"][2]["base_url"], "https://proxy.example/v1");
+    }
+
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn linux_model_migration_retries_after_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", &models);
+        let path = dir.path().join("config.json");
+        let initial = json!({"model": "gigaam-v3", "onboarding_completed": true});
+        fs::write(&path, initial.to_string()).unwrap();
+
+        // Both errors are deterministic even when tests run as root.
+        fs::write(&models, "not a directory").unwrap();
+        assert!(migrate_linux_model(&path).is_err());
+        assert_eq!(Config::load_at(&path).unwrap().as_value(), &initial);
+        fs::remove_file(&models).unwrap();
+        fs::create_dir(&models).unwrap();
+        let file = models.join("gigaam-v3.bin");
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        assert!(migrate_linux_model(&path).is_err());
+        assert_eq!(Config::load_at(&path).unwrap().as_value(), &initial);
+
+        fs::remove_file(&file).unwrap();
+        fs::File::create(file)
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+        migrate_linux_model(&path).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["model"], "local:gigaam-v3");
+        assert_eq!(saved["linux_model_ids_migrated"], true);
+    }
+
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn failed_first_run_can_retry_before_linux_model_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let blocked = path.with_extension("json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(initialize_startup_config_at(&path, || false).is_err());
+        assert!(!path.exists());
+        fs::remove_dir(blocked).unwrap();
+
+        initialize_startup_config_at(&path, || false).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["onboarding_completed"], false);
+        assert_eq!(saved["onboarding_step"], 0);
+        assert_eq!(saved["linux_model_ids_migrated"], true);
     }
 
     #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]

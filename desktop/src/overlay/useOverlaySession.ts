@@ -145,10 +145,10 @@ export function useOverlaySession() {
     }
     const closing = sessionId.current;
     void tauriInvoke<boolean>("cancel_recording", { sessionId: closing })
-      // A successful cancel emits a scoped terminal event. A delayed reply
-      // must not hide a new recording that has already claimed the window.
-      .catch(() => false)
-      .then((cancelled) => !cancelled && sessionId.current === closing ? hide() : undefined)
+      // The decoder may acknowledge cancellation before its current fragment
+      // finishes. Dismiss only if this session still owns the overlay.
+      .catch(() => {})
+      .then(() => sessionId.current === closing ? hide() : undefined)
       .finally(() => { if (sessionId.current === closing || sessionId.current === null) release(); });
   }, [state, dictationKey, lateEntryId]);
 
