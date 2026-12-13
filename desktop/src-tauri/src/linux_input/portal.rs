@@ -222,12 +222,19 @@ impl Session {
         auto_submit: bool,
         v: i32,
         valid: impl FnMut() -> bool,
-    ) -> Result<(), KeyError> {
+    ) -> Result<PasteResult, KeyError> {
         send_keys(auto_submit, v, valid, |code, pressed| {
             self.key(code, pressed)
         })
         .await
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteResult {
+    Delivered,
+    SubmitSkipped,
+    SubmitUnconfirmed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -243,7 +250,7 @@ async fn send_keys<F: std::future::Future<Output = Result<(), ()>>>(
     v: i32,
     mut valid: impl FnMut() -> bool,
     mut key: impl FnMut(i32, bool) -> F,
-) -> Result<(), KeyError> {
+) -> Result<PasteResult, KeyError> {
     // RemoteDesktop uses evdev keycodes, without X11's +8 offset.
     const CTRL: i32 = 29;
     const ENTER: i32 = 28;
@@ -262,20 +269,25 @@ async fn send_keys<F: std::future::Future<Output = Result<(), ()>>>(
         .map_err(|_| KeyError::Transport)?;
     if auto_submit {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        valid().then_some(()).ok_or(KeyError::Changed)?;
-        key(ENTER, true)
-            .await
-            .and(key(ENTER, false).await)
-            .map_err(|_| KeyError::Transport)?;
+        if !valid() {
+            return Ok(PasteResult::SubmitSkipped);
+        }
+        if key(ENTER, true).await.and(key(ENTER, false).await).is_err() {
+            return Ok(PasteResult::SubmitUnconfirmed);
+        }
     }
-    Ok(())
+    Ok(PasteResult::Delivered)
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let session = self.session.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = session.call::<_, _, ()>("Close", &()).await;
+            let _ = timeout(
+                Duration::from_secs(2),
+                session.call::<_, _, ()>("Close", &()),
+            )
+            .await;
         });
     }
 }
@@ -300,7 +312,14 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(result.is_ok(), failure == 6);
+            assert_eq!(
+                result,
+                match failure {
+                    0..=3 => Err(KeyError::Transport),
+                    4 | 5 => Ok(PasteResult::SubmitUnconfirmed),
+                    _ => Ok(PasteResult::Delivered),
+                }
+            );
             match failure {
                 0 => assert_eq!(events, [(29, true), (29, false)]),
                 1..=3 => assert_eq!(events, chord),
@@ -343,7 +362,14 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(result, Err(KeyError::Changed));
+            assert_eq!(
+                result,
+                if denied == 2 {
+                    Ok(PasteResult::SubmitSkipped)
+                } else {
+                    Err(KeyError::Changed)
+                }
+            );
             assert_eq!(
                 events,
                 [(29, true), (52, true), (52, false), (29, false)]

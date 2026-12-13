@@ -60,6 +60,9 @@ xvfb-run -a dbus-run-session -- bash -eu -s -- "$binary" <<'SH'
   test ! -f "$HOME/submitted"
   test "$(xclip -selection clipboard -o)" = "another selection"
   printf "Sotto тест" | xclip -selection clipboard
+  "$1" native_x11_modifier_pressed_during_read --ignored --nocapture
+  test ! -f "$HOME/result"
+  test ! -f "$HOME/submitted"
   setxkbmap -layout de
   "$1" native_x11_physical_modifiers --ignored
   unset SOTTO_TEST_ENTER

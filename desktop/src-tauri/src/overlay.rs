@@ -106,6 +106,12 @@ fn set_on_screen(value: bool) {
 // ---------------------------------------------------------------------------
 
 enum OverlayOp {
+    // Only the worker may install a snapshot or decide to retire it.
+    Session(&'static str, serde_json::Value),
+    Dismiss {
+        session_id: Option<u64>,
+        entry_id: Option<u64>,
+    },
     Show(String),
     ShowFor(String, Duration),
     /// Start leaving: the WebView plays its exit, then `Conceal` follows.
@@ -164,7 +170,10 @@ impl AutoHide {
             }
             OverlayOp::Hide => self.deadline = None,
             OverlayOp::Conceal => self.conceal = None,
-            OverlayOp::Configure(_) | OverlayOp::Presentation { .. } => {}
+            OverlayOp::Configure(_)
+            | OverlayOp::Presentation { .. }
+            | OverlayOp::Session(..)
+            | OverlayOp::Dismiss { .. } => {}
         }
     }
 
@@ -211,6 +220,11 @@ pub fn start_worker(app: AppHandle) {
     thread::spawn(move || {
         let mut auto_hide = AutoHide::default();
         while let Some(op) = auto_hide.receive(&rx) {
+            let Some(op) =
+                resolve_session_op(op, &mut crate::mutex_recover::lock(&SESSION_SNAPSHOT))
+            else {
+                continue;
+            };
             auto_hide.observe(&op, Instant::now());
             let result = match op {
                 OverlayOp::Show(state) | OverlayOp::ShowFor(state, _) => apply_show(&app, state),
@@ -220,6 +234,7 @@ pub fn start_worker(app: AppHandle) {
                     }
                 }),
                 OverlayOp::Conceal => apply_hide(&app),
+                OverlayOp::Session(..) | OverlayOp::Dismiss { .. } => unreachable!(),
                 OverlayOp::Configure(next) => {
                     *crate::mutex_recover::lock(&PREFERENCES) = next;
                     refresh_geometry(&app)
@@ -346,15 +361,50 @@ static SESSION_SNAPSHOT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
 // A late webview needs the same identity and result as a live listener.
 // Keep only presentation fields, never the draft or recognised text.
-fn remember(phase: &str, payload: &str) -> bool {
-    let Ok(data) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return false;
+fn resolve_session_op(
+    op: OverlayOp,
+    snapshot: &mut Option<serde_json::Value>,
+) -> Option<OverlayOp> {
+    let (phase, data) = match op {
+        OverlayOp::Session(phase, data) => (phase, data),
+        OverlayOp::Dismiss {
+            session_id,
+            entry_id,
+        } => {
+            let current = snapshot.as_ref();
+            if current.and_then(|s| s["session_id"].as_u64()) != session_id
+                || current.and_then(|s| s["entry_id"].as_u64()) != entry_id
+            {
+                return None;
+            }
+            return Some(OverlayOp::Hide);
+        }
+        other => return Some(other),
     };
     let id = data.as_u64().or_else(|| data["session_id"].as_u64());
-    let mut snapshot = crate::mutex_recover::lock(&SESSION_SNAPSHOT);
+    match phase {
+        "end" => {
+            if id.is_none() || snapshot.as_ref()?["session_id"].as_u64() != id {
+                return None;
+            }
+            *snapshot = None;
+            return Some(OverlayOp::Hide);
+        }
+        "loading" | "ready" => {
+            let (from, to) = if phase == "loading" {
+                ("processing", "loading")
+            } else {
+                ("loading", "processing")
+            };
+            let current = snapshot.as_mut().filter(|s| s["state"] == from)?;
+            current["state"] = to.into();
+            return Some(OverlayOp::Show(to.into()));
+        }
+        _ => (),
+    }
     let previous = snapshot.as_ref().and_then(|s| s["session_id"].as_u64());
     if id.is_some() && previous > id {
-        return false;
+        return None;
     }
     let mut next = serde_json::json!({"state":phase,"session_id":id});
     if phase == "pasted" {
@@ -367,7 +417,7 @@ fn remember(phase: &str, payload: &str) -> bool {
     }
     if phase == "late" {
         if snapshot.is_some() {
-            return false;
+            return None;
         }
         next["entry_id"] = data["entry_id"].clone();
     }
@@ -388,17 +438,21 @@ fn remember(phase: &str, payload: &str) -> bool {
         "done" => next["decoded_at"] = now.into(),
         _ => (),
     }
-    *snapshot = Some(next);
-    true
-}
-
-fn transition_phase(from: &str, to: &str) -> bool {
-    let mut snapshot = crate::mutex_recover::lock(&SESSION_SNAPSHOT);
-    let Some(value) = snapshot.as_mut().filter(|s| s["state"] == from) else {
-        return false;
+    let delay = match phase {
+        "done" => Some(STUCK_OVERLAY_TIMEOUT_MS),
+        "pasted" => Some(pasted_hold_ms(
+            preferences().pasted_hold_ms,
+            pasted_note_warns(&next),
+        )),
+        "late" => Some(LATE_ANSWER_NOTE_MS),
+        "error" => Some(AUTO_HIDE_DELAY_MS),
+        _ => None,
     };
-    value["state"] = to.into();
-    true
+    *snapshot = Some(next);
+    Some(match delay {
+        Some(ms) => OverlayOp::ShowFor(phase.into(), Duration::from_millis(ms)),
+        None => OverlayOp::Show(phase.into()),
+    })
 }
 
 #[command]
@@ -1036,8 +1090,11 @@ pub fn set_overlay_presentation(streaming: bool, needs_text: bool) {
 /// the backend's `whisper-cancelled` listener calls it from a tokio thread;
 /// doing the work here is what deadlocked the app.
 #[command]
-pub fn hide() {
-    post(OverlayOp::Hide);
+pub fn hide(session_id: Option<u64>, entry_id: Option<u64>) {
+    post(OverlayOp::Dismiss {
+        session_id,
+        entry_id,
+    });
 }
 
 /// Worker-thread body of `OverlayOp::Hide`. A window on screen gets its exit
@@ -1289,146 +1346,98 @@ const LATE_ANSWER_NOTE_MS: u64 = 8_000;
 pub fn subscribe_engine_events(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     subscribe_notices(app);
-    app.listen("recording-stopped", |e| {
-        remember("processing", e.payload());
-    });
-    // recording-started: emitted by `dictation::start` once capture begins.
-    // Maps to "recording" overlay state.
-    app.listen("recording-started", move |event| {
-        if !remember("recording", event.payload()) {
-            return;
-        }
-        post(OverlayOp::Show("recording".to_string()));
-    });
-
-    // whisper-started: dispatcher fires this when the engine begins
-    // inference. Maps to "processing" — the audio has stopped, the
-    // engine is now chewing on it.
-    app.listen("whisper-started", move |event| {
-        if !remember("processing", event.payload()) {
-            return;
-        }
-        post(OverlayOp::Show("processing".to_string()));
-    });
-
-    // whisper-done: dispatcher fires this on a successful
-    // InferenceCompleted — the speech is decoded, but the text has NOT
-    // been inserted yet: local formatting and (in hybrid mode) the LLM
-    // pass still run, and the latter can take tens of seconds. So this
-    // shows "done" without scheduling the usual hide; `paste-done` ends
-    // the cycle. The long timer is only a stuck-overlay guard — see
-    // `STUCK_OVERLAY_TIMEOUT_MS`.
-    app.listen("whisper-done", move |event| {
-        if !remember("done", event.payload()) {
-            return;
-        }
-        post(OverlayOp::ShowFor(
-            "done".to_string(),
-            Duration::from_millis(STUCK_OVERLAY_TIMEOUT_MS),
-        ));
-    });
-
-    // paste-done completes all three routes: insertion, clipboard or history.
-    // The recipe controls the duration unless an LLM warning needs more time.
-    app.listen("paste-done", move |event| {
-        if !remember("pasted", event.payload()) {
-            return;
-        }
-        let warned = serde_json::from_str::<serde_json::Value>(event.payload())
-            .is_ok_and(|payload| pasted_note_warns(&payload));
-        post(OverlayOp::ShowFor(
-            "pasted".to_string(),
-            Duration::from_millis(pasted_hold_ms(preferences().pasted_hold_ms, warned)),
-        ));
-    });
-
-    // llm-late-answer: an answer that missed the timeout arrived and is now in
-    // the history entry. Only an idle overlay says so — over a new recording
-    // or its result the note would be about the wrong dictation, and the
-    // history page carries the change either way.
-    app.listen("llm-late-answer", move |event| {
-        if visible_state().is_none() && remember("late", event.payload()) {
-            post(OverlayOp::ShowFor(
-                "late".to_string(),
-                Duration::from_millis(LATE_ANSWER_NOTE_MS),
-            ));
-        }
-    });
-
-    // paste-failed: the transcription succeeded but the text never reached
-    // the window. Releases the overlay from the "распознано" state it
-    // would otherwise hold until the stuck-overlay timeout.
-    app.listen("paste-failed", move |event| {
-        if !remember("error", event.payload()) {
-            return;
-        }
-        post(OverlayOp::ShowFor(
-            "error".to_string(),
-            Duration::from_millis(AUTO_HIDE_DELAY_MS),
-        ));
-    });
-
-    // whisper-failed: dispatcher fires this on a failed
-    // InferenceCompleted. Same auto-hide cadence as done, but with the
-    // "error" state.
-    app.listen("whisper-failed", move |event| {
-        if !remember("error", event.payload()) {
-            return;
-        }
-        post(OverlayOp::ShowFor(
-            "error".to_string(),
-            Duration::from_millis(AUTO_HIDE_DELAY_MS),
-        ));
-    });
-
-    // whisper-empty: dispatcher fires this when a transcription returns
-    // empty text — hide the overlay immediately (no "Текст готов" message).
-    for event in ["whisper-empty", "whisper-cancelled"] {
+    for (event, phase) in [
+        ("recording-started", "recording"),
+        ("recording-stopped", "processing"),
+        ("whisper-started", "processing"),
+        ("whisper-done", "done"),
+        ("paste-done", "pasted"),
+        ("paste-failed", "error"),
+        ("whisper-failed", "error"),
+        ("llm-late-answer", "late"),
+        ("whisper-empty", "end"),
+        ("whisper-cancelled", "end"),
+        ("whisper-loading", "loading"),
+        ("whisper-ready", "ready"),
+        ("whisper-load-failed", "ready"),
+    ] {
         app.listen(event, move |e| {
-            let Ok(id) = serde_json::from_str::<u64>(e.payload()) else {
+            let Ok(mut data) = serde_json::from_str::<serde_json::Value>(e.payload()) else {
                 return;
             };
-            let mut snapshot = crate::mutex_recover::lock(&SESSION_SNAPSHOT);
-            if snapshot.as_ref().is_some_and(|s| s["session_id"] == id) {
-                *snapshot = None;
-                post(OverlayOp::Hide);
+            // Do not queue transcripts or other unneeded event fields.
+            if let Some(fields) = data.as_object_mut() {
+                fields.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "session_id"
+                            | "entry_id"
+                            | "message"
+                            | "length"
+                            | "destination"
+                            | "ai_processing"
+                    )
+                });
             }
+            post(OverlayOp::Session(phase, data));
         });
     }
-
-    // whisper-loading: dispatcher fires this when the engine starts
-    // loading a model. Only worth showing when the user is waiting on it —
-    // i.e. a session is already in flight. The auto-load that runs at app
-    // startup also fires this, and popping a "Загрузка модели" pill at
-    // every launch is just noise (same reasoning as whisper-load-failed).
-    app.listen("whisper-loading", move |_event| {
-        if transition_phase("processing", "loading") {
-            post(OverlayOp::Show("loading".to_string()));
-        }
-    });
-
-    // whisper-ready: dispatcher fires this when the engine finishes
-    // loading a model successfully. The dictation still awaits inference;
-    // model readiness is not a terminal result for the recording.
-    app.listen("whisper-ready", move |_event| {
-        if transition_phase("loading", "processing") {
-            post(OverlayOp::Show("processing".to_string()));
-        }
-    });
-
-    // whisper-load-failed: dispatcher fires this when SetModel fails.
-    // A queued inference emits its own scoped terminal failure. Preserve
-    // capture and cancellation until that result arrives.
-    app.listen("whisper-load-failed", move |_event| {
-        if transition_phase("loading", "processing") {
-            post(OverlayOp::Show("processing".to_string()));
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_hide_cannot_erase_the_next_session_or_cancel_its_timer() {
+        use serde_json::json;
+        let mut current = None;
+        let mut timer = AutoHide::default();
+        let now = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (phase, id) in [("recording", 1), ("end", 1), ("recording", 2)] {
+            tx.send(OverlayOp::Session(phase, json!(id))).unwrap();
+        }
+        for _ in 0..3 {
+            let op = resolve_session_op(timer.receive(&rx).unwrap(), &mut current).unwrap();
+            timer.observe(&op, now);
+            if matches!(op, OverlayOp::Hide) {
+                timer.leave(now);
+            }
+        }
+        assert!(timer.conceal.is_none());
+        assert_eq!(current.as_ref().unwrap()["session_id"], 2);
+        for stale in [
+            OverlayOp::Dismiss {
+                session_id: None,
+                entry_id: Some(10),
+            },
+            OverlayOp::Dismiss {
+                session_id: Some(1),
+                entry_id: None,
+            },
+            OverlayOp::Session("end", json!(1)),
+        ] {
+            assert!(resolve_session_op(stale, &mut current).is_none());
+        }
+        assert!(matches!(
+            resolve_session_op(OverlayOp::Session("end", json!(2)), &mut current),
+            Some(OverlayOp::Hide)
+        ));
+        assert!(current.is_none());
+    }
+
+    #[test]
+    fn only_the_displayed_history_entry_can_dismiss_its_note() {
+        let mut snapshot = Some(serde_json::json!({"state":"late","entry_id":7}));
+        for (entry_id, accepted) in [(None, false), (Some(6), false), (Some(7), true)] {
+            let op = OverlayOp::Dismiss {
+                session_id: None,
+                entry_id,
+            };
+            assert_eq!(resolve_session_op(op, &mut snapshot).is_some(), accepted);
+        }
+    }
 
     #[test]
     fn terminal_deadlines_belong_to_the_latest_presentation() {

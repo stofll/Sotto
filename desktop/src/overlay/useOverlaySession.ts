@@ -119,7 +119,10 @@ export function useOverlaySession() {
     if (isClosingRef.current || state === null) return;
     isClosingRef.current = true;
     setIsClosing(true);
-    const hide = () => tauriInvoke("hide").catch(() => {});
+    const hide = () => tauriInvoke("hide", {
+      sessionId: state === "late" ? null : dictationKey,
+      entryId: state === "late" ? lateEntryId : null,
+    }).catch(() => {});
     // Each close must release the guard without hiding a newer session.
     // The pill has no other control, so a path that skips either one leaves
     // the user staring at an overlay they cannot dismiss until the
@@ -145,7 +148,7 @@ export function useOverlaySession() {
       .catch(() => false)
       .then((cancelled) => !cancelled && sessionId.current === closing ? hide() : undefined)
       .finally(() => { if (sessionId.current === closing || sessionId.current === null) release(); });
-  }, [state]);
+  }, [state, dictationKey, lateEntryId]);
 
   const resetDetails = (startedAt = Date.now()) => {
     isClosingRef.current = false;
@@ -196,6 +199,7 @@ export function useOverlaySession() {
     };
     const resetOverlayState = () => {
       sessionId.current = null;
+      setDictationKey(null);
       setLeaving(false);
       resetDetails();
       setState(null);

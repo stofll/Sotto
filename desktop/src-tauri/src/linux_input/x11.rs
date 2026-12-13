@@ -51,6 +51,7 @@ fn clear_modifiers(mask: KeyButMask) -> bool {
         & (KeyButMask::CONTROL
             | KeyButMask::SHIFT
             | KeyButMask::MOD1
+            | KeyButMask::MOD3
             | KeyButMask::MOD4
             | KeyButMask::MOD5))
         == KeyButMask::default()
@@ -108,7 +109,17 @@ fn paste_when_ready(
             "Буфер обмена изменился. Вставка отменена.",
         ));
     }
-    if target <= 1 || target == root || target != focus()? {
+    if target <= 1
+        || target == root
+        || target != focus()?
+        || !clear_modifiers(
+            conn.query_pointer(root)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .mask,
+        )
+    {
         return Err(crate::ui_text::t(
             "Активное окно изменилось. Вставьте текст вручную.",
         ));
@@ -128,6 +139,9 @@ fn paste_when_ready(
         if submit {
             std::thread::sleep(Duration::from_millis(30));
         }
+        if !matches() || focus()? != target || keycode(&conn, &[u32::from(b'v')])? != paste_key {
+            return Err("X11: paste target changed".into());
+        }
         let mut mask = conn
             .query_pointer(root)
             .map_err(|e| e.to_string())?
@@ -140,11 +154,7 @@ fn paste_when_ready(
             }
             mask = KeyButMask::from(u16::from(mask) & !u16::from(KeyButMask::CONTROL));
         }
-        if !clear_modifiers(mask)
-            || !matches()
-            || focus()? != target
-            || keycode(&conn, &[u32::from(b'v')])? != paste_key
-        {
+        if !clear_modifiers(mask) {
             return Err("X11: paste target changed".into());
         }
         Ok(())
@@ -213,6 +223,7 @@ mod tests {
             KeyButMask::CONTROL,
             KeyButMask::SHIFT,
             KeyButMask::MOD1,
+            KeyButMask::MOD3,
             KeyButMask::MOD4,
             KeyButMask::MOD5,
         ] {
@@ -240,6 +251,30 @@ mod tests {
             .output()
             .unwrap();
         read.status.success() && read.stdout == "Sotto тест".as_bytes()
+    }
+
+    #[test]
+    #[ignore = "requires an isolated X server and a focused test editor"]
+    fn native_x11_modifier_pressed_during_read_prevents_injection() {
+        use std::{cell::Cell, process::Command};
+        let count = Cell::new(0);
+        let shift = |action| {
+            Command::new("xdotool")
+                .args([action, "Shift_L"])
+                .status()
+                .unwrap()
+                .success()
+        };
+        let result = paste(true, || {
+            count.set(count.get() + 1);
+            if count.get() == 2 {
+                assert!(shift("keydown"))
+            }
+            expected_clipboard()
+        });
+        assert!(shift("keyup"));
+        assert_eq!(count.get(), 2);
+        assert!(result.is_err());
     }
 
     #[test]

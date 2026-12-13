@@ -93,22 +93,49 @@ def test_wayland_shortcut_fallback_does_not_replace_the_saved_preference(app, pa
     ui.saved("hotkey", ui.state()["config"]["hotkey"])
 
 
+def test_submit_warning_does_not_claim_that_paste_failed(app, page):
+    ui = app()
+    ui.emit("submit-warning", "Synthetic Enter skipped")
+    expect(page.get_by_role("alert")).to_have_text("Synthetic Enter skipped")
+    ui.emit("recording-started", 22)
+    expect(page.get_by_text("Synthetic Enter skipped")).to_have_count(0)
+
+
 def test_pending_portal_hides_preference(app, page):
-    app(runtime={"os": "linux", "linux_input": {
-        "wayland": True, "shortcut": None, "shortcut_failed": False, "paste_granted": False
-    }})
-    expect(page.locator(".hotkey-display__keys")).to_contain_text("Подтвердите сочетание")
+    app(
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": None,
+                "shortcut_failed": False,
+                "paste_granted": False,
+            },
+        }
+    )
+    expect(page.locator(".hotkey-display__keys")).to_contain_text(
+        "Подтвердите сочетание"
+    )
     expect(page.locator(".hotkey-display__keys .kbd")).to_have_count(0)
 
 
 def test_emergency_copy_stays_visible_until_dismissed(app, page):
     ui = app()
     message = "Synthetic clipboard warning"
-    ui.emit("paste-failed", {"session_id": 1, "message": message, "emergency_copy": True})
+    ui.emit(
+        "paste-failed", {"session_id": 1, "message": message, "emergency_copy": True}
+    )
     ui.emit("recording-started", 2)
     notice = page.locator(".window-banner").filter(has_text=message)
     expect(notice).to_be_visible()
-    ui.emit("whisper-failed", {"session_id": 3, "start_failed": True, "message": "Synthetic microphone error"})
+    ui.emit(
+        "whisper-failed",
+        {
+            "session_id": 3,
+            "start_failed": True,
+            "message": "Synthetic microphone error",
+        },
+    )
     expect(page.get_by_text("Synthetic microphone error")).to_be_visible()
     expect(notice).to_be_visible()
     notice.get_by_role("button").click()
@@ -579,6 +606,26 @@ def test_microphone_stream_failure_can_be_retried(app, page):
     button.click()
     expect(button).to_have_attribute("aria-pressed", "true")
     assert len(ui.calls("start_microphone_test")) == 2
+
+
+def test_meter_after_recovery_does_not_restore_stale_echo(app, page):
+    ui = app()
+    # Some headless WebKit builds have no audio output API.
+    page.evaluate(
+        "() => { window.AudioContext ??= class { async resume() {} async close() {} }; }"
+    )
+    echo = page.get_by_role("button", name="Эхо", exact=True)
+    meter = page.get_by_role("button", name="Проверка микрофона", exact=True)
+    echo.click()
+    expect(echo).to_have_attribute("aria-pressed", "true")
+    ui.queue("start_microphone_test", {"hold": True})
+    meter.click()
+    page.wait_for_function("window.__sottoTest.pending('start_microphone_test')")
+    assert ui.calls("start_microphone_test")[-1]["args"]["monitor"] is None
+    ui.emit("microphone-test-stopped", None)
+    ui.settle("start_microphone_test", result={"active": True, "monitor": False})
+    expect(meter).to_have_attribute("aria-pressed", "true")
+    expect(echo).to_have_attribute("aria-pressed", "false")
 
 
 def test_microphone_meter_responds_to_events(app, page):

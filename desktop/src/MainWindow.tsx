@@ -367,6 +367,7 @@ export function MainWindow() {
     unlisteners.push(subscribe<{ start_failed?: boolean; message?: string }>("whisper-failed", (event) => {
       if (mounted && event?.start_failed && event.message) setSessionError(event.message);
     }));
+    unlisteners.push(subscribe<string>("submit-warning", (message) => { if (mounted) setSessionError(message); }));
     unlisteners.push(subscribe("recording-started", () => { if (mounted) setSessionError(null); }));
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
     // Native `app-error` events with `kind === "permission"` carry

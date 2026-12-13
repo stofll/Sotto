@@ -57,6 +57,14 @@ impl Permission {
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
+    fn check_request(&self, generation: u64, enabled: bool) -> Result<(), String> {
+        if enabled && generation == self.generation {
+            Ok(())
+        } else {
+            Err(t("Запрос на вставку Wayland отменён или заменён новым."))
+        }
+    }
+
     fn current(&self, session: &Arc<Session>) -> bool {
         self.active
             .as_ref()
@@ -71,11 +79,12 @@ static STARTUP_ERROR: Mutex<bool> = Mutex::new(false);
 
 pub fn status() -> serde_json::Value {
     let wayland = wayland();
+    let failed = !wayland && hotkey::listener_failed();
     let binding = lock(&BINDING);
     serde_json::json!({
         "wayland": wayland,
         "shortcut": binding.as_ref().map(|b| b.description.clone()),
-        "shortcut_failed": *lock(&STARTUP_ERROR),
+        "shortcut_failed": failed || *lock(&STARTUP_ERROR),
         "paste_granted": lock(&KEYBOARD).active.is_some(),
     })
 }
@@ -470,11 +479,13 @@ pub fn startup(app: AppHandle, key: String) {
             if crate::config::hotkey_from(config) != key || lock(&BINDING).is_some() {
                 return;
             }
-            if let Ok(Some(prepared)) = result {
-                install(&app, prepared);
-            } else {
-                changed(&app, true);
+            if let Ok(Some(mut prepared)) = result {
+                if prepared.validate().is_ok() {
+                    install(&app, prepared);
+                    return;
+                }
             }
+            changed(&app, true);
         });
     });
 }
@@ -526,14 +537,14 @@ pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
     // The checkbox may have been cleared while the system dialog was open.
     crate::config::read_locked(&crate::config::config_path(&app)?, |cfg| {
         let mut permission = lock(&KEYBOARD);
-        if cfg.as_value()["auto_paste"] != false && generation == permission.generation {
-            permission.active = Some(Keyboard {
-                generation,
-                session,
-                _stop: stop,
-            });
-        }
-    })?;
+        permission.check_request(generation, cfg.as_value()["auto_paste"] != false)?;
+        permission.active = Some(Keyboard {
+            generation,
+            session,
+            _stop: stop,
+        });
+        Ok::<(), String>(())
+    })??;
     let _ = app.emit_to("main", "linux-input-changed", ());
     tauri::async_runtime::spawn(async move {
         tokio::select! {
@@ -607,8 +618,18 @@ pub fn send_paste(
         let v = wayland_v(app)
             .ok_or_else(|| t("Не удалось определить клавишу вставки. Проверьте раскладку."))?;
         let valid = || wayland_v(app) == Some(v) && matches() && lock(&KEYBOARD).current(&session);
-        match tauri::async_runtime::block_on(session.paste(auto_submit, v, valid)) {
-            Ok(()) => return Ok(()),
+        let result = tauri::async_runtime::block_on(session.paste(auto_submit, v, valid));
+        match result {
+            Ok(portal::PasteResult::Delivered) => return Ok(()),
+            Ok(portal::PasteResult::SubmitSkipped) => {
+                let _ = app.emit_to(
+                    "main",
+                    "submit-warning",
+                    t("Комбинация вставки отправлена. Enter пропущен. Проверьте активное окно."),
+                );
+                return Ok(());
+            }
+            Ok(portal::PasteResult::SubmitUnconfirmed) => (),
             Err(portal::KeyError::Changed) => {
                 return Err(t("Буфер обмена изменился. Вставка отменена."))
             }
@@ -620,6 +641,11 @@ pub fn send_paste(
             .is_some()
         {
             let _ = app.emit_to("main", "linux-input-changed", ());
+        }
+        if matches!(result, Ok(portal::PasteResult::SubmitUnconfirmed)) {
+            let warning=t("Комбинация вставки отправлена. Проверьте, сработал ли Enter, и заново разрешите вставку Wayland.");
+            let _ = app.emit_to("main", "submit-warning", warning);
+            return Ok(());
         }
         // A failed key-up may follow a successful paste. Drop the session
         // and never send a second Ctrl+V to find out.
@@ -670,6 +696,19 @@ pub fn toggle(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_grants_fail_even_after_reenabling_auto_paste() {
+        let mut grant = Permission {
+            generation: 0,
+            active: None,
+        };
+        let first = grant.invalidate();
+        assert!(grant.check_request(first, false).is_err());
+        let second = grant.invalidate();
+        assert!(grant.check_request(first, true).is_err());
+        assert!(grant.check_request(second, true).is_ok());
+    }
+
     #[test]
     fn a_portal_must_confirm_the_actual_dictation_shortcut() {
         use zbus::zvariant::{OwnedValue, Str};

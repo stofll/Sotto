@@ -80,6 +80,19 @@ pub(super) fn start(
         };
         physical_key(&conn, name)?
     };
+    // Seed once, then follow XI2 order. A query during a delayed key
+    // press can already include unrelated keys from after its release.
+    let mut keys = if button.is_none() {
+        PressedKeys(
+            conn.query_keymap()
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .keys,
+        )
+    } else {
+        PressedKeys::default()
+    };
     let (stop, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
     let retired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = retired.clone();
@@ -102,7 +115,10 @@ pub(super) fn start(
                     checked = std::time::Instant::now();
                 }
                 let input = match event {
-                    None => TriggerEvent::Interrupted,
+                    None => {
+                        keys.update(code, false);
+                        TriggerEvent::Interrupted
+                    }
                     Some(Event::ButtonPress(e)) if button == Some(e.detail) => {
                         // Only the trigger press is consumed. XI2 reports the release
                         // even if another window takes a grab in the meantime.
@@ -124,31 +140,33 @@ pub(super) fn start(
                         }
                         TriggerEvent::Up
                     }
-                    Some(Event::XinputRawKeyPress(e)) if e.detail == u32::from(code) => {
-                        if machine.is_down() {
+                    Some(Event::XinputRawKeyPress(e)) => {
+                        let Ok(key) = u8::try_from(e.detail) else {
+                            continue;
+                        };
+                        keys.update(key, true);
+                        if key == code {
+                            if machine.is_down() {
+                                continue;
+                            }
+                            keys.modifier_press(code)
+                        } else if machine.is_down() {
+                            TriggerEvent::OtherInput
+                        } else {
                             continue;
                         }
-                        // Inspect simultaneous key state only on the chosen modifier.
-                        let alone = conn
-                            .query_keymap()
-                            .ok()
-                            .and_then(|c| c.reply().ok())
-                            .is_some_and(|mut reply| {
-                                reply.keys[usize::from(code / 8)] &= !(1 << (code % 8));
-                                reply.keys == [0; 32]
-                            });
-                        if alone {
-                            TriggerEvent::Down
-                        } else {
-                            TriggerEvent::ChordDown
-                        }
                     }
-                    Some(Event::XinputRawKeyRelease(e)) if e.detail == u32::from(code) => {
+                    Some(Event::XinputRawKeyRelease(e)) => {
+                        let Ok(key) = u8::try_from(e.detail) else {
+                            continue;
+                        };
+                        keys.update(key, false);
+                        if key != code {
+                            continue;
+                        }
                         TriggerEvent::Up
                     }
-                    Some(Event::XinputRawKeyPress(_) | Event::XinputRawButtonPress(_))
-                        if machine.is_down() =>
-                    {
+                    Some(Event::XinputRawButtonPress(_)) if machine.is_down() => {
                         TriggerEvent::OtherInput
                     }
                     _ => continue,
@@ -156,16 +174,72 @@ pub(super) fn start(
                 handle_trigger_event(&mut machine, &app, &state, input);
             }
             handle_trigger_event(&mut machine, &app, &state, TriggerEvent::Interrupted);
+            if !stopped.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let _ = app.emit_to("main", "linux-input-changed", ());
+            }
         })
         .map_err(|e| e.to_string())?;
     Ok(ActiveListener {
         trigger,
+        retired: retired.clone(),
         stop: Box::new(move || {
             retired.store(true, std::sync::atomic::Ordering::Release);
             drop(stop);
             let _ = worker.join();
         }),
     })
+}
+
+#[derive(Default)]
+struct PressedKeys([u8; 32]);
+
+impl PressedKeys {
+    fn update(&mut self, code: u8, pressed: bool) {
+        let byte = &mut self.0[usize::from(code / 8)];
+        let mask = 1 << (code % 8);
+        if pressed {
+            *byte |= mask
+        } else {
+            *byte &= !mask
+        }
+    }
+    fn modifier_press(&self, code: u8) -> TriggerEvent {
+        let mut other = self.0;
+        other[usize::from(code / 8)] &= !(1 << (code % 8));
+        if other == [0; 32] {
+            TriggerEvent::Down
+        } else {
+            TriggerEvent::ChordDown
+        }
+    }
+}
+
+#[test]
+fn queued_keys_only_cancel_a_tap_when_they_overlap() {
+    let tap = |events: &[(u8, bool)]| {
+        let mut keys = PressedKeys::default();
+        let mut machine = TriggerStateMachine::new(NativeTrigger::RightCtrl);
+        let mut toggles = 0;
+        for &(key, pressed) in events {
+            keys.update(key, pressed);
+            let input = match (key, pressed) {
+                (105, true) => keys.modifier_press(key),
+                (105, false) => TriggerEvent::Up,
+                (_, true) => TriggerEvent::OtherInput,
+                _ => continue,
+            };
+            if machine.handle(input, true) == Some(TriggerAction::Toggle) {
+                toggles += 1
+            }
+        }
+        toggles
+    };
+    assert_eq!(tap(&[(105, true), (105, false), (42, true)]), 1);
+    assert_eq!(tap(&[(105, true), (42, true), (105, false)]), 0);
+    assert_eq!(
+        tap(&[(42, true), (105, true), (42, false), (105, false)]),
+        0
+    );
 }
 
 fn physical_key(conn: &RustConnection, name: &[u8; 4]) -> Result<u8, String> {

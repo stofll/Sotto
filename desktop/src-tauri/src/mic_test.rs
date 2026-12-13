@@ -36,6 +36,7 @@ const LEVEL_POLL_HZ: u64 = 25;
 #[derive(Debug, Clone, Serialize)]
 pub struct MicrophoneTestInfo {
     pub active: bool,
+    pub monitor: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +110,7 @@ impl MicrophoneTest {
         &self,
         app: &AppHandle,
         microphone: Option<String>,
-        monitor: bool,
+        monitor: Option<bool>,
     ) -> Result<bool, String> {
         let mut guard = crate::mutex_recover::lock(&self.inner);
         if guard
@@ -124,7 +125,9 @@ impl MicrophoneTest {
         if guard.recorder.is_some() {
             // Already capturing (the level check and echo share one stream):
             // only the monitoring flag can still differ.
-            guard.monitor.store(monitor, Ordering::Release);
+            if let Some(enabled) = monitor {
+                guard.monitor.store(enabled, Ordering::Release);
+            }
             return Ok(true);
         }
         let recorder = AudioRecorder::new(AudioConfig::default())
@@ -138,7 +141,8 @@ impl MicrophoneTest {
         guard.active = true;
         guard.started_at = Instant::now();
         guard.stop_signal.store(false, Ordering::Release);
-        guard.monitor = Arc::new(AtomicBool::new(monitor));
+        // A meter-only request must never revive echo from a dead stream.
+        guard.monitor = Arc::new(AtomicBool::new(monitor.unwrap_or(false)));
         // The poller reads the same flag the `set_monitor` command writes, so
         // echo can be toggled mid-test without restarting the capture.
         let monitor_flag = Arc::clone(&guard.monitor);
@@ -208,8 +212,10 @@ impl MicrophoneTest {
     }
 
     pub fn info(&self) -> Result<MicrophoneTestInfo, String> {
+        let guard = crate::mutex_recover::lock(&self.inner);
         Ok(MicrophoneTestInfo {
-            active: crate::mutex_recover::lock(&self.inner).active,
+            active: guard.active,
+            monitor: guard.active && guard.monitor.load(Ordering::Acquire),
         })
     }
 
@@ -372,7 +378,7 @@ pub(crate) async fn start_microphone_test(
                 test.start(
                     &app_for_worker,
                     crate::config::microphone_selection(microphone),
-                    monitor.unwrap_or(false),
+                    monitor,
                 )
             }))
         })

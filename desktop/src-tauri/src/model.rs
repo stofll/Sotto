@@ -1500,6 +1500,10 @@ fn artifact_named(
 /// ends up in `models_dir().join(...)`. Restricting it to a flat filename
 /// keeps a crafted id from naming a file outside the models directory.
 fn local_model_stem(model_id: &str) -> Result<&str, String> {
+    let model_id = match model_id.strip_prefix("local:") {
+        Some(stem) if bundle_manifest_entry(stem).is_ok() => stem,
+        _ => model_id,
+    };
     let acceptable = !model_id.is_empty()
         && model_id.len() <= 128
         && !model_id.starts_with('.')
@@ -1511,6 +1515,27 @@ fn local_model_stem(model_id: &str) -> Result<&str, String> {
         Ok(model_id)
     } else {
         Err(format!("UNKNOWN_MODEL: {model_id}"))
+    }
+}
+
+// Older Linux builds had no bundle catalog, so a saved bare ID
+// could only designate a local GGML file. Never override an installed bundle.
+#[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+pub(crate) fn migrate_local_selection(data: &mut serde_json::Value) {
+    let Some(id) = data.get("model").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let Ok(entry) = bundle_manifest_entry(id) else {
+        return;
+    };
+    if local_model_stem(id).is_err() {
+        return;
+    }
+    let Ok(dir) = models_dir() else { return };
+    let missing = std::fs::symlink_metadata(dir.join(entry.directory_name))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if missing && is_model_file_ready(&dir.join(format!("{id}.bin"))) {
+        data["model"] = format!("local:{id}").into();
     }
 }
 
@@ -1559,16 +1584,21 @@ fn discover_local_models_in(dir: &Path) -> Vec<(String, u64)> {
             let stem = path.file_stem()?.to_str()?;
             // Same validation as the inbound path, so a file the app cannot
             // later resolve by id never makes it into the list.
-            local_model_stem(stem).ok()?;
+            // The namespace separator is not part of any valid file stem.
+            if local_model_stem(stem).ok()? != stem {
+                return None;
+            }
             // Catalogue ids (including aliases such as `turbo`) win in
             // `model_path`. Publishing `turbo.bin` as a local model would
             // therefore create a duplicate UI id and selecting it would load
             // the catalogue's `ggml-large-v3-turbo-q8_0.bin` instead.
-            if normalize_model_id(stem).is_ok() {
-                return None;
-            }
+            let id = match catalog_model(stem) {
+                Some(model) if model.engine.is_sherpa() => format!("local:{stem}"),
+                Some(_) => return None,
+                None => stem.to_string(),
+            };
             let bytes = path.metadata().ok()?.len();
-            Some((stem.to_string(), bytes))
+            Some((id, bytes))
         })
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1959,10 +1989,11 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             .find_map(|artifact| quantization_of(artifact.file_name))
             .map(str::to_string),
     });
-    let local = discover_local_models().into_iter().map(|(stem, bytes)| {
+    let local = discover_local_models().into_iter().map(|(id, bytes)| {
+        let stem = id.strip_prefix("local:").unwrap_or(&id);
         ModelInfo {
-            id: stem.clone(),
-            label: local_model_label(&stem).to_string(),
+            id: id.clone(),
+            label: local_model_label(stem).to_string(),
             size: human_size(bytes),
             // Peak RAM depends on the architecture and quantisation baked
             // into the file, neither of which is readable from the outside.
@@ -1970,8 +2001,8 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             ram_bytes: None,
             recommended: false,
             downloaded: true,
-            selected: stem == selected,
-            loaded: loaded_model_id == Some(stem.as_str()),
+            selected: id == selected,
+            loaded: loaded_model_id == Some(id.as_str()),
             local: true,
             engine: ModelEngine::Whisper.wire_name().to_string(),
             compute_backend: "CPU/GPU".to_string(),
@@ -1982,7 +2013,7 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             // A marker in the name is the only thing that can be learned about
             // a foreign file without opening it; its absence is more honest
             // than a guess.
-            quantization: quantization_of(&stem).map(str::to_string),
+            quantization: quantization_of(stem).map(str::to_string),
         }
     });
     catalogue.chain(bundles).chain(local).collect()
@@ -2003,18 +2034,25 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
 /// reachable from here.
 #[cfg(desktop)]
 pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
-    // Every sherpa family lives in a bundle directory, not in a `.bin` file.
-    // Asking the engine rather than naming one family keeps a model added to
-    // the catalog from being undeletable: the id of a bundle also passes
-    // `local_model_stem`, so the file branch below would look for
-    // `parakeet-tdt-v3.bin`, not find it, and report "nothing to delete"
-    // while the bundle stayed on disk.
+    delete_after_inspection(model_id, None)
+}
+
+#[cfg(desktop)]
+fn delete_after_inspection(
+    model_id: &str,
+    original: Option<CheckedBundle>,
+) -> Result<bool, String> {
     if model_engine(model_id)?.is_sherpa() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
         let Some(files) = bundle_contents(&path, entry)? else {
             return Ok(false);
         };
+        if let Some(original) = original {
+            original
+                .verify_location(&path)
+                .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
+        }
         return remove_checked_bundle(&path, files)
             .map(|_| true)
             .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"));
@@ -2103,7 +2141,17 @@ pub(crate) async fn delete_model(
         .map(str::to_string)
         .unwrap_or_else(|_| model.clone());
     let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let mut checked = None;
     if loaded.as_deref() == Some(normalized.as_str()) {
+        // Reject conflicts before evicting a working model. Hold the
+        // directory until its location and contents can be checked again.
+        if model_engine(&model)?.is_sherpa() {
+            let entry = bundle_manifest_entry(&model)?;
+            checked = bundle_contents(&models_dir()?.join(entry.directory_name), entry)?;
+            if checked.is_none() {
+                return Ok(false);
+            }
+        }
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
         state
             .engine_cmd_tx
@@ -2117,7 +2165,7 @@ pub(crate) async fn delete_model(
             .map_err(|e| format!("engine reply dropped: {e}"))?;
         let _ = app.emit("model-unloaded", normalized.clone());
     }
-    let removed = delete_cached_model(&model)?;
+    let removed = delete_after_inspection(&model, checked)?;
     if removed {
         use tauri::Manager;
         if let Some(telemetry) = app.try_state::<crate::telemetry::Telemetry>() {
@@ -2847,10 +2895,30 @@ mod tests {
 
     #[cfg(sotto_sherpa)]
     #[test]
-    fn discovery_skips_local_file_that_collides_with_sherpa_id() {
+    fn local_whisper_and_sherpa_can_share_a_stem() {
         let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(MODELS_DIR_ENV, dir.path());
         write_model_file(dir.path(), "gigaam-v3.bin");
-        assert!(discover_local_models_in(dir.path()).is_empty());
+        let local = "local:gigaam-v3";
+        assert!(is_downloaded(local));
+        assert!(model_engine("gigaam-v3").unwrap().is_sherpa());
+        assert_eq!(model_engine(local).unwrap(), ModelEngine::Whisper);
+        let ModelLoadSpec::Whisper { path, .. } = model_load_spec(local, false).unwrap() else {
+            panic!("expected Whisper")
+        };
+        assert_eq!(path, dir.path().join("gigaam-v3.bin"));
+        let models = list_model_infos(local, Some(local));
+        assert!(models
+            .iter()
+            .any(|m| m.id == local && m.local && m.selected && m.loaded));
+        assert!(models
+            .iter()
+            .any(|m| m.id == "gigaam-v3" && !m.local && !m.selected));
+        assert!(model_path("local:../gigaam-v3").is_err());
+        assert!(model_path("local:tiny").is_err());
+        std::fs::create_dir(dir.path().join("gigaam-v3")).unwrap();
+        assert!(delete_cached_model(local).unwrap());
+        assert!(dir.path().join("gigaam-v3").exists());
     }
 
     #[test]
@@ -3011,6 +3079,22 @@ mod tests {
         assert!(remove_checked_bundle(&original, checked).is_err());
         assert!(other.join("tokens.txt").is_file());
         assert!(moved.join("tokens.txt").is_file());
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn model_delete_checks_before_and_after_unload() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(MODELS_DIR_ENV, dir.path());
+        let entry = bundle_manifest_entry("gigaam-v3").unwrap();
+        let path = dir.path().join(entry.directory_name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("tokens.txt"), b"fixture").unwrap();
+        let checked = bundle_contents(&path, entry).unwrap();
+        std::fs::write(path.join("notes"), b"mine").unwrap();
+        assert!(bundle_contents(&path, entry).is_err());
+        assert!(delete_after_inspection(entry.public_id, checked).is_err());
+        assert!(path.join("tokens.txt").exists());
     }
 
     #[cfg(sotto_sherpa)]

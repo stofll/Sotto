@@ -309,11 +309,20 @@ fn process_events(
 
 struct ActiveListener {
     trigger: NativeTrigger,
+    #[cfg(target_os = "linux")]
+    retired: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     stop: Box<dyn FnOnce() + Send>,
 }
 
 impl ActiveListener {
+    fn running(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return !self.retired.load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
     fn stop(self) {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         (self.stop)();
@@ -322,9 +331,41 @@ impl ActiveListener {
 
 static ACTIVE: LazyLock<Mutex<Option<ActiveListener>>> = LazyLock::new(|| Mutex::new(None));
 
+#[cfg(target_os = "linux")]
+pub(super) fn listener_failed() -> bool {
+    crate::mutex_recover::lock(&ACTIVE)
+        .as_ref()
+        .is_some_and(|listener| !listener.running())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn forget_failed_listener() {
+    let retired = crate::mutex_recover::lock(&ACTIVE).take_if(|l| !l.running());
+    if let Some(listener) = retired {
+        listener.stop();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn listener_exit_is_local_to_its_registration() {
+    let listener = || ActiveListener {
+        trigger: NativeTrigger::RightCtrl,
+        retired: std::sync::Arc::default(),
+        stop: Box::new(|| {}),
+    };
+    let old = listener();
+    let replacement = listener();
+    old.retired
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(!old.running());
+    assert!(replacement.running());
+}
+
 pub fn active_trigger() -> Option<NativeTrigger> {
     crate::mutex_recover::lock(&ACTIVE)
         .as_ref()
+        .filter(|listener| listener.running())
         .map(|listener| listener.trigger)
 }
 
@@ -351,7 +392,7 @@ pub(super) fn replace_listener(
     if !force
         && guard
             .as_ref()
-            .is_some_and(|active| active.trigger == trigger)
+            .is_some_and(|active| active.trigger == trigger && active.running())
     {
         return Ok(());
     }

@@ -8,6 +8,11 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 mod native_trigger;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn listener_failed() -> bool {
+    native_trigger::listener_failed()
+}
 pub(crate) use native_trigger::uninstall as uninstall_native_trigger;
 pub use native_trigger::NativeTrigger;
 
@@ -450,6 +455,10 @@ pub fn re_register(app: &AppHandle, state: &AppState, old: &str, new: &str) -> R
         return Ok(());
     }
     register(app, state, new)?;
+    #[cfg(target_os = "linux")]
+    if matches!(new_binding, ParsedBinding::Shortcut(_)) {
+        native_trigger::forget_failed_listener();
+    }
     if let Some(old_b) = old_binding.filter(|old_b| !same_binding(old_b, &new_binding)) {
         if binding_is_registered(app, &old_b) {
             if let Err(error) = unregister(app, old) {

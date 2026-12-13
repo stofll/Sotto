@@ -199,10 +199,12 @@ export function install(seed: any = {}) {
       case 'plugin:window|minimize': case 'plugin:window|toggle_maximize': case 'plugin:window|close':
       case 'plugin:window|start_dragging': case 'overlay_ready': case 'hide': case 'paste_target_name': case 'overlay_notch':
       case 'set_overlay_presentation': case 'open_url':
-      case 'start_microphone_test': case 'stop_microphone_test': case 'set_microphone_test_monitor':
       case 'preview_sound_cue': case 'preview_output_duck': case 'open_diagnostics_folder':
       case 'open_recordings_folder':
       case 'validate_hotkey': return null;
+      case 'start_microphone_test': return { active: true, monitor: args.monitor === true };
+      case 'stop_microphone_test': return { active: false, monitor: false };
+      case 'set_microphone_test_monitor': return { active: true, monitor: args.enabled === true };
       case 'set_hotkey_capture': case 'cancel_audio_file':
       case 'track_ui_event': return null;
       default:

@@ -158,7 +158,9 @@ describe("Tauri command arguments", () => {
   it("reads signatures with additional attributes and comments", () => {
     expect(commands.get("process_text_ai")?.required).toEqual(new Set(["text"]));
     expect(commands.get("test_ai_prompt")?.accepted.has("profile_id")).toBe(true);
+    expect(commands.get("start_microphone_test")?.accepted).toEqual(new Set(["microphone", "monitor"]));
     expect(commands.get("hide")?.required).toEqual(new Set());
+    expect(commands.get("hide")?.accepted).toEqual(new Set(["sessionId", "entryId"]));
     expect(commands.get("validate_hotkey")?.required).toEqual(new Set(["hotkey"]));
     expect(commands.get("set_hotkey_capture")?.required).toEqual(new Set(["active"]));
   });

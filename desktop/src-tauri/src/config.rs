@@ -265,6 +265,8 @@ impl Config {
         crate::dictionaries::migrate(&mut data);
         crate::overlay_preferences::migrate(&mut data);
         migrate_provider_urls(&mut data);
+        #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+        crate::model::migrate_local_selection(&mut data);
         let data = Arc::new(data);
         if let Some(stamp) = stamp {
             remember(path, stamp, &data);
@@ -1450,6 +1452,26 @@ mod tests {
             "https://opencode.ai/inference/openai/v1"
         );
         assert_eq!(ai["profiles"][2]["base_url"], "https://proxy.example/v1");
+    }
+
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn old_linux_selection_resolves_a_colliding_whisper_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", dir.path());
+        let load = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, r#"{"model":"gigaam-v3"}"#).unwrap();
+            Config::load_at(&path).unwrap().get_string("model").unwrap()
+        };
+        assert_eq!(load("missing.json"), "gigaam-v3");
+        std::fs::File::create(dir.path().join("gigaam-v3.bin"))
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+        assert_eq!(load("legacy.json"), "local:gigaam-v3");
+        std::fs::create_dir(dir.path().join("gigaam-v3")).unwrap();
+        assert_eq!(load("bundle.json"), "gigaam-v3");
     }
 
     #[test]

@@ -32,7 +32,8 @@ def check_dependencies(path, names):
     dependencies = subprocess.check_output(["ldd", path], text=True)
     for name in names:
         resolved = next(
-            (line.split()[2] for line in dependencies.splitlines() if line.strip().startswith(name + " ")),
+            (line.partition(" => ")[2].rsplit(" (", 1)[0].strip()
+             for line in dependencies.splitlines() if line.strip().startswith(name + " => ")),
             None,
         )
         if not resolved or Path(resolved).resolve() != runtime / name:

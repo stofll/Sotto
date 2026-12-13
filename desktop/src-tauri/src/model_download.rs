@@ -491,6 +491,18 @@ pub async fn download_spec_to_dir(
     progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
     on_verifying: Option<&(dyn Fn() + Send + Sync)>,
 ) -> Result<DownloadOutcome, ModelDownloadError> {
+    download_file(client, spec, dir, cancel_flag, progress, on_verifying, None).await
+}
+
+async fn download_file(
+    client: &reqwest::Client,
+    spec: &DownloadSpec,
+    dir: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
+    on_verifying: Option<&(dyn Fn() + Send + Sync)>,
+    guard: Option<&crate::state::DownloadGuard>,
+) -> Result<DownloadOutcome, ModelDownloadError> {
     if cancel_flag.load(Ordering::Relaxed) {
         return Err(ModelDownloadError::Cancelled);
     }
@@ -511,6 +523,9 @@ pub async fn download_spec_to_dir(
                 downloaded: spec.expected_bytes,
                 total: Some(spec.expected_bytes),
             });
+        }
+        if guard.is_some_and(|g| !g.begin_publication()) {
+            return Err(ModelDownloadError::Cancelled);
         }
         return Ok(DownloadOutcome {
             path: final_path,
@@ -712,6 +727,9 @@ pub async fn download_spec_to_dir(
         }
     }
     drop(file);
+    if guard.is_some_and(|g| !g.begin_publication()) {
+        return Err(ModelDownloadError::Cancelled);
+    }
     std::fs::rename(&part_path, &final_path).map_err(|error| {
         ModelDownloadError::filesystem(
             &format!("rename {} -> {}", part_path.display(), final_path.display()),
@@ -790,6 +808,18 @@ pub async fn download_bundle_to_dir(
     cancel_flag: &Arc<AtomicBool>,
     progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
     on_verifying: Option<&(dyn Fn() + Send + Sync)>,
+) -> Result<BundleDownloadOutcome, ModelDownloadError> {
+    assemble_bundle(client, spec, dir, cancel_flag, progress, on_verifying, None).await
+}
+
+async fn assemble_bundle(
+    client: &reqwest::Client,
+    spec: &BundleDownloadSpec,
+    dir: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
+    on_verifying: Option<&(dyn Fn() + Send + Sync)>,
+    guard: Option<&crate::state::DownloadGuard>,
 ) -> Result<BundleDownloadOutcome, ModelDownloadError> {
     if spec.artifacts.is_empty() {
         return Err(ModelDownloadError::Other(
@@ -904,6 +934,13 @@ pub async fn download_bundle_to_dir(
     pinned
         .verify_location(&stage_dir)
         .map_err(|e| ModelDownloadError::filesystem("publish staging dir", e))?;
+    if !guard.map_or_else(
+        || !cancel_flag.load(Ordering::Acquire),
+        crate::state::DownloadGuard::begin_publication,
+    ) {
+        discard_bundle_partial(&stage_dir, spec, pinned);
+        return Err(ModelDownloadError::Cancelled);
+    }
     drop(pinned);
     std::fs::rename(&stage_dir, &final_dir).map_err(|error| {
         ModelDownloadError::filesystem(
@@ -981,6 +1018,9 @@ pub(crate) async fn download_model(
     // pressed within the first second would find nothing to cancel. The same
     // registration rejects a second download of the same model: both would write
     // one `*.part` and race each other checking its checksum.
+    let model = crate::model::normalize_model_id(&model)
+        .unwrap_or(&model)
+        .to_owned();
     let Some(download) = state.try_claim_download(&model) else {
         return Err(crate::ui_text::t("Эта модель уже скачивается."));
     };
@@ -1000,6 +1040,9 @@ pub(crate) async fn download_model(
                 .await
                 .map_err(|error| format!("bundle verification task failed: {error}"))??;
         if already_ready {
+            if !download.begin_publication() {
+                return Ok(None);
+            }
             let bytes = entry
                 .artifacts
                 .iter()
@@ -1032,32 +1075,39 @@ pub(crate) async fn download_model(
             t.record_model_download_started(entry.public_id, download_source);
         }
         let started = std::time::Instant::now();
-        let outcome =
-            match download_bundle_to_dir(&client, &spec, &dir, &cancel, Some(&progress_cb), None)
-                .await
-            {
-                Ok(outcome) => {
-                    if let Some(t) = telemetry.as_ref() {
-                        t.record_model_download_completed(entry.public_id, started.elapsed());
-                    }
-                    outcome
+        let outcome = match assemble_bundle(
+            &client,
+            &spec,
+            &dir,
+            &cancel,
+            Some(&progress_cb),
+            None,
+            Some(&download),
+        )
+        .await
+        {
+            Ok(outcome) => {
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_completed(entry.public_id, started.elapsed());
                 }
-                Err(ModelDownloadError::Cancelled) => {
-                    if let Some(t) = telemetry.as_ref() {
-                        t.record_model_download_cancelled(entry.public_id);
-                    }
-                    return Ok(None);
+                outcome
+            }
+            Err(ModelDownloadError::Cancelled) => {
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_cancelled(entry.public_id);
                 }
-                Err(error) => {
-                    if let Some(t) = telemetry.as_ref() {
-                        t.record_model_download_failed(
-                            entry.public_id,
-                            download_failure_reason(&error),
-                        );
-                    }
-                    return Err(format!("download: {error}"));
+                return Ok(None);
+            }
+            Err(error) => {
+                if let Some(t) = telemetry.as_ref() {
+                    t.record_model_download_failed(
+                        entry.public_id,
+                        download_failure_reason(&error),
+                    );
                 }
-            };
+                return Err(format!("download: {error}"));
+            }
+        };
         return Ok(Some(DownloadOutcomeInfo {
             model_id: entry.public_id.to_string(),
             path: outcome.path.to_string_lossy().into_owned(),
@@ -1082,28 +1132,37 @@ pub(crate) async fn download_model(
     }
     let started = std::time::Instant::now();
 
-    let outcome =
-        match download_spec_to_dir(&client, &spec, &dir, &cancel, Some(&progress_cb), None).await {
-            Ok(outcome) => {
-                if let Some(t) = telemetry.as_ref() {
-                    t.record_model_download_completed(&model, started.elapsed());
-                }
-                outcome
+    let outcome = match download_file(
+        &client,
+        &spec,
+        &dir,
+        &cancel,
+        Some(&progress_cb),
+        None,
+        Some(&download),
+    )
+    .await
+    {
+        Ok(outcome) => {
+            if let Some(t) = telemetry.as_ref() {
+                t.record_model_download_completed(&model, started.elapsed());
             }
-            Err(ModelDownloadError::Cancelled) => {
-                discard_partial(&dir, &spec);
-                if let Some(t) = telemetry.as_ref() {
-                    t.record_model_download_cancelled(&model);
-                }
-                return Ok(None);
+            outcome
+        }
+        Err(ModelDownloadError::Cancelled) => {
+            discard_partial(&dir, &spec);
+            if let Some(t) = telemetry.as_ref() {
+                t.record_model_download_cancelled(&model);
             }
-            Err(error) => {
-                if let Some(t) = telemetry.as_ref() {
-                    t.record_model_download_failed(&model, download_failure_reason(&error));
-                }
-                return Err(format!("download: {error}"));
+            return Ok(None);
+        }
+        Err(error) => {
+            if let Some(t) = telemetry.as_ref() {
+                t.record_model_download_failed(&model, download_failure_reason(&error));
             }
-        };
+            return Err(format!("download: {error}"));
+        }
+    };
 
     Ok(Some(DownloadOutcomeInfo::for_model(&model, &outcome)))
 }
@@ -1118,7 +1177,7 @@ pub(crate) fn cancel_model_download(
     state: tauri::State<'_, crate::state::AppState>,
     model: String,
 ) -> bool {
-    state.cancel_download(&model)
+    state.cancel_download(crate::model::normalize_model_id(&model).unwrap_or(&model))
 }
 
 #[cfg(test)]
