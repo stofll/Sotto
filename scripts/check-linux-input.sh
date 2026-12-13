@@ -59,16 +59,30 @@ xvfb-run -a dbus-run-session -- bash -eu -s -- "$binary" <<'SH'
   test ! -f "$HOME/submitted"
   test "$(xclip -selection clipboard -o)" = "another selection"
   printf "Sotto тест" | xclip -selection clipboard
+  setxkbmap -layout de
+  "$1" native_x11_physical_modifiers --ignored
   unset SOTTO_TEST_ENTER
-  for layout in us ru; do
+  printf "foreign selection" | xclip -selection primary
+  for layout in us ru us; do
+    if [[ "$layout" == ru ]]; then export SOTTO_TEST_NO_V=1; else unset SOTTO_TEST_NO_V; fi
     setxkbmap -layout "$layout"
     "$1" native_x11_paste --ignored
     sleep .5
-    if [[ "$layout" == us ]]; then
+    if [[ "$layout" == ru || -z "${SOTTO_TEST_ENTER:-}" ]]; then
       test ! -f "$HOME/submitted"
       export SOTTO_TEST_ENTER=1
     fi
   done
   test "$(cat "$HOME/submitted")" = "Sotto тестSotto тест"
   test "$(cat "$HOME/result")" = "Sotto тестSotto тест"
+  printf synthetic | xclip -quiet -selection clipboard 2>/dev/null &
+  owner=$!
+  for _ in {1..20}; do
+    if [[ "$(xclip -selection clipboard -o)" == synthetic ]]; then break; fi
+    sleep .05
+  done
+  test "$(xclip -selection clipboard -o)" = synthetic
+  kill -STOP "$owner"
+  trap 'kill -CONT "$owner"; kill "$owner" "$editor" "$writer" "$server" 2>/dev/null || true' EXIT
+  "$1" native_x11_stalled_read --ignored
 SH

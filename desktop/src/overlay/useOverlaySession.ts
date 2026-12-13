@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke as tauriInvoke } from "../bridge/invoke";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { subscribe } from "../bridge/events";
@@ -16,7 +16,8 @@ type PreviewPayload = { session_id: number; text: string };
 type AiProcessingPayload = { fallback?: boolean; skipped_reason?: string; late_pending?: boolean };
 type TranscriptionPayload = { text?: string; length?: number; ai_processing?: AiProcessingPayload; ai_problem?: string };
 type PastePayload = { session_id?: number; destination?: DeliveryDestination; length?: number | null; ai_processing?: AiProcessingPayload };
-type ErrorPayload = { session_id?: number; message?: string };
+type ErrorPayload = { session_id?: number; message?: string; start_failed?: boolean };
+type Snapshot = PastePayload & ErrorPayload & { state: OverlayState; entry_id?: number; started_at?: number; stopped_at?: number; decoded_at?: number };
 
 function shortAiProblem(payload?: Pick<TranscriptionPayload, "ai_problem" | "ai_processing">) {
   if (payload?.ai_problem) return payload.ai_problem;
@@ -166,12 +167,31 @@ export function useOverlaySession() {
     const isOverlayState = (value: unknown): value is OverlayState => {
       return typeof value === "string" && ["recording", "processing", "loading", "done", "pasted", "error", "late"].includes(value);
     };
-    const applyOverlayState = (next: OverlayState) => {
+    const applyOverlayState = (value: string | Snapshot) => {
+      const snapshot = typeof value === "string" ? null : value;
+      const next = snapshot?.state ?? value;
+      if (!isOverlayState(next)) return;
+      if (next === "late" && snapshot?.entry_id != null) setLateEntryId(snapshot.entry_id);
+      if (snapshot?.session_id != null) {
+        const id = snapshot.session_id;
+        if (sessionId.current != null && id < sessionId.current) return;
+        if (sessionId.current !== id) resetDetails(snapshot.started_at ?? Date.now());
+        sessionId.current = next === "pasted" || next === "error" ? null : id;
+        setDictationKey(id);
+        if (snapshot.stopped_at) setRecordingStoppedAt(snapshot.stopped_at);
+        if (next === "done") setDecodedAt(snapshot.decoded_at ?? Date.now());
+        if (next === "pasted") {
+          setDestination(snapshot.destination ?? "paste");
+          setPastedLength(snapshot.length ?? null);
+          setAiProblem(shortAiProblem(snapshot));
+        }
+        if (next === "error") setErrorText(snapshot.message ?? "");
+      }
       isClosingRef.current = false;
       setIsClosing(false);
       setLeaving(false);
       setState(next);
-      if (next === "recording") resetDetails();
+      if (next === "recording" && !snapshot && sessionId.current === null) resetDetails();
       if (next === "processing") {
         setRecordingStoppedAt((current) => current ?? Date.now());
       }
@@ -187,8 +207,8 @@ export function useOverlaySession() {
     };
 
     let disposed = false;
-    const unlistenState = win.listen<string>("overlay-state", (e) => {
-      if (disposed || !isOverlayState(e.payload)) return;
+    const unlistenState = win.listen<string | Snapshot>("overlay-state", (e) => {
+      if (disposed || !e.payload) return;
       liveStateVersion.current++;
       applyOverlayState(e.payload);
     });
@@ -228,9 +248,9 @@ export function useOverlaySession() {
       await tauriInvoke("overlay_ready");
       if (disposed) return;
       const version = liveStateVersion.current;
-      const current = await tauriInvoke<string | null>("current_state");
+      const current = await tauriInvoke<string | Snapshot | null>("current_state");
       if (disposed || version !== liveStateVersion.current) return;
-      if (isOverlayState(current)) applyOverlayState(current);
+      if (current) applyOverlayState(current);
       else if (!current) void tauriInvoke("hide").catch(() => {});
     }).catch(() => {});
     return () => {
@@ -329,7 +349,7 @@ export function useOverlaySession() {
         setErrorText(payload?.message ?? t("Не удалось вставить текст в активное окно."));
       }),
       subscribe<ErrorPayload>("whisper-failed", (payload) => {
-        if (!belongsToCurrentSessionOrIsUnscoped(payload)) return;
+        if (!belongsToCurrentSessionOrIsUnscoped(payload) && !(payload?.start_failed && sessionId.current === null)) return;
         liveStateVersion.current++;
         sessionId.current = null;
         setState("error");
@@ -367,7 +387,7 @@ export function useOverlaySession() {
     return () => unlisteners.forEach((stop) => stop());
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") handleClose();
     };

@@ -30,6 +30,7 @@ on:
       - "scripts/sherpa-runtime.lock"
       - "scripts/verified-tauri.mjs"
       - "scripts/check-linux-native-libs.sh"
+      - "scripts/linux-runtime.sha256"
       - "scripts/smoke-linux-package.sh"
       - "scripts/check-build-paths.py"
 
@@ -83,6 +84,13 @@ jobs:
           pnpm tauri build --ci --bundles deb,appimage -- --locked
           python3 ../scripts/check-build-paths.py src-tauri/target/release/Sotto
           python3 ../scripts/check-build-paths.py src-tauri/target/release/libsotto-gigaam-runtime.so
+          # A direct tag build can bypass the preparation workflow's Rust CI.
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            SHERPA_ONNX_LIB_DIR=$(sh ../scripts/fetch-sherpa-runtime.sh linux-x64-shared)
+            export SHERPA_ONNX_LIB_DIR SOTTO_TEST_CATALOG_MODEL=gigaam-multilingual-v2
+            cd src-tauri
+            cargo test --release --locked --test test_catalog_expansion -- --ignored --nocapture
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sotto-linux-x86_64

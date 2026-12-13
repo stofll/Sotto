@@ -19,7 +19,7 @@ pub(crate) fn set_hotkey_capture(active: bool) {
     CAPTURING.store(active, Ordering::Release);
 }
 
-fn capturing() -> bool {
+pub(crate) fn capturing() -> bool {
     CAPTURING.load(Ordering::Acquire)
 }
 

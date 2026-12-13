@@ -346,7 +346,7 @@ export function InfoPage({ version, config, linuxInput, onConfigChanged, onStart
   const instructions = [
     t("Откройте окно, куда нужно вставить результат."),
     shortcutNotice ?? t("Нажмите горячую клавишу и продиктуйте фразу."),
-    shortcutNotice && linuxInput?.wayland
+    shortcutNotice
       ? t("Запустить и остановить диктовку также можно из меню в трее.")
       : t("Остановите запись тем же hotkey или отпустите клавиши в режиме удержания."),
     manualHint || t("Дождитесь обработки: текст вставится автоматически, если включен auto-paste."),
@@ -354,7 +354,9 @@ export function InfoPage({ version, config, linuxInput, onConfigChanged, onStart
   const pipelineSteps = [
     { icon: "kbd", title: t("Горячая клавиша"), detail: shortcutNotice ?? (linuxInput ? t("Во время диктовки оставьте курсор в нужном поле.") : t("Приложение слушает глобальный hotkey, не забирая фокус у текущего окна. При старте запоминается окно, куда потом нужно вставить текст.")) },
     { icon: "mic", title: t("Запись и overlay"), detail: linuxInput?.wayland ? t("Во время записи появляется оверлей или системное уведомление.") : t("Микрофон пишет фразу, поверх экрана появляется компактный overlay с уровнем звука и кнопкой отмены.") },
-    { icon: "cpu", title: t("Локальное распознавание"), detail: t("Аудио распознается локальной моделью. На этом этапе появляется сырой текст без ручной правки.") },
+    pipelineMode === "cloud"
+      ? { icon: "cpu", title: t("Облачное распознавание"), detail: t("Запись отправляется выбранному провайдеру распознавания речи.") }
+      : { icon: "cpu", title: t("Локальное распознавание"), detail: t("Аудио распознается локальной моделью. На этом этапе появляется сырой текст без ручной правки.") },
     { icon: "wand", title: t("Форматирование"), detail: t("Локальные правила удаляют заполнители, слова-паразиты, повторы, лишние пробелы и добавляют базовую пунктуацию.") },
     { icon: "spark", title: t("LLM-этап"), detail: pipelineMode === "local" ? t("В текущем режиме LLM пропускается: итогом становится локально отформатированный текст.") : llmThreshold > 0 ? t("Если запись не короче {p0} с, текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.", { p0: llmThreshold }) : t("Текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.") },
     { icon: "copy", title: t("Вставка и история"), detail: manualHint || (linuxInput ? t("Текст вставляется в активное поле и сохраняется в истории.") : t("Готовый текст вставляется в исходное окно, а запись сохраняется в истории вместе с raw/formatted/final версиями и статистикой обработки.")) },
@@ -380,6 +382,7 @@ export function InfoPage({ version, config, linuxInput, onConfigChanged, onStart
             {linuxInput
               ? <InfoRow label={t("Отменить запись")} value="Sotto --cancel-dictation"/>
               : <InfoRow label={t("Отменить overlay")} value={<KbdSequence keys={["Esc"]}/>}/>}
+            {linuxInput && <p className="hotkey-display__note">{t("Для AppImage замените Sotto в командах полным путём к файлу AppImage в кавычках.")}</p>}
             <InfoRow label={t("Режим записи")} value={recordingMode}/>
             <InfoRow label={t("Автовставка")} value={grantRequired ? t("Нужно разрешение Wayland") : manualHint ? t("Выключена") : t("Включена")}/>
           </div>

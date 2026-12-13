@@ -102,7 +102,10 @@ fn main() {
     if sherpa::linux() {
         // Debian's private library directory, then Cargo's adjacent runtime.
         // linuxdeploy rewrites the AppImage's runpath to its own usr/lib.
-        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/sotto:$ORIGIN:$ORIGIN/../lib");
+        // The sys crate truncates its adjacent copies on rebuild. Keep
+        // mapped dev libraries private, ahead of Cargo's LD_LIBRARY_PATH.
+        println!("cargo:rerun-if-changed=../../scripts/linux-runtime.sha256");
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/sotto:$ORIGIN/sotto-runtime:$ORIGIN/../sotto-runtime:$ORIGIN/../lib");
         println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
     }
     sherpa::main();

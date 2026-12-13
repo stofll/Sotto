@@ -14,11 +14,13 @@
 // tPlural picks the right one by the array's length.
 
 export const en: Record<string, string | string[]> = {
-  "Wayland не назначил сочетание. В системных настройках можно привязать Sotto --toggle-dictation.": "Wayland did not assign a shortcut. You can bind Sotto --toggle-dictation in system settings.",
+  "Wayland не назначил сочетание. Выберите другое или назначьте его в системных настройках для Sotto --toggle-dictation.": "Wayland did not assign a shortcut. Choose another or bind Sotto --toggle-dictation in system settings.",
   "Не удалось назначить сочетание. Выберите другое или повторите попытку.": "Could not register the shortcut. Choose another or try again.",
   "Ожидаем разрешения…": "Waiting for permission…",
   "Отключить вставку Wayland": "Disconnect Wayland paste",
   "Разрешить вставку Wayland": "Allow Wayland paste",
+  "Запись отправляется выбранному провайдеру распознавания речи.": "The recording goes to your chosen speech recognition provider.",
+  "Для AppImage замените Sotto в командах полным путём к файлу AppImage в кавычках.": "For AppImage, replace Sotto in commands with the full path to your AppImage in quotes.",
   "Подтвердите сочетание в системном диалоге.": "Confirm the shortcut in the system dialog.",
   "Проверьте назначение горячей клавиши.": "Check the shortcut assignment.",
   "Откройте «Историю» и скопируйте текст оттуда.": "Open History and copy the text from there.",

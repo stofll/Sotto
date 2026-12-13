@@ -1672,8 +1672,14 @@ fn verify_bundle_files_at(model_id: &str, root: &Path) -> Result<(), String> {
 /// megabytes.
 #[cfg(desktop)]
 fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(), String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("MODEL_MISSING: {}: {error}", path.display()))?;
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            "MODEL_MISSING"
+        } else {
+            "MODEL_STAT_FAILED"
+        };
+        format!("{kind}: {}: {error}", path.display())
+    })?;
     if metadata.len() != expected_bytes {
         return Err(format!(
             "MODEL_SIZE_MISMATCH: {} expected {} bytes, got {}",
@@ -1722,45 +1728,95 @@ pub fn recover_bundle_if_needed(model_id: &str) -> Result<bool, String> {
 fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, String> {
     let entry = bundle_manifest_entry(model_id)?;
     let final_dir = root.join(entry.directory_name);
-    let metadata = match std::fs::symlink_metadata(&final_dir) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "MODEL_BUNDLE_STAT_FAILED: {}: {error}",
-                final_dir.display()
-            ));
-        }
+    let Some(files) = bundle_contents(&final_dir, entry)? else {
+        return Ok(false);
     };
-    if metadata.file_type().is_dir() && verify_bundle_files_at(model_id, root).is_ok() {
-        return Ok(true);
+    match verify_bundle_files_at(model_id, root) {
+        Ok(()) => return Ok(true),
+        Err(e)
+            if [
+                "MODEL_MISSING:",
+                "MODEL_SIZE_MISMATCH:",
+                "MODEL_SHA256_MISMATCH:",
+            ]
+            .iter()
+            .any(|prefix| e.starts_with(prefix)) => {}
+        Err(e) => return Err(e),
     }
-    remove_bundle_path(&final_dir)?;
+    remove_checked_bundle(&final_dir, files).map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
     Ok(false)
 }
 
-/// Remove one closed-registry bundle path without following a symlink.
-///
-/// The caller must have resolved the path from [`BundleModelManifestEntry`].
-/// Keeping this operation separate from verification lets the download command
-/// recover from an incomplete final directory (for example after a power
-/// loss) while still refusing to touch arbitrary user files.
+// A model root can be shared with other software. Never recurse into an
+// unrecognised directory, even when the expected model failed verification.
 #[cfg(desktop)]
-pub fn remove_bundle_path(path: &Path) -> Result<bool, String> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!("MODEL_DELETE_FAILED: {}: {error}", path.display()));
+pub(crate) fn checked_bundle_files(
+    path: &Path,
+    allowed: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<PathBuf>> {
+    use std::{fs, io};
+    fn check_type(path: &Path, dir: bool) -> io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        let mut valid = if dir { meta.is_dir() } else { meta.is_file() };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            valid &= dir || meta.nlink() == 1;
         }
-    };
-    if metadata.file_type().is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            valid &= meta.file_attributes() & 0x400 == 0;
+        }
+        if !valid {
+            return Err(io::Error::other(format!(
+                "unsafe model path: {}",
+                path.display()
+            )));
+        }
+        Ok(())
     }
-    .map_err(|error| format!("MODEL_DELETE_FAILED: {}: {error}", path.display()))?;
-    Ok(true)
+    check_type(path, true)?;
+    fs::read_dir(path)?
+        .map(|entry| {
+            let entry = entry?;
+            let file = entry.path();
+            if !entry.file_name().to_str().is_some_and(&allowed) {
+                return Err(io::Error::other(format!(
+                    "unexpected file in model directory: {}",
+                    file.display()
+                )));
+            }
+            check_type(&file, false)?;
+            fs::File::open(&file)?;
+            Ok(file)
+        })
+        .collect()
+}
+
+#[cfg(desktop)]
+fn bundle_contents(
+    path: &Path,
+    entry: &BundleModelManifestEntry,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("MODEL_BUNDLE_STAT_FAILED: {e}")),
+        Ok(_) => (),
+    }
+    checked_bundle_files(path, |name| {
+        entry.artifacts.iter().any(|a| name == a.file_name)
+    })
+    .map(Some)
+    .map_err(|e| format!("MODEL_BUNDLE_CONFLICT: {e}"))
+}
+
+#[cfg(desktop)]
+pub(crate) fn remove_checked_bundle(path: &Path, files: Vec<PathBuf>) -> std::io::Result<()> {
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    std::fs::remove_dir(path)
 }
 
 /// The catalogue plus whatever GGML files the user put in the models
@@ -1896,7 +1952,12 @@ pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
     if model_engine(model_id)?.is_sherpa() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
-        return remove_bundle_path(&path);
+        let Some(files) = bundle_contents(&path, entry)? else {
+            return Ok(false);
+        };
+        return remove_checked_bundle(&path, files)
+            .map(|_| true)
+            .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"));
     }
     let path = model_path(model_id)?;
     if !path.exists() {
@@ -2873,17 +2934,23 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(sotto_sherpa)]
     #[test]
-    fn remove_bundle_path_removes_and_reports_missing() {
+    fn bundle_conflicts_preserve_all_files() {
         let dir = tempfile::tempdir().unwrap();
-        // Missing path → false.
-        assert!(!remove_bundle_path(&dir.path().join("nope")).unwrap());
-        // Directory → true and removed.
-        let bundle = dir.path().join("bundle");
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::write(bundle.join("artifact"), b"x").unwrap();
-        assert!(remove_bundle_path(&bundle).unwrap());
-        assert!(!bundle.exists());
+        let bundle = dir.path().join("gigaam-v3");
+        std::fs::write(&bundle, b"mine").unwrap();
+        assert!(recover_bundle_if_needed_at("gigaam-v3", dir.path()).is_err());
+        assert_eq!(std::fs::read(&bundle).unwrap(), b"mine");
+        std::fs::remove_file(&bundle).unwrap();
+        std::fs::create_dir(&bundle).unwrap();
+        for name in ["tokens.txt", "notes"] {
+            std::fs::write(bundle.join(name), b"mine").unwrap();
+        }
+        assert!(recover_bundle_if_needed_at("gigaam-v3", dir.path()).is_err());
+        for name in ["tokens.txt", "notes"] {
+            assert_eq!(std::fs::read(bundle.join(name)).unwrap(), b"mine");
+        }
     }
 
     #[test]
@@ -2946,7 +3013,7 @@ mod tests {
             let entry = bundle_manifest_entry(id).unwrap();
             let bundle = dir.path().join(entry.directory_name);
             std::fs::create_dir_all(&bundle).unwrap();
-            std::fs::write(bundle.join("tokens.txt"), b"stub").unwrap();
+            std::fs::write(bundle.join(entry.artifacts[0].file_name), b"stub").unwrap();
 
             assert!(delete_cached_model(id).unwrap(), "{id} reported nothing");
             assert!(!bundle.exists(), "{id} left its directory behind");

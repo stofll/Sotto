@@ -54,9 +54,11 @@ If ALSA cannot open the default input configuration, Sotto tries the PipeWire an
 
 **Enter after paste** is off by default. When enabled it can send a message or execute a command. Sotto sends Enter only after the paste keystroke succeeds. Wayland cannot confirm which window consumed it. Keep the target focused. Copy-only mode and the paste test never send Enter.
 
+Linux requires a unique device name for an explicit input. If two microphones have the same name or an old preference uses a device number, select the system default and choose the input in the desktop sound settings.
+
 ### X11
 
-Use the default Ctrl+Shift+Space or set a different shortcut. Right Ctrl, Right Alt, Middle, Mouse 4 and Mouse 5 are also available. XInput2 is needed for standalone modifiers and XTest for paste. In a layout with no Latin V, Sotto uses Shift+Insert. Terminals and applications with custom paste shortcuts may require manual paste.
+Use the default Ctrl+Shift+Space or set a different shortcut. Right Ctrl, Right Alt, Middle, Mouse 4 and Mouse 5 are also available. Standalone modifiers and mouse buttons require XInput 2.1. Automatic paste requires XTest and an unshifted Latin V. Without it Sotto skips both paste and Enter because Shift+Insert can paste the primary selection. Terminals and applications with custom paste shortcuts may require manual paste.
 
 ### Wayland
 
@@ -64,11 +66,11 @@ Approve the shortcut in the desktop's [Global Shortcuts portal](https://flatpak.
 
 Release the main key before the modifiers in hold mode. For example, release Space before Ctrl and Shift. Otherwise KDE may pass the remaining repeated characters to your editor. A single function key avoids this issue.
 
-GNOME may omit the release signal when a modifier comes up first. Sotto uses the keyboard repeat timing from GNOME at shortcut registration to stop after repeat ends. With key repeat disabled, a missed release can leave the recording running. Use the tray or the cancel command below to discard it.
+GNOME may omit the release signal when a modifier comes up first. Sotto uses the keyboard repeat timing from GNOME at shortcut registration to stop after repeat ends. With key repeat disabled, Sotto limits holds to 15 seconds. Use toggle mode for longer recordings. If KDE remembers an empty shortcut after a refusal, choose another shortcut or bind the command below in System Settings.
 
 For automatic paste, click **Allow Wayland paste** in Settings and grant keyboard control in the [Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html). On GNOME, turn on **Allow Remote Interaction** before choosing **Share**. On KDE, approve **Control input devices**.
 
-The grant lasts until disconnected, revoked or Sotto exits. Sotto requests only keyboard input. Without it, Sotto copies the result for manual paste. With **Keep clipboard unchanged** enabled it saves the result in History instead. Clipboard operations need Wayland data control or a working XWayland clipboard bridge.
+Sotto checks the native Wayland keymap for an unambiguous Ctrl+V. If configured layouts assign different symbols to that key, such as US and Russian, paste manually. A missing or ambiguous V or an XWayland-only map requires manual paste. The grant lasts until disconnected, revoked or Sotto exits. Sotto requests only keyboard input. Without it, Sotto copies the result for manual paste. With **Keep clipboard unchanged** enabled it saves the result in History instead. Clipboard operations need Wayland data control or a working XWayland clipboard bridge.
 
 On desktops without a shortcut portal, assign `Sotto --toggle-dictation` and optionally `Sotto --cancel-dictation` in the desktop shortcut settings. With AppImage, replace `Sotto` with the full path to the AppImage. Start Sotto first. These commands control the running instance without raising Settings. The toggle command also works with a mouse button mapped by the desktop. The tray offers both actions as well.
 
@@ -76,7 +78,7 @@ The portal needs a desktop entry to identify Sotto. The Debian package installs 
 
 Existing entries are never overwritten. If you move the image and the portal no longer recognizes it, remove the old Sotto AppImage entry and restart the app. You can also remove that entry when uninstalling.
 
-The floating overlay needs the Wayland layer-shell protocol. Where it is unavailable, Sotto requests recording notifications instead of opening a window that could steal keyboard focus. The compositor controls notification visibility.
+The floating overlay needs the Wayland layer-shell protocol. Where it is unavailable, Sotto requests recording notifications instead of opening a window that could steal keyboard focus. The compositor controls notification visibility. If saving fails and Sotto copies a history-only result to the clipboard, the main window also shows a warning until dismissed.
 
 ## Linux packages
 
@@ -86,4 +88,4 @@ From the download directory, install the Debian package with `sudo apt install .
 
 The AppImage uses the host's graphics, audio and font libraries. On a minimal Ubuntu 24.04 X11 installation, install the tested runtime dependencies with `sudo apt install libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libasound2-plugins libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b`.
 
-CI builds on Ubuntu 22.04 and checks that both packages open a window under Xvfb on Ubuntu 24.04. It also loads the GigaAM adapter from both packages, checks its exports and verifies Debian package removal. The AppImage smoke test uses extraction mode. Rust CI also exercises an isolated PulseAudio input and checks pasting into a GTK editor under Xvfb. Hardware and desktop-specific permission dialogs still need native checks. To report results, include the workflow run, package format, distribution and X11 or Wayland session. Try recording and stopping with the hotkey, pasting into a focused editor, and cancelling a second recording.
+CI builds on Ubuntu 22.04 and checks that both packages open a window under Xvfb on Ubuntu 24.04. It also loads the GigaAM adapter from both packages, checks its exports and verifies Debian package removal. The AppImage smoke test uses extraction mode. Rust CI decodes speech with GigaAM Multilingual v2, exercises an isolated PulseAudio input and checks pasting into a GTK editor under Xvfb. Hardware and desktop-specific permission dialogs still need native checks. To report results, include the workflow run, package format, distribution and X11 or Wayland session. Try recording and stopping with the hotkey, pasting into a focused editor, and cancelling a second recording.

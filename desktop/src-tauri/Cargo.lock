@@ -4516,6 +4516,7 @@ dependencies = [
 name = "sotto"
 version = "0.4.5-beta.2"
 dependencies = [
+ "arboard",
  "base64 0.22.1",
  "block2",
  "cpal",
@@ -4525,6 +4526,7 @@ dependencies = [
  "enigo",
  "fs4",
  "futures-util",
+ "gdk",
  "gio",
  "gtk-layer-shell",
  "keyring",

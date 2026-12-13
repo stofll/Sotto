@@ -319,6 +319,8 @@ pub fn copy_to_clipboard<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(
     let text = windows_clipboard_text(text).into_owned();
     #[cfg(not(windows))]
     let text = text.to_owned();
+    #[cfg(target_os = "linux")]
+    let _guard = ClipboardAccess::acquire()?;
     app.clipboard()
         .write_text(text)
         .map_err(|e| format!("clipboard write failed: {e}"))
@@ -555,11 +557,84 @@ fn paste_text(app: AppHandle, text: String, auto_submit: bool) -> Result<(), Str
         .map_err(|error| format!("{error}; the text is on the clipboard"))
 }
 
+// arboard can wait indefinitely for a foreign selection. Only a read may
+// outlive the deadline. Keep the plugin mutex out of the timed-out thread.
+#[cfg(target_os = "linux")]
+static CLIPBOARD_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+pub(crate) struct ClipboardAccess;
+#[cfg(target_os = "linux")]
+impl ClipboardAccess {
+    pub fn acquire() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        CLIPBOARD_BUSY
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| "clipboard busy".to_owned())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for ClipboardAccess {
+    fn drop(&mut self) {
+        CLIPBOARD_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bounded_read<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let guard = ClipboardAccess::acquire()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("selection-read".into())
+        .spawn(move || {
+            let result = read();
+            drop(guard);
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(std::time::Duration::from_millis(300))
+        .map_err(|_| "clipboard read timed out".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_matches(text: &str) -> bool {
+    bounded_read(|| {
+        arboard::Clipboard::new()
+            .and_then(|mut c| c.get_text())
+            .map_err(|e| e.to_string())
+    })
+    .as_deref()
+    .ok()
+        == Some(text)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn stalled_selection_cannot_block_delivery_or_accumulate_readers() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(bounded_read(move || rx.recv().map_err(|e| e.to_string())).is_err());
+    assert!(bounded_read(|| Ok(())).is_err());
+    tx.send(()).unwrap();
+    for _ in 0..100 {
+        if ClipboardAccess::acquire().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("reader did not release its permit")
+}
+
 #[cfg(target_os = "linux")]
 fn confirm_linux_write(mut matches: impl FnMut() -> bool, mut wait: impl FnMut()) -> bool {
+    let start = std::time::Instant::now();
     for _ in 0..15 {
         if matches() {
             return true;
+        }
+        if start.elapsed() >= std::time::Duration::from_millis(150) {
+            return false;
         }
         wait();
     }
@@ -579,7 +654,7 @@ fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), Stri
         // wl-clipboard advertises the new selection on a background thread.
         // Confirm it before sending any keys, never retry a keystroke.
         if !confirm_linux_write(
-            || app.clipboard().read_text().as_deref().ok() == Some(text),
+            || linux_matches(text),
             || std::thread::sleep(std::time::Duration::from_millis(10)),
         ) {
             return Err(crate::ui_text::t(
@@ -780,6 +855,15 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
 mod delivery_tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a stalled foreign selection on a private X server"]
+    fn native_x11_stalled_read() {
+        let start = std::time::Instant::now();
+        assert!(!linux_matches("synthetic"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

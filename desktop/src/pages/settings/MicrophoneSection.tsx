@@ -63,7 +63,7 @@ function nextActive(prev: boolean, level: number): boolean {
   return prev;
 }
 
-export function MicPicker({ microphone, microphones, onConfigChanged }: { microphone?: string | number | null; microphones: MicrophoneResult[]; onConfigChanged: ConfigChanged }) {
+export function MicPicker({ microphone, microphones, onConfigChanged, linux }: { linux?: boolean; microphone?: string | number | null; microphones: MicrophoneResult[]; onConfigChanged: ConfigChanged }) {
   // The level check and echo are two different modes on one capture stream.
   // There used to be a single button turning both on at once: to look at the
   // meter you had to listen to yourself through the speakers and catch the
@@ -130,7 +130,7 @@ export function MicPicker({ microphone, microphones, onConfigChanged }: { microp
   }
   const options = [{ label: t("Системный микрофон по умолчанию"), value: null as string | number | null }, ...devices.map((mic) => ({ label: microphoneLabel(mic), value: mic.id ?? mic.index ?? null }))];
 
-  const selectedValue = typeof microphone === "number" || (typeof microphone === "string" && /^\d+$/.test(microphone))
+  const selectedValue = !linux && (typeof microphone === "number" || (typeof microphone === "string" && /^\d+$/.test(microphone)))
     ? devices.find((mic) => mic.index === Number(microphone))?.id ?? microphone
     : microphone ?? null;
   if (selectedValue !== null && !options.some((option) => option.value === selectedValue)) {

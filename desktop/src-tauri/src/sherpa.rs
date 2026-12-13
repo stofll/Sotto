@@ -76,11 +76,21 @@ impl std::fmt::Debug for OfflineRecognizer {
 /// there is an error type to report it with.
 #[cfg(sotto_sherpa)]
 fn path_string(path: &Path) -> Result<String, String> {
-    let path = path.to_string_lossy().into_owned();
+    let path = path
+        .to_str()
+        .ok_or("SHERPA_INVALID_PATH: invalid UTF-8")?
+        .to_owned();
     if path.contains('\0') {
         return Err("SHERPA_INVALID_PATH: path contains NUL".to_string());
     }
     Ok(path)
+}
+
+#[cfg(all(test, unix, sotto_sherpa))]
+#[test]
+fn rejects_lossy_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    assert!(path_string(Path::new(std::ffi::OsStr::from_bytes(b"bad\xff"))).is_err());
 }
 
 #[cfg(sotto_sherpa)]

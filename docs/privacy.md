@@ -81,7 +81,7 @@ With **Keep clipboard unchanged** (`preserve_clipboard`) enabled, Sotto saves th
 
 If a format that the platform keeps (listed below) cannot be read in full, Sotto does not paste rather than lose part of the clipboard; a successful history write keeps the text available there. Formats a platform does not keep are not covered by this check: they are lost after the paste, as are copied files and anything other than plain text or a single image on Linux. With auto-paste off, a dictation counts as delivered only once it is saved in the history: if saving fails, Sotto copies the text to the clipboard after all and says so.
 
-With auto-paste on, Sotto attempts to save the dictation in history before pasting. If that write fails and the text has already reached the clipboard, a failed paste skips automatic restoration so the text remains available there until something else is copied.
+With auto-paste and clipboard preservation on, Sotto attempts to save the dictation in history before pasting. If that write fails and the text has already reached the clipboard, a failed paste skips automatic restoration so the text remains available there until something else is copied.
 
 If both the history write and delivery fail, the Sotto window offers each unsaved dictation for manual copying. The recovery copies stay in the app's memory until you dismiss them or quit Sotto.
 
@@ -91,7 +91,7 @@ What is restored depends on the platform:
 
 - Windows: every format stored as a memory block — text, HTML, RTF, images, copied files and application formats. GDI-handle formats, application-private formats and OLE's internal formats are not saved: a bitmap is rebuilt from its DIB copy, but metafile-only content is lost.
 - macOS: every type of every pasteboard item, including several copied files.
-- Linux: plain text or a single image only; other formats such as HTML or copied files are not kept.
+- Linux preserves plain text or a single image. It compares the contents again before writing and abandons a paste if a read stalls. Other formats such as HTML or copied files are lost.
 
 The restore needs the clipboard to be free. If another application holds it, or a format cannot be written back, Sotto tries again a few times and then on the next dictation; if Sotto quits first, the dictated text remains on the clipboard. On Windows, Sotto marks what it writes with a private `Sotto.ClipboardOwner` format, which stays on your restored contents, and checks for that mark while holding the clipboard open, so a copy made in the meantime is never overwritten. macOS has no such lock: Sotto checks the pasteboard's change count as the last step before clearing it, which narrows the window for a copy made at that moment but does not close it. On Linux, Sotto recognizes its own write only by the text, so a copy of exactly the dictated text made before the restore is overwritten. Unless this option is enabled, the clipboard behaves as described above.
 

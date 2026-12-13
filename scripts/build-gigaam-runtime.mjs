@@ -130,11 +130,13 @@ const notices = [
 if (linux) {
   const libraries = process.env.SHERPA_ONNX_LIB_DIR;
   const staging = join(crate, '.tauri-native/linux/x64');
+  const hashes = readFileSync(join(root, 'scripts/linux-runtime.sha256'), 'utf8').trim().split(/\r?\n/);
   for (const name of ['libsherpa-onnx-c-api.so', 'libonnxruntime.so']) {
-    // Restore profile copies even when a warm Cargo cache lacks the shared objects.
-    stageFile(readFileSync(join(libraries, name)), name, [
-      staging, profile, join(profile, 'deps'), join(profile, 'examples'),
-    ]);
+    const bytes = readFileSync(join(libraries, name));
+    if (!hashes.includes(`${createHash('sha256').update(bytes).digest('hex')}  ${name}`)) {
+      throw new Error(`Invalid Linux runtime checksum for ${name}`);
+    }
+    stageFile(bytes, name, [staging, join(profile, 'sotto-runtime')]);
   }
 }
 

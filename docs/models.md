@@ -91,6 +91,8 @@ Before calling sherpa, every file of a bundle is checked against a closed SHA-25
 
 The loader assembles a bundle in a staging directory and only then atomically publishes the subfolder — an interrupted download leaves no half-installed model, and the download resumes where it stopped.
 
+Only known artifact names and their partial downloads belong in a bundle staging directory. Recovery and deletion stop on unexpected files, nested directories or links. If a folder conflicts, inspect it and move unrelated files to a separate location before retrying. Use a UTF-8 cache path for Sherpa.
+
 A stalled download remains cancellable while waiting for the server or the next data chunk. A connection that does not return response headers within 30 seconds, or sends no new data for 60 seconds, fails with a retryable transport error; the whole download has no fixed duration limit. Network interruptions retain partial progress for retry, while explicit cancellation removes download staging files.
 
 ## Speed and download availability
@@ -140,6 +142,8 @@ The `sherpa-onnx` 1.13.8 crate — the Rust API maintained in the Sherpa-ONNX re
 Its build script downloads the archive for the target platform unless `SHERPA_ONNX_LIB_DIR` points at one already on disk, and it does not verify what it downloads. The repository's Cargo configuration deliberately sets the variable to a file path by default; the build script rejects it before any download.
 
 CI and the `pnpm tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
+
+On Linux the fetch script also checks both extracted libraries against [their SHA-256 values](../scripts/linux-runtime.sha256) and restores a damaged cache from the verified archive. Development binaries load private copies under `sotto-runtime` so rebuilding the dependency cannot truncate a library already in use.
 
 For direct Cargo checks, set that variable from the same script — it writes the path to standard output, and everything else to standard error:
 

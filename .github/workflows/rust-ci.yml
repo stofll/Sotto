@@ -456,6 +456,13 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
 
+      - name: Decode speech through the Linux GigaAM adapter
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Linux'
+        working-directory: desktop/src-tauri
+        env:
+          SOTTO_TEST_CATALOG_MODEL: gigaam-multilingual-v2
+        run: cargo test --locked --test test_catalog_expansion -- --ignored --nocapture
+
   frontend-test:
     name: TypeScript typecheck + build
     needs: changes

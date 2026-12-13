@@ -86,7 +86,7 @@ export function SettingsPage({ config, microphones, microphonesLoading = false, 
           <div className="set-cell">
             <SetLabel title={t("Микрофон")}/>
             {microphonesLoading ? <span role="status">{t("Загрузка…")}</span>
-              : <MicPicker microphone={config?.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}
+              : <MicPicker linux={!!linuxInput} microphone={config?.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}
           </div>
         </Card>
 

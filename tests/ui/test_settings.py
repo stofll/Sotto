@@ -87,9 +87,29 @@ def test_wayland_shortcut_fallback_does_not_replace_the_saved_preference(app, pa
             },
         },
     )
+    expect(page.locator(".hotkey-display__keys .kbd")).to_have_count(0)
     expect(page.get_by_text("Sotto --toggle-dictation", exact=False)).to_be_visible()
     page.get_by_role("button", name="Повторить", exact=True).click()
     ui.saved("hotkey", ui.state()["config"]["hotkey"])
+
+
+def test_pending_portal_hides_preference(app, page):
+    app(runtime={"os": "linux", "linux_input": {
+        "wayland": True, "shortcut": None, "shortcut_failed": False, "paste_granted": False
+    }})
+    expect(page.locator(".hotkey-display__keys")).to_contain_text("Подтвердите сочетание")
+    expect(page.locator(".hotkey-display__keys .kbd")).to_have_count(0)
+
+
+def test_emergency_copy_stays_visible_until_dismissed(app, page):
+    ui = app()
+    message = "Synthetic clipboard warning"
+    ui.emit("paste-failed", {"session_id": 1, "message": message, "emergency_copy": True})
+    ui.emit("recording-started", 2)
+    notice = page.locator(".window-banner").filter(has_text=message)
+    expect(notice).to_be_visible()
+    notice.get_by_role("button").click()
+    expect(notice).to_have_count(0)
 
 
 def test_paste_options_depend_on_auto_paste(app, page):
@@ -542,6 +562,20 @@ def test_microphone_test_error_retry_and_stop(app, page):
     ui.emit("microphone-test-stopped", None)
     expect(button).to_have_attribute("aria-pressed", "false")
     expect(page.locator(".mic-control [role=status]")).to_have_count(0)
+
+
+def test_microphone_stream_failure_can_be_retried(app, page):
+    ui = app()
+    button = page.get_by_role("button", name="Проверка микрофона", exact=True)
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    ui.emit("microphone-test-stopped", None)
+    ui.emit("microphone-test-failed", {"message": "Synthetic stream failure"})
+    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(page.get_by_role("alert")).to_contain_text("Synthetic stream failure")
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    assert len(ui.calls("start_microphone_test")) == 2
 
 
 def test_microphone_meter_responds_to_events(app, page):

@@ -11,6 +11,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         xinput::{self, ConnectionExt as _, XIEventMask},
+        xkb::{self, ConnectionExt as _},
         xproto::{ButtonIndex, ConnectionExt, EventMask, GrabMode, ModMask},
         Event,
     },
@@ -32,11 +33,19 @@ pub(super) fn start(
         NativeTrigger::Mouse5 => Some(9),
         _ => None,
     };
+    let version = conn
+        .xinput_xi_query_version(2, 1)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    if (version.major_version, version.minor_version) < (2, 1) {
+        return Err("XInput 2.1 required".into());
+    }
     let code = if let Some(button) = button {
         conn.grab_button(
             false,
             root,
-            EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE,
+            EventMask::BUTTON_PRESS,
             GrabMode::ASYNC,
             GrabMode::ASYNC,
             x11rb::NONE,
@@ -49,41 +58,47 @@ pub(super) fn start(
         .map_err(|e| e.to_string())?;
         button
     } else {
-        let symbols: &[u32] = match trigger {
-            NativeTrigger::RightCtrl => &[0xffe4],
-            NativeTrigger::RightAlt => &[0xffea, 0xfe03], // Alt_R or ISO_Level3_Shift
+        let name = match trigger {
+            NativeTrigger::RightCtrl => b"RCTL",
+            NativeTrigger::RightAlt => b"RALT",
             _ => return Err(unsupported_message(trigger)),
         };
-        let code = crate::linux_input::x11::keycode(&conn, symbols)?;
-        conn.xinput_xi_query_version(2, 0)
-            .map_err(|e| e.to_string())?
-            .reply()
-            .map_err(|e| e.to_string())?;
-        conn.xinput_xi_select_events(
-            root,
-            &[xinput::EventMask {
-                deviceid: xinput::Device::ALL_MASTER.into(),
-                mask: vec![
-                    XIEventMask::RAW_KEY_PRESS
-                        | XIEventMask::RAW_KEY_RELEASE
-                        | XIEventMask::RAW_BUTTON_PRESS,
-                ],
-            }],
-        )
-        .map_err(|e| e.to_string())?
-        .check()
-        .map_err(|e| e.to_string())?;
-        code
+        physical_key(&conn, name)?
     };
+    let mask = if button.is_some() {
+        XIEventMask::RAW_BUTTON_RELEASE
+    } else {
+        XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE | XIEventMask::RAW_BUTTON_PRESS
+    };
+    conn.xinput_xi_select_events(
+        root,
+        &[xinput::EventMask {
+            deviceid: xinput::Device::ALL_MASTER.into(),
+            mask: vec![mask],
+        }],
+    )
+    .map_err(|e| e.to_string())?
+    .check()
+    .map_err(|e| e.to_string())?;
     let (stop, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
     let worker = thread::Builder::new()
         .name("x11-trigger".into())
         .spawn(move || {
             let mut machine = TriggerStateMachine::new(trigger);
             let mut captured = false;
-            while let Some(event) = next_event(&conn, &wake) {
+            while let Some(event) = next_event(
+                &conn,
+                &wake,
+                (machine.is_down() && button.is_none()).then_some(code),
+            ) {
                 let input = match event {
-                    Event::ButtonPress(e) if button == Some(e.detail) => {
+                    None => TriggerEvent::Up,
+                    Some(Event::ButtonPress(e)) if button == Some(e.detail) => {
+                        // Only the trigger press is consumed. XI2 reports the release
+                        // even if another window takes a grab in the meantime.
+                        if conn.ungrab_pointer(e.time).is_err() || conn.flush().is_err() {
+                            break;
+                        }
                         captured = capturing();
                         if captured {
                             let _ = app.emit_to("main", "captured-current-shortcut", ());
@@ -91,13 +106,15 @@ pub(super) fn start(
                         }
                         TriggerEvent::Down
                     }
-                    Event::ButtonRelease(e) if button == Some(e.detail) => {
+                    Some(Event::XinputRawButtonRelease(e))
+                        if button.map(u32::from) == Some(e.detail) =>
+                    {
                         if std::mem::take(&mut captured) {
                             continue;
                         }
                         TriggerEvent::Up
                     }
-                    Event::XinputRawKeyPress(e) if e.detail == u32::from(code) => {
+                    Some(Event::XinputRawKeyPress(e)) if e.detail == u32::from(code) => {
                         if machine.is_down() {
                             continue;
                         }
@@ -116,10 +133,10 @@ pub(super) fn start(
                             TriggerEvent::ChordDown
                         }
                     }
-                    Event::XinputRawKeyRelease(e) if e.detail == u32::from(code) => {
+                    Some(Event::XinputRawKeyRelease(e)) if e.detail == u32::from(code) => {
                         TriggerEvent::Up
                     }
-                    Event::XinputRawKeyPress(_) | Event::XinputRawButtonPress(_)
+                    Some(Event::XinputRawKeyPress(_) | Event::XinputRawButtonPress(_))
                         if machine.is_down() =>
                     {
                         TriggerEvent::OtherInput
@@ -140,9 +157,37 @@ pub(super) fn start(
     })
 }
 
+fn physical_key(conn: &RustConnection, name: &[u8; 4]) -> Result<u8, String> {
+    conn.xkb_use_extension(1, 0)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    let names = conn
+        .xkb_get_names(xkb::ID::USE_CORE_KBD.into(), xkb::NameDetail::KEY_NAMES)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    names
+        .value_list
+        .key_names
+        .unwrap_or_default()
+        .iter()
+        .position(|k| &k.name == name)
+        .map(|index| names.first_key + index as u8)
+        .ok_or_else(|| "XKB: physical key missing".into())
+}
+
+#[test]
+#[ignore = "requires Xvfb with evdev keycodes"]
+fn native_x11_physical_modifiers() {
+    let (conn, _) = x11rb::connect(None).unwrap();
+    assert_eq!(physical_key(&conn, b"RALT").unwrap(), 108);
+    assert_eq!(physical_key(&conn, b"RCTL").unwrap(), 105);
+}
+
 // Closing the control socket wakes an idle listener without polling or
 // synthesizing any keyboard events. Dropping its connection releases the grab.
-fn next_event(conn: &RustConnection, wake: &UnixStream) -> Option<Event> {
+fn next_event(conn: &RustConnection, wake: &UnixStream, held: Option<u8>) -> Option<Option<Event>> {
     let mut fds = [wake.as_raw_fd(), conn.stream().as_raw_fd()].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -150,14 +195,25 @@ fn next_event(conn: &RustConnection, wake: &UnixStream) -> Option<Event> {
     });
     loop {
         if let Some(event) = conn.poll_for_event().ok()? {
-            return Some(event);
+            return Some(Some(event));
         }
         // Both descriptors are borrowed for this call and the array has two slots.
-        let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let result =
+            unsafe { libc::poll(fds.as_mut_ptr(), 2, if held.is_some() { 100 } else { -1 }) };
         if result < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
-        if result <= 0 || fds[0].revents != 0 || fds[1].revents != libc::POLLIN {
+        if result == 0 {
+            let code = held?;
+            let down = conn.query_keymap().ok()?.reply().ok()?.keys[usize::from(code / 8)]
+                & (1 << (code % 8))
+                != 0;
+            if !down {
+                return Some(None);
+            }
+            continue;
+        }
+        if result < 0 || fds[0].revents != 0 || fds[1].revents != libc::POLLIN {
             return None;
         }
     }

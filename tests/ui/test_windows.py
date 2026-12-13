@@ -170,6 +170,35 @@ def test_overlay_streaming_preview(app, page):
     expect(page.get_by_test_id("overlay")).not_to_contain_text("Synthetic live preview")
 
 
+@pytest.mark.parametrize("phase", ["recording", "processing", "loading", "done"])
+def test_cold_overlay_cancels_the_recovered_session(app, page, phase):
+    ui = app("overlay", overlay_state={"state": phase, "session_id": 78})
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", phase)
+    page.keyboard.press("Escape")
+    expect(page.get_by_test_id("overlay")).not_to_be_visible()
+    assert ui.calls("cancel_recording")[-1]["args"]["sessionId"] == 78
+
+
+def test_cold_overlay_restores_delivery_and_warning(app, page):
+    app("overlay", config={"auto_paste": True}, overlay_state={
+        "session_id": 41, "state": "pasted", "destination": "history",
+        "ai_processing": {"fallback": True},
+    })
+    overlay = page.get_by_test_id("overlay")
+    expect(overlay).to_contain_text("Текст сохранён в истории")
+    expect(overlay).to_contain_text("Ошибка LLM")
+
+
+def test_overlay_reports_failed_open_before_recording(app, page):
+    ui = app("overlay")
+    failure = {"start_failed": True, "session_id": 4, "message": "Synthetic device failure"}
+    ui.emit("whisper-failed", failure)
+    expect(page.get_by_test_id("overlay")).to_contain_text(failure["message"])
+    ui.emit("recording-started", 5)
+    ui.emit("whisper-failed", failure)
+    expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
+
+
 def test_overlay_late_mount_reads_current_state(app, page):
     app("overlay", overlay_state="processing")
     expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "processing")

@@ -28,11 +28,21 @@ pub fn finish(state: &AppState, session_id: u64) {
 }
 
 fn failed(app: &AppHandle, state: &AppState, session_id: u64, message: &str) {
+    report_failure(app, state, session_id, message, false)
+}
+
+fn report_failure(
+    app: &AppHandle,
+    state: &AppState,
+    session_id: u64,
+    message: &str,
+    start_failed: bool,
+) {
     crate::on_recording_stopped(app, session_id, None);
     let _ = app.emit(
         "whisper-failed",
         serde_json::json!({
-            "session_id": session_id, "message": message,
+            "session_id": session_id, "message": message,"start_failed":start_failed,
         }),
     );
     finish(state, session_id);
@@ -113,11 +123,11 @@ pub(crate) fn start_with_config(
                 // on this same worker, before the reservation is released.
                 let _ = native_call(|| state.recorder.stop());
                 crate::record_recorder_start_failure(&app);
-                failed(&app, &state, session_id, &error);
+                report_failure(&app, &state, session_id, &error, true);
             }
         }
     }) {
-        failed(app, state, session_id, &error);
+        report_failure(app, state, session_id, &error, true);
         return Err(error);
     }
     Ok(session_id)

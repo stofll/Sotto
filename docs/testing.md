@@ -61,7 +61,7 @@ Run `node --test scripts/generate-native-inventory.test.mjs` when changing nativ
 
 ## Prepared speech and real models
 
-Every PR runs deterministic tests without speech downloads, plus an explicitly selected real Whisper CPU smoke test on Windows, macOS and Linux. All three also run the Sherpa smoke test. The ignored marker keeps network/model downloads out of an ordinary local `cargo test`; the CI commands explicitly include those tests.
+Every PR runs deterministic tests without speech downloads, plus an explicitly selected real Whisper CPU smoke test on Windows, macOS and Linux. All three also run the Sherpa smoke test. Linux additionally runs the catalog test with `SOTTO_TEST_CATALOG_MODEL=gigaam-multilingual-v2` to exercise the adapter on public speech. The ignored marker keeps network/model downloads out of an ordinary local `cargo test`; the CI commands explicitly include those tests.
 
 Whisper uses the repository's portable [CPU instruction baseline](RELEASE.md#cpu-instruction-baseline), including in GPU builds. CI cache keys include its configuration. When adopting or changing that baseline in an existing local build directory, run `cargo clean -p whisper-rs-sys` before rebuilding (also `cargo clean --release -p whisper-rs-sys` for release builds): Cargo does not track edits inside the CMake toolchain file. From the repository root, run `node scripts/check-ggml-baseline.mjs desktop/src-tauri/target/debug` to check the compiled debug baseline, or pass the full target directory to check all compiled profiles. Test the benchmark's argument validation with `cargo test --locked --example model_benchmark` from `desktop/src-tauri`.
 
@@ -72,7 +72,7 @@ cargo test --locked --test test_whisper_engine -- --ignored --nocapture
 cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
 ```
 
-Linux Rust CI runs `scripts/check-linux-input.sh` with a compiled library test binary as a non-root user. It starts an isolated PulseAudio null sink, runs ten one-second capture sessions, and verifies that a GTK editor receives exactly one synthetic paste per X11 layout (US and Russian), with Enter sent only when enabled. It also replaces the clipboard while Ctrl is held and checks that neither paste nor Enter reaches the editor. Reproduce it from `desktop/src-tauri` after native preparation with the command in the Linux input step of [Rust CI](../.github/workflows/rust-ci.yml).
+Linux Rust CI runs `scripts/check-linux-input.sh` with a compiled library test binary as a non-root user. It starts an isolated PulseAudio null sink, runs ten one-second capture sessions, and verifies automatic paste with and without Enter in the US layout. A Russian-only layout must receive neither paste nor Enter. The test also checks the physical right modifiers on a German keymap and bounds a read from a suspended clipboard owner. It also replaces the clipboard while Ctrl is held and checks that neither paste nor Enter reaches the editor. Reproduce it from `desktop/src-tauri` after native preparation with the command in the Linux input step of [Rust CI](../.github/workflows/rust-ci.yml).
 
 For Wayland, confirm the portal's assigned shortcut, release during hold mode, refusal and retry, and cancellation before decoding. Check paste into a native Wayland editor with and without keyboard permission and after revocation. Verify that the recording overlay never takes focus.
 

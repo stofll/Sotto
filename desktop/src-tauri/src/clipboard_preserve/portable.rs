@@ -1,18 +1,10 @@
-//! Clipboard through `tauri-plugin-clipboard-manager`, for the platforms
-//! without a native backend (Linux). The plugin reads only plain text and
-//! images, so other formats — HTML, copied files — are not kept: text stays
-//! as plain text, anything unreadable is cleared after the paste.
-//!
-//! Reads run on the delivery worker so the main loop can service clipboard
-//! requests. A failed read is indistinguishable from an empty clipboard. There
-//! is no change counter either, so ownership is judged by the text: a copy of
-//! exactly the dictated text made before the restore counts as Sotto's, and
-//! a change may race the final read before a write.
+//! Linux preserves plain text and images. Compare the actual snapshot
+//! again before replacing it. There is no atomic compare-and-swap, so
+//! another application can still race the final write.
 
-// Compiled into the tests on every platform so the Linux path cannot rot
-// unnoticed; only Linux calls it.
-#![cfg_attr(test, allow(dead_code))]
-
+use crate::clipboard::{bounded_read, ClipboardAccess};
+use arboard::Error::ContentNotAvailable;
+use std::{cell::RefCell, sync::Arc};
 use tauri::image::Image;
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -33,12 +25,13 @@ impl super::Store for Clipboard {
     type Session = Plugin;
 
     fn open(&self) -> Result<Plugin, String> {
-        Ok(Plugin(self.app.clone()))
+        Ok(Plugin(self.app.clone(), RefCell::new(None)))
     }
 }
 
-pub struct Plugin(AppHandle);
+pub struct Plugin(AppHandle, RefCell<Option<Arc<Snapshot>>>);
 
+#[derive(PartialEq)]
 pub enum Snapshot {
     Empty,
     Text(String),
@@ -49,62 +42,76 @@ pub enum Snapshot {
     },
 }
 
-/// The text on the clipboard. A clipboard without text never counts as
-/// Sotto's: an image the user copies must not look like one Sotto restored.
-pub struct Text(Option<String>);
+pub struct Stamp(Option<Arc<Snapshot>>);
 
-impl PartialEq for Text {
+impl PartialEq for Stamp {
     fn eq(&self, other: &Self) -> bool {
-        matches!((&self.0, &other.0), (Some(ours), Some(theirs)) if ours == theirs)
+        self.0.is_some() && self.0 == other.0
     }
 }
 
-impl super::Session for Plugin {
-    type Snapshot = Snapshot;
-    type Stamp = Text;
-
-    fn stamp(&self) -> Text {
-        Text(self.0.clipboard().read_text().ok())
-    }
-
-    fn capture(&self) -> Result<Snapshot, String> {
-        let clipboard = self.0.clipboard();
-        if let Ok(text) = clipboard.read_text() {
-            return Ok(Snapshot::Text(text));
+fn read_snapshot() -> Result<Arc<Snapshot>, String> {
+    bounded_read(|| {
+        let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        match clipboard.get_text() {
+            Ok(text) => return Ok(Arc::new(Snapshot::Text(text))),
+            Err(ContentNotAvailable) => (),
+            Err(e) => return Err(e.to_string()),
         }
-        Ok(match clipboard.read_image() {
-            Ok(image) => Snapshot::Image {
-                rgba: image.rgba().to_vec(),
-                width: image.width(),
-                height: image.height(),
-            },
-            Err(_) => Snapshot::Empty,
-        })
+        match clipboard.get_image() {
+            Ok(image) => Ok(Arc::new(Snapshot::Image {
+                rgba: image.bytes.into_owned(),
+                width: image.width as u32,
+                height: image.height as u32,
+            })),
+            Err(ContentNotAvailable) => Ok(Arc::new(Snapshot::Empty)),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+}
+
+impl super::Session for Plugin {
+    type Snapshot = Arc<Snapshot>;
+    type Stamp = Stamp;
+
+    fn stamp(&self) -> Stamp {
+        let snapshot = read_snapshot().ok();
+        self.1.replace(snapshot.clone());
+        Stamp(snapshot)
     }
 
-    fn replace_with_text(&mut self, text: &str, expected: &Text) -> Result<Text, WriteError<Text>> {
-        if self.stamp().0 != expected.0 {
+    fn capture(&self) -> Result<Arc<Snapshot>, String> {
+        self.1
+            .take()
+            .ok_or_else(|| "clipboard unavailable".to_string())
+    }
+
+    fn replace_with_text(
+        &mut self,
+        text: &str,
+        expected: &Stamp,
+    ) -> Result<Stamp, WriteError<Stamp>> {
+        if &self.stamp() != expected {
             return Err(WriteError::Changed);
         }
         match crate::clipboard::copy_to_clipboard(&self.0, text) {
-            Ok(()) => Ok(Text(Some(text.to_string()))),
-            Err(error) => Err(WriteError::Failed {
-                error,
-                left: Some(self.stamp()),
-            }),
+            Ok(()) => Ok(Stamp(Some(Arc::new(Snapshot::Text(text.to_owned()))))),
+            Err(error) => Err(WriteError::Failed { error, left: None }),
         }
     }
 
     fn replace_with(
         &mut self,
-        snapshot: &Snapshot,
-        expected: &Text,
-    ) -> Result<Text, WriteError<Text>> {
+        snapshot: &Arc<Snapshot>,
+        expected: &Stamp,
+    ) -> Result<Stamp, WriteError<Stamp>> {
         if &self.stamp() != expected {
             return Err(WriteError::Changed);
         }
         let clipboard = self.0.clipboard();
-        let written = match snapshot {
+        let _guard =
+            ClipboardAccess::acquire().map_err(|error| WriteError::Failed { error, left: None })?;
+        let written = match snapshot.as_ref() {
             Snapshot::Empty => clipboard.clear(),
             Snapshot::Text(text) => clipboard.write_text(text.as_str()),
             Snapshot::Image {
@@ -114,11 +121,25 @@ impl super::Session for Plugin {
             } => clipboard.write_image(&Image::new_owned(rgba.clone(), *width, *height)),
         };
         match written {
-            Ok(()) => Ok(self.stamp()),
+            Ok(()) => Ok(Stamp(Some(snapshot.clone()))),
             Err(error) => Err(WriteError::Failed {
                 error: error.to_string(),
-                left: Some(self.stamp()),
+                left: None,
             }),
         }
     }
+}
+
+#[test]
+fn changing_image_or_unknown_read_never_matches() {
+    let image = |v| {
+        Stamp(Some(Arc::new(Snapshot::Image {
+            rgba: vec![v; 4],
+            width: 1,
+            height: 1,
+        })))
+    };
+    assert!(image(1) == image(1));
+    assert!(image(1) != image(2));
+    assert!(Stamp(None) != Stamp(None));
 }

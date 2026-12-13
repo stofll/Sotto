@@ -9,7 +9,7 @@
 set -eu
 
 target=${1:-osx-arm64-static}
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 lock_file="$script_dir/sherpa-runtime.lock"
 
 version=$(awk '$1 == "version" { print $2 }' "$lock_file")
@@ -23,7 +23,7 @@ if [ -z "$cache_dir" ]; then
   cache_dir="${CARGO_TARGET_DIR:-$script_dir/../desktop/src-tauri/target}/sherpa-runtime"
 fi
 mkdir -p "$cache_dir"
-cache_dir=$(CDPATH= cd -- "$cache_dir" && pwd)
+cache_dir=$(CDPATH='' cd -- "$cache_dir" && pwd)
 
 archive_path="$cache_dir/$archive"
 lib_dir="$cache_dir/${archive%.tar.bz2}/lib"
@@ -51,7 +51,13 @@ echo "Verified $archive ($expected)" >&2
 # killed halfway leaves one behind, and accepting it hands Cargo a runtime with
 # libraries missing. Require actual files.
 lib_dir_is_populated() {
-  [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]
+  if [ "$target" = linux-x64-shared ]; then
+    [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$1/libonnxruntime.so" ] &&
+      [ ! -L "$1/libsherpa-onnx-c-api.so" ] &&
+      (cd "$1" && shasum -a 256 -c "$script_dir/linux-runtime.sha256" >/dev/null 2>&1)
+  else
+    [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]
+  fi
 }
 
 if ! lib_dir_is_populated "$lib_dir"; then

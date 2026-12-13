@@ -214,6 +214,7 @@ export function MainWindow() {
   const [telemetryQuestionHidden, setTelemetryQuestionHidden] = useState(false);
   // Release notes wait for the next launch once the introduction was shown.
   const [introductionShown, setIntroductionShown] = useState(false);
+  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsavedDictations, setUnsavedDictations] = useState<UnsavedDictation[]>([]);
   const [recordingState, setRecordingState] = useState<RecordingState>("idle");
@@ -358,6 +359,13 @@ export function MainWindow() {
   useEffect(() => {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
+    unlisteners.push(subscribe<{ emergency_copy?: boolean; message?: string }>("paste-failed", (event) => {
+      if (mounted && event?.emergency_copy && event.message) setDeliveryNotice(event.message);
+      else if (mounted && event?.message) setError(event.message);
+    }));
+    unlisteners.push(subscribe<{ start_failed?: boolean; message?: string }>("whisper-failed", (event) => {
+      if (mounted && event?.start_failed && event.message) setError(event.message);
+    }));
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
     // Native `app-error` events with `kind === "permission"` carry
     // a TCC-denial hint (macOS Privacy panes). We surface them as a dedicated
@@ -612,6 +620,10 @@ export function MainWindow() {
                 </button>
               </Card>
             ))}
+            {deliveryNotice && <Card pad="rows" className="window-banner window-banner--stacked">
+              <div role="alert" className="window-banner__copy">{deliveryNotice}</div>
+              <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => setDeliveryNotice(null)}>×</button>
+            </Card>}
             {visibleError && <div role="alert" style={{ margin: "14px 32px 0", padding: "10px 12px", borderRadius: "var(--radius-sm)", background: "var(--err-soft)", border: "1px solid color-mix(in srgb, var(--err) 35%, transparent)", color: "var(--err)", font: "500 12px/1.35 var(--font-sans)" }}>{visibleError}</div>}
             {sttUnavailable && !onboardingCard && !onboardingActive && (
               <div role="status" style={{ margin: "14px 32px 0", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "12px 14px", borderRadius: "var(--radius-sm)", background: "var(--warn-soft)", border: "1px solid color-mix(in srgb, var(--warn) 30%, transparent)", color: "var(--warn)", font: "500 12.5px/1.4 var(--font-sans)" }}>

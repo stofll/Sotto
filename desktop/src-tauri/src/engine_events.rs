@@ -282,13 +282,26 @@ impl Dispatcher {
             } else {
                 History::Unsaved
             };
-            self.paste(paste, delivery, history);
+            self.paste(paste, delivery, history, None);
             entry_id
         } else {
             // The text goes in first; the database write does not hold it up.
-            self.paste(paste, delivery, History::NotAwaited);
-            self.record(session_id, &inference, processed, recording_file)
-                .await
+            let (delivered, outcome) = tokio::sync::oneshot::channel();
+            let backup = paste.text.clone();
+            self.paste(paste, delivery, History::NotAwaited, Some(delivered));
+            let entry = self
+                .record(session_id, &inference, processed, recording_file)
+                .await;
+            if entry.is_none() {
+                let app = self.app.clone();
+                tauri::async_runtime::spawn(async move {
+                    // A rejected job drops its sender just like a failed write.
+                    if outcome.await.is_err() {
+                        crate::dictation_recovery::keep(&app, session_id, backup);
+                    }
+                });
+            }
+            entry
         };
         // History and statistics re-fetch on this.
         let _ = self.app.emit(
@@ -369,6 +382,7 @@ impl Dispatcher {
         paste: PendingPaste,
         delivery: crate::clipboard::DeliveryOptions,
         history: History,
+        delivered: Option<tokio::sync::oneshot::Sender<()>>,
     ) {
         let history_unsaved = history == History::Unsaved;
         let history_only_unsaved = delivery.history_only() && history_unsaved;
@@ -393,6 +407,7 @@ impl Dispatcher {
                         "paste-failed",
                         serde_json::json!({
                             "session_id": session_id,
+                            "emergency_copy":true,
                             "message": crate::ui_text::t(
                                 "Не удалось сохранить текст в историю. Он скопирован в буфер обмена."
                             ),
@@ -401,6 +416,9 @@ impl Dispatcher {
                     paste.telemetry.record(&recorder, length, success);
                 }
                 Ok(()) => {
+                    if let Some(tx) = delivered {
+                        let _ = tx.send(());
+                    }
                     crate::sounds::play(&app, crate::sounds::Cue::Done);
                     let _ = app.emit(
                         "paste-done",
@@ -421,7 +439,21 @@ impl Dispatcher {
                     } else {
                         crate::ui_text::t("Не удалось вставить текст в активное окно.")
                     };
+                    #[cfg(not(target_os = "linux"))]
                     let message = format!("{cause} {e}");
+                    #[cfg(target_os = "linux")]
+                    let message = if history_unsaved {
+                        format!(
+                            "{} {cause}",
+                            crate::ui_text::t(
+                                "Проверьте текст в активном окне перед повторной вставкой."
+                            )
+                        )
+                    } else if history_saved {
+                        crate::ui_text::t("Проверьте текст в активном окне. При необходимости скопируйте диктовку из истории.")
+                    } else {
+                        crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
+                    };
                     let _ = app.emit(
                         "app-error",
                         serde_json::json!({ "kind": "paste", "message": message }),

@@ -3,6 +3,7 @@ use std::time::Duration;
 use x11rb::{
     connection::Connection,
     protocol::{
+        xkb::{self, ConnectionExt as _},
         xproto::{ConnectionExt, KeyButMask, KEY_PRESS_EVENT, KEY_RELEASE_EVENT},
         xtest::ConnectionExt as _,
     },
@@ -10,6 +11,20 @@ use x11rb::{
 };
 
 pub fn keycode(conn: &RustConnection, symbols: &[u32]) -> Result<u8, String> {
+    // Core X11 exposes the unshifted levels of groups 1 and 2 in
+    // columns 0 and 2. Never fall back to group 1 when another is active.
+    let group = u8::from(
+        conn.xkb_get_state(xkb::ID::USE_CORE_KBD.into())
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .group,
+    );
+    if group > 1 {
+        return Err(crate::ui_text::t(
+            "Не удалось определить клавишу вставки. Проверьте раскладку.",
+        ));
+    }
     let setup = conn.setup();
     let first = setup.min_keycode;
     let mapping = conn
@@ -21,12 +36,14 @@ pub fn keycode(conn: &RustConnection, symbols: &[u32]) -> Result<u8, String> {
         if let Some(index) = mapping
             .keysyms
             .chunks(usize::from(mapping.keysyms_per_keycode))
-            .position(|row| row.contains(symbol))
+            .position(|row| row.get(usize::from(group) * 2) == Some(symbol))
         {
             return Ok(first + index as u8);
         }
     }
-    Err("X11: missing key in keyboard map".into())
+    Err(crate::ui_text::t(
+        "Не удалось определить клавишу вставки. Проверьте раскладку.",
+    ))
 }
 
 fn clear_modifiers(mask: KeyButMask) -> bool {
@@ -51,13 +68,14 @@ fn paste_when_ready(
     mut wait: impl FnMut(),
 ) -> Result<(), String> {
     let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+    conn.xkb_use_extension(1, 0)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
     let root = conn.setup().roots[screen].root;
-    // A physical V works across XKB groups. With only a Cyrillic group
-    // GTK has no Latin accelerator, so choose Shift+Insert before sending.
-    let (modifier, paste_key) = match keycode(&conn, &[u32::from(b'v')]) {
-        Ok(v) => (keycode(&conn, &[0xffe3])?, v), // Control_L
-        Err(_) => (keycode(&conn, &[0xffe1])?, keycode(&conn, &[0xff63])?),
-    };
+    // Shift+Insert may paste PRIMARY instead of the verified CLIPBOARD.
+    let modifier = keycode(&conn, &[0xffe3])?;
+    let paste_key = keycode(&conn, &[u32::from(b'v')])?;
     let focus = || {
         conn.get_input_focus()
             .map_err(|e| e.to_string())?
@@ -101,27 +119,53 @@ fn paste_when_ready(
             .check()
             .map_err(|e| e.to_string())
     };
-    let mut released = false;
-    let result = key(modifier, KEY_PRESS_EVENT).and_then(|_| {
-        let result = key(paste_key, KEY_PRESS_EVENT);
-        released = key(paste_key, KEY_RELEASE_EVENT).is_ok();
-        result
-    });
-    released &= key(modifier, KEY_RELEASE_EVENT).is_ok();
-    result?;
-    if auto_submit && released {
-        std::thread::sleep(Duration::from_millis(30));
-        let idle = conn
-            .query_pointer(root)
-            .ok()
-            .and_then(|reply| reply.reply().ok())
-            .is_some_and(|reply| clear_modifiers(reply.mask));
-        if let Ok(enter) = keycode(&conn, &[0xff0d]) {
-            if idle && matches() && focus().ok() == Some(target) {
-                let _ = key(enter, KEY_PRESS_EVENT);
-                let _ = key(enter, KEY_RELEASE_EVENT);
-            }
+    let enter = if auto_submit {
+        Some(keycode(&conn, &[0xff0d])?)
+    } else {
+        None
+    };
+    send_keys(modifier, paste_key, enter, key, |submit| {
+        if submit {
+            std::thread::sleep(Duration::from_millis(30));
         }
+        let mut mask = conn
+            .query_pointer(root)
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .mask;
+        if !submit {
+            if u16::from(mask) & u16::from(KeyButMask::CONTROL) == 0 {
+                return Err("X11: Ctrl released".into());
+            }
+            mask = KeyButMask::from(u16::from(mask) & !u16::from(KeyButMask::CONTROL));
+        }
+        if !clear_modifiers(mask)
+            || !matches()
+            || focus()? != target
+            || keycode(&conn, &[u32::from(b'v')])? != paste_key
+        {
+            return Err("X11: paste target changed".into());
+        }
+        Ok(())
+    })
+}
+
+fn send_keys(
+    modifier: u8,
+    paste: u8,
+    enter: Option<u8>,
+    mut key: impl FnMut(u8, u8) -> Result<(), String>,
+    mut check: impl FnMut(bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let chord = key(modifier, KEY_PRESS_EVENT).and_then(|_| {
+        check(false)?;
+        key(paste, KEY_PRESS_EVENT).and(key(paste, KEY_RELEASE_EVENT))
+    });
+    chord.and(key(modifier, KEY_RELEASE_EVENT))?;
+    if let Some(enter) = enter {
+        check(true)?;
+        key(enter, KEY_PRESS_EVENT).and(key(enter, KEY_RELEASE_EVENT))?;
     }
     Ok(())
 }
@@ -129,6 +173,38 @@ fn paste_when_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_x11_error_prevents_success_and_releases_keys() {
+        for failed in 0..6 {
+            let mut events = vec![];
+            let result = send_keys(
+                1,
+                2,
+                Some(3),
+                |code, event| {
+                    events.push((code, event));
+                    if events.len() == failed + 1 {
+                        Err("lost".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_| Ok(()),
+            );
+            assert!(result.is_err());
+            assert!(events.contains(&(1, KEY_RELEASE_EVENT)));
+            assert_eq!(events.iter().any(|(code, _)| *code == 3), failed >= 4);
+            assert_eq!(
+                events.len(),
+                match failed {
+                    0 => 2,
+                    1..=3 => 4,
+                    _ => 6,
+                }
+            );
+        }
+    }
 
     #[test]
     fn held_modifiers_block_paste_but_locks_do_not() {
@@ -147,11 +223,15 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated X server and a focused test editor"]
     fn native_x11_paste() {
-        paste(
+        let result = paste(
             std::env::var_os("SOTTO_TEST_ENTER").is_some(),
             expected_clipboard,
-        )
-        .unwrap();
+        );
+        assert_eq!(
+            result.is_err(),
+            std::env::var_os("SOTTO_TEST_NO_V").is_some(),
+            "{result:?}"
+        );
     }
 
     fn expected_clipboard() -> bool {

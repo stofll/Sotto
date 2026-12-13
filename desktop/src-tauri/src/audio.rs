@@ -54,8 +54,8 @@ pub struct DeviceInfo {
 /// A name survives replugging and reordering, which an index does not — so a
 /// readable, unique name is the id. It stops being an identifier the moment it
 /// stops identifying: two microphones of the same model report the same name,
-/// and some devices report none at all. Those fall back to the position, which
-/// is at least correct for the current enumeration.
+/// and some devices report none at all. On Linux the list excludes
+/// positional IDs because enumeration can change when a device disconnects.
 pub fn device_ids(devices: &[DeviceInfo]) -> Vec<String> {
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for device in devices {
@@ -194,10 +194,19 @@ impl AudioRecorder {
         let host = cpal::default_host();
         let device = match selection {
             Some(value) => {
-                let mut devices = host
-                    .input_devices()
-                    .map_err(|e| format!("input_devices: {e}"))?;
-                if let Some(name) = value.strip_prefix("name:") {
+                #[cfg(target_os = "linux")]
+                {
+                    let devices = host
+                        .input_devices()
+                        .map_err(|e| format!("input_devices: {e}"))?;
+                    unique_input(devices,value,|device|device.name().ok()).ok_or_else(||crate::ui_text::t("Выбранный микрофон недоступен или его имя не уникально. Выберите другой вход или системный микрофон в настройках."))?
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let mut devices = host
+                        .input_devices()
+                        .map_err(|e| format!("input_devices: {e}"))?;
+                    if let Some(name) = value.strip_prefix("name:") {
                     devices.find(|device| device.name().ok().as_deref() == Some(name))
                 } else if let Some(index) = value
                     .strip_prefix("index:")
@@ -211,6 +220,7 @@ impl AudioRecorder {
                 } else {
                     devices.find(|device| device.name().ok().as_deref() == Some(value))
                 }.ok_or_else(|| format!("Selected microphone is disconnected: {value}. Select an available microphone in Settings."))?
+                }
             }
             None => host.default_input_device().ok_or_else(|| {
                 "No default input device. Connect a microphone or select one in Settings."
@@ -646,6 +656,35 @@ fn process_samples(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn unique_input<D>(
+    devices: impl Iterator<Item = D>,
+    selection: &str,
+    name: impl Fn(&D) -> Option<String>,
+) -> Option<D> {
+    if selection.starts_with("index:") || selection.parse::<usize>().is_ok() {
+        return None;
+    }
+    let wanted = selection.strip_prefix("name:").unwrap_or(selection);
+    let mut matching = devices.filter(|d| name(d).as_deref() == Some(wanted));
+    let input = matching.next()?;
+    matching.next().is_none().then_some(input)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ambiguous_microphones_never_resolve_by_position() {
+    let choose = |id| {
+        unique_input(["usb", "builtin", "usb"].into_iter(), id, |d| {
+            Some(d.to_string())
+        })
+    };
+    assert_eq!(choose("name:builtin"), Some("builtin"));
+    for id in ["index:1", "1", "name:usb", "usb", "missing"] {
+        assert_eq!(choose(id), None);
+    }
+}
+
 /// Enumerate available microphones with index+id+name+label.
 /// Settings loads this independently while its microphone picker is pending.
 ///
@@ -675,6 +714,7 @@ pub(crate) async fn list_microphones(
         .into_iter()
         .zip(ids)
         .enumerate()
+        .filter(|(_, (_, id))| !cfg!(target_os = "linux") || id.starts_with("name:"))
         .map(|(i, (dev, id))| {
             // `name` stays null when cpal could not read one. A placeholder
             // belongs to the interface, which can say it in the user's own

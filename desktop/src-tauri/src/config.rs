@@ -710,10 +710,11 @@ fn save_config_locked(
         |old, new| {
             #[cfg(target_os = "linux")]
             if crate::linux_input::wayland() {
-                return Ok(match prepared {
-                    Some(binding) => crate::linux_input::install(app, binding),
-                    None => crate::linux_input::reuse(new)?,
-                });
+                // Keep the previous listener live through the disk transaction.
+                if prepared.is_none() {
+                    return crate::linux_input::reuse(new);
+                }
+                return Ok(Box::new(|| Ok(())));
             }
             crate::hotkey::re_register_with_rollback(app, state, old, new)
         },
@@ -722,7 +723,9 @@ fn save_config_locked(
     .clone();
     #[cfg(target_os = "linux")]
     {
-        if patch.get("hotkey").is_some() {
+        if let Some(binding) = prepared {
+            crate::linux_input::install(app, binding);
+        } else if patch.get("hotkey").is_some() && !crate::linux_input::wayland() {
             crate::linux_input::changed(app, false);
         }
         if saved["auto_paste"] == false {

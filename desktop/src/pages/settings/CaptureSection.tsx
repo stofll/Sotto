@@ -1,3 +1,4 @@
+import { shortcutDisplay } from "../runtimePresentation";
 import { useEffect, useRef, useState } from "react";
 import type { LinuxInput } from "../../bridge/types";
 import { invoke, on } from "../../bridge";
@@ -346,11 +347,12 @@ export function HotkeyDisplay({ hotkey, linuxInput, recordingMode, fallback = DE
   }
 
   const shown = hotkey || fallback;
+  const { keys, shortcutNotice } = shortcutDisplay(shown, linuxInput);
   return (
     <>
       <div className="hotkey-display">
         <div className="hotkey-display__keys">
-          {linuxInput?.shortcut ? <span className="kbd">{linuxInput.shortcut}</span> : hotkeyParts(shown).map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
+          {shortcutNotice ? <span>{linuxInput?.shortcut_failed ? t("Не назначено") : shortcutNotice}</span> : keys.map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
         </div>
         <Hint text={t("Изменить")}>
           <button
@@ -363,9 +365,7 @@ export function HotkeyDisplay({ hotkey, linuxInput, recordingMode, fallback = DE
       </div>
       {linuxInput?.shortcut_failed && (
         <div className="hotkey-display__note" role="alert">
-          {linuxInput.wayland
-            ? t("Wayland не назначил сочетание. В системных настройках можно привязать Sotto --toggle-dictation.")
-            : t("Не удалось назначить сочетание. Выберите другое или повторите попытку.")}
+          {shortcutNotice}
           <button type="button" className="btn btn--ghost" disabled={saving} onClick={() => void commit(shown)}>{t("Повторить")}</button>
         </div>
       )}

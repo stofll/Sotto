@@ -46,16 +46,35 @@ struct Keyboard {
 }
 
 static BINDING: Mutex<Option<Binding>> = Mutex::new(None);
-static KEYBOARD: Mutex<Option<Keyboard>> = Mutex::new(None);
+struct Permission {
+    generation: u64,
+    active: Option<Keyboard>,
+}
+impl Permission {
+    fn invalidate(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+    fn current(&self, session: &Arc<Session>) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|k| Arc::ptr_eq(&k.session, session))
+    }
+}
+static KEYBOARD: Mutex<Permission> = Mutex::new(Permission {
+    generation: 0,
+    active: None,
+});
 static STARTUP_ERROR: Mutex<bool> = Mutex::new(false);
 
 pub fn status() -> serde_json::Value {
     let wayland = wayland();
+    let binding = lock(&BINDING);
     serde_json::json!({
         "wayland": wayland,
-        "shortcut": lock(&BINDING).as_ref().map(|b| b.description.clone()),
+        "shortcut": binding.as_ref().map(|b| b.description.clone()),
         "shortcut_failed": *lock(&STARTUP_ERROR),
-        "paste_granted": lock(&KEYBOARD).is_some(),
+        "paste_granted": lock(&KEYBOARD).active.is_some(),
     })
 }
 
@@ -121,20 +140,26 @@ pub struct Prepared {
     description: String,
     signals: SignalStream<'static>,
     closed: SignalStream<'static>,
+    owner: zbus::proxy::OwnerChangedStream<'static>,
 }
 
-async fn bind(spec: HotkeySpec) -> Result<Prepared, ()> {
-    let session = Session::create(portal::SHORTCUTS).await?;
+async fn bind(spec: HotkeySpec, app_id: &'static str) -> Result<Prepared, ()> {
+    let (session, mut owner) = Session::create(portal::SHORTCUTS, app_id).await?;
     let signals = session.portal.receive_all_signals().await.map_err(|_| ())?;
-    let closed = session
+    let mut closed = session
         .session
         .receive_signal("Closed")
         .await
         .map_err(|_| ())?;
     let id = shortcut_id(&spec);
-    let mut reply = session
-        .bind(&id, &trigger(&spec), &t("Диктовка Sotto"))
-        .await?;
+    let key = trigger(&spec);
+    let label = t("Диктовка Sotto");
+    let mut reply = tokio::select! {
+        biased;
+        _=closed.next()=>return Err(()),
+        _=owner.next()=>return Err(()),
+        result=session.bind(&id,&key,&label)=>result?,
+    };
     let shortcuts = Shortcuts::try_from(reply.remove("shortcuts").ok_or(())?).map_err(|_| ())?;
     Ok(Prepared {
         spec,
@@ -142,6 +167,7 @@ async fn bind(spec: HotkeySpec) -> Result<Prepared, ()> {
         description: description(shortcuts, &id).ok_or(())?,
         signals,
         closed,
+        owner,
     })
 }
 
@@ -172,7 +198,7 @@ pub async fn prepare(key: &str) -> Result<Option<Prepared>, String> {
     if lock(&BINDING).as_ref().is_some_and(|b| b.spec == spec) {
         return Ok(None);
     }
-    timeout(GRANT_TIMEOUT, bind(spec))
+    timeout(GRANT_TIMEOUT, bind(spec, portal::portal_id()?))
         .await
         .ok()
         .and_then(Result::ok)
@@ -181,7 +207,8 @@ pub async fn prepare(key: &str) -> Result<Option<Prepared>, String> {
 }
 
 // GNOME can omit Deactivated if a modifier comes up first. Only use
-// silence after the first press as a release when repeat is enabled.
+// silence after a repeat as a release. With no repeat, bound the hold
+// even when the compositor never reports a release.
 fn gnome_repeat_timeout() -> Option<Duration> {
     use gio::prelude::SettingsExt;
     if !std::env::var("XDG_CURRENT_DESKTOP")
@@ -191,19 +218,24 @@ fn gnome_repeat_timeout() -> Option<Duration> {
     {
         return None;
     }
-    let schema = gio::SettingsSchemaSource::default()?
-        .lookup("org.gnome.desktop.peripherals.keyboard", true)?;
+    let Some(schema) = gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup("org.gnome.desktop.peripherals.keyboard", true))
+    else {
+        return Some(Duration::from_secs(15));
+    };
     if !["repeat", "delay", "repeat-interval"]
         .iter()
         .all(|key| schema.has_key(key))
     {
-        return None;
+        return Some(Duration::from_secs(15));
     }
     let keyboard = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
-    keyboard.boolean("repeat").then(|| {
+    Some(if keyboard.boolean("repeat") {
         let delay = u64::from(keyboard.uint("delay"));
         let interval = u64::from(keyboard.uint("repeat-interval"));
-        Duration::from_millis(delay.max(interval) + 600)
+        Duration::from_millis((delay.max(interval) + 600).min(15000))
+    } else {
+        Duration::from_secs(15)
     })
 }
 
@@ -213,6 +245,7 @@ fn gnome_repeat_timeout() -> Option<Duration> {
 #[derive(Default)]
 struct PortalPress {
     repeat_timeout: Option<Duration>,
+    first: Option<tokio::time::Instant>,
     last: Option<tokio::time::Instant>,
     release: Option<tokio::time::Instant>,
 }
@@ -222,16 +255,29 @@ impl PortalPress {
         match member {
             "Activated" => {
                 let now = tokio::time::Instant::now();
+                self.first.get_or_insert(now);
                 let previous = self.last.replace(now);
                 let repeated = previous.is_some_and(|last| {
                     timestamp == 0
                         || self.repeat_timeout.is_some()
                         || now.duration_since(last) < Duration::from_millis(900)
                 });
-                self.release = self.repeat_timeout.map(|timeout| now + timeout);
+                self.release = self.repeat_timeout.map(|timeout| {
+                    let start = if timeout == Duration::from_secs(15) {
+                        self.first.unwrap_or(now)
+                    } else {
+                        now
+                    };
+                    start + timeout
+                });
                 (!repeated).then_some(ShortcutState::Pressed)
             }
-            "Deactivated" if self.last.is_some() && timestamp == 0 => {
+            "Deactivated"
+                if self
+                    .first
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(200))
+                    && timestamp == 0 =>
+            {
                 // Under CPU contention the paired signals can straddle a
                 // scheduler period even when the key is still held.
                 self.release = Some(tokio::time::Instant::now() + Duration::from_millis(125));
@@ -243,31 +289,36 @@ impl PortalPress {
     }
 
     fn finish(&mut self) -> ShortcutState {
+        self.first = None;
         self.last = None;
         self.release = None;
         ShortcutState::Released
     }
 }
 
-pub fn install(app: &AppHandle, prepared: Prepared) -> hotkey::BindingRollback {
+pub fn install(app: &AppHandle, prepared: Prepared) {
     let Prepared {
         spec,
         session,
         description: label,
         mut signals,
         mut closed,
+        mut owner,
     } = prepared;
     let (stop, mut stopped) = oneshot::channel();
     let path = session.handle.clone();
     let expected = shortcut_id(&spec);
-    let old = lock(&BINDING).replace(Binding {
+    let mut active = lock(&BINDING);
+    active.replace(Binding {
         spec,
         path: path.clone(),
         description: label,
         _stop: stop,
     });
     let worker = app.clone();
-    let rollback_path = path.clone();
+    *lock(&STARTUP_ERROR) = false;
+    drop(active);
+    let _ = app.emit_to("main", "linux-input-changed", ());
     tauri::async_runtime::spawn(async move {
         let mut dispatch = hotkey::shortcut_handler(&worker);
         let mut press = PortalPress {
@@ -279,6 +330,7 @@ pub fn install(app: &AppHandle, prepared: Prepared) -> hotkey::BindingRollback {
                 biased;
                 _ = &mut stopped => return,
                 _ = closed.next() => break,
+                _ = owner.next() => break,
                 next = signals.next() => match next {
                     Some(message) => message,
                     None => break,
@@ -325,17 +377,13 @@ pub fn install(app: &AppHandle, prepared: Prepared) -> hotkey::BindingRollback {
             }
         }
         drop(session);
-        if lock(&BINDING).take_if(|b| b.path == path).is_some() {
-            changed(&worker, true);
+        let mut active = lock(&BINDING);
+        if active.take_if(|b| b.path == path).is_some() {
+            *lock(&STARTUP_ERROR) = true;
+            drop(active);
+            let _ = worker.emit_to("main", "linux-input-changed", ());
         }
     });
-    Box::new(move || {
-        let mut active = lock(&BINDING);
-        if active.as_ref().is_some_and(|b| b.path == rollback_path) {
-            *active = old;
-        }
-        Ok(())
-    })
 }
 
 pub fn startup(app: AppHandle, key: String) {
@@ -362,8 +410,7 @@ pub fn startup(app: AppHandle, key: String) {
                 return;
             }
             if let Ok(Some(prepared)) = result {
-                drop(install(&app, prepared));
-                changed(&app, false);
+                install(&app, prepared);
             } else {
                 changed(&app, true);
             }
@@ -372,34 +419,50 @@ pub fn startup(app: AppHandle, key: String) {
 }
 
 pub fn can_paste() -> bool {
-    !wayland() || lock(&KEYBOARD).is_some()
+    !wayland() || lock(&KEYBOARD).active.is_some()
 }
 
 pub fn disable_paste(app: &AppHandle) {
-    if lock(&KEYBOARD).take().is_some() {
+    let mut permission = lock(&KEYBOARD);
+    permission.invalidate();
+    if permission.active.take().is_some() {
         let _ = app.emit_to("main", "linux-input-changed", ());
     }
 }
 
 pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
+    let generation = lock(&KEYBOARD).invalidate();
+    let app_id = portal::portal_id()?;
     let request = async {
-        let session = Session::create(portal::KEYBOARD).await?;
-        let closed = session
+        let (session, mut owner) = Session::create(portal::KEYBOARD, app_id).await?;
+        let mut closed = session
             .session
             .receive_signal("Closed")
             .await
             .map_err(|_| ())?;
-        session.allow_keyboard().await?;
-        Ok::<_, ()>((Arc::new(session), closed))
+        tokio::select! {
+            biased;
+            _=closed.next()=>return Err(()),
+            _=owner.next()=>return Err(()),
+            result=session.allow_keyboard()=>result?,
+        }
+        Ok::<_, ()>((Arc::new(session), closed, owner))
     };
-    let (session, mut closed) = timeout(GRANT_TIMEOUT, request).await.ok().and_then(Result::ok)
-        .ok_or_else(|| t("Wayland не разрешил автоматическую вставку. Скопируйте текст из истории или повторите запрос."))?;
+    let denied = || {
+        t("Wayland не разрешил автоматическую вставку. Скопируйте текст из истории или повторите запрос.")
+    };
+    let (session, mut closed, mut owner) = timeout(GRANT_TIMEOUT, request)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(denied)?;
     let (stop, stopped) = oneshot::channel();
     let path = session.handle.clone();
     // The checkbox may have been cleared while the system dialog was open.
     crate::config::read_locked(&crate::config::config_path(&app)?, |cfg| {
-        if cfg.as_value()["auto_paste"] != false {
-            *lock(&KEYBOARD) = Some(Keyboard {
+        let mut permission = lock(&KEYBOARD);
+        if cfg.as_value()["auto_paste"] != false && generation == permission.generation {
+            permission.active = Some(Keyboard {
                 session,
                 _stop: stop,
             });
@@ -408,31 +471,73 @@ pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
     let _ = app.emit_to("main", "linux-input-changed", ());
     tauri::async_runtime::spawn(async move {
         tokio::select! {
-            _ = stopped => {},
-            _ = closed.next() => {
-                if lock(&KEYBOARD).take_if(|k| k.session.handle == path).is_some() {
-                    let _ = app.emit_to("main", "linux-input-changed", ());
-                }
-            }
+            _ = stopped => return,
+            _ = closed.next() => (),
+            _ = owner.next() => (),
+        }
+        if lock(&KEYBOARD)
+            .active
+            .take_if(|k| k.session.handle == path)
+            .is_some()
+        {
+            let _ = app.emit_to("main", "linux-input-changed", ());
         }
     });
     Ok(())
 }
 
-pub fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), String> {
-    if !wayland() {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
-        return x11::paste(auto_submit, || {
-            app.clipboard().read_text().as_deref().ok() == Some(text)
-        });
+// GDK exposes the compositor's XKB map on the GTK thread. Reject
+// ambiguous groups and XWayland maps instead of guessing an evdev code.
+fn wayland_v(app: &AppHandle) -> Option<i32> {
+    use gio::prelude::ObjectExt;
+    fn read() -> Option<i32> {
+        let display = gdk::Display::default()?;
+        if display.type_().name() != "GdkWaylandDisplay" {
+            return None;
+        }
+        let map = gdk::Keymap::for_display(&display)?;
+        let key = |symbol: u32| {
+            let keys = map.entries_for_keyval(symbol);
+            let code = keys.iter().find(|k| k.level() == 0)?.keycode();
+            let same = keys
+                .iter()
+                .filter(|k| k.level() == 0)
+                .all(|k| k.keycode() == code);
+            let unambiguous = map
+                .entries_for_keycode(code)
+                .iter()
+                .all(|(k, s)| k.level() != 0 || *s == symbol);
+            (same && unambiguous).then_some(i32::try_from(code).ok()? - 8)
+        };
+        if key(0xffe3)? != 29 || key(0xff0d)? != 28 {
+            return None;
+        }
+        key(u32::from(b'v'))
     }
-    let keyboard = lock(&KEYBOARD).as_ref().map(|k| k.session.clone());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = tx.send(read());
+    })
+    .ok()?;
+    rx.recv_timeout(Duration::from_millis(250)).ok()?
+}
+
+pub fn send_paste(app: &AppHandle, text: &str, auto_submit: bool) -> Result<(), String> {
+    let matches = || crate::clipboard::linux_matches(text);
+    if !wayland() {
+        return x11::paste(auto_submit, matches);
+    }
+    let keyboard = lock(&KEYBOARD).active.as_ref().map(|k| k.session.clone());
     if let Some(session) = keyboard {
-        if tauri::async_runtime::block_on(session.paste(auto_submit)).is_ok() {
+        let v = wayland_v(app)
+            .ok_or_else(|| t("Не удалось определить клавишу вставки. Проверьте раскладку."))?;
+        let valid = || matches() && wayland_v(app) == Some(v) && lock(&KEYBOARD).current(&session);
+        if tauri::async_runtime::block_on(session.paste(auto_submit, v, valid)).is_ok() {
             return Ok(());
         }
         if lock(&KEYBOARD)
-            .take_if(|k| k.session.handle == session.handle)
+            .active
+            .take_if(|k| Arc::ptr_eq(&session, &k.session))
             .is_some()
         {
             let _ = app.emit_to("main", "linux-input-changed", ());
@@ -471,6 +576,9 @@ pub fn toggle(app: &AppHandle) {
         .current_session_id
         .load(std::sync::atomic::Ordering::Acquire);
     let result = if id == 0 {
+        if hotkey::capturing() {
+            return;
+        }
         crate::dictation::start(app, &state).map(|_| ())
     } else {
         crate::dictation::stop_if_current(app, &state, id)
@@ -506,6 +614,11 @@ mod tests {
     fn portal_repeats_are_one_press_in_both_recording_modes() {
         let mut key = PortalPress::default();
         assert_eq!(key.signal("Activated", 0), Some(ShortcutState::Pressed));
+        // An early tap is released immediately, including a second tap
+        // inside the long-hold repeat grace period.
+        assert_eq!(key.signal("Deactivated", 0), Some(ShortcutState::Released));
+        assert_eq!(key.signal("Activated", 0), Some(ShortcutState::Pressed));
+        key.first = Some(tokio::time::Instant::now() - Duration::from_millis(400));
         for _ in 0..140 {
             let before = tokio::time::Instant::now();
             assert_eq!(key.signal("Deactivated", 0), None);
@@ -535,6 +648,38 @@ mod tests {
         assert!(key.release.is_none());
         assert_eq!(key.finish(), ShortcutState::Released);
         assert_eq!(key.signal("Deactivated", 3100), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn kde_taps_are_distinct_but_long_repeats_are_coalesced() {
+        let mut key = PortalPress::default();
+        for _ in 0..2 {
+            assert_eq!(key.signal("Activated", 0), Some(ShortcutState::Pressed));
+            tokio::time::advance(Duration::from_millis(40)).await;
+            assert_eq!(key.signal("Deactivated", 0), Some(ShortcutState::Released));
+            tokio::time::advance(Duration::from_millis(100)).await;
+        }
+        assert_eq!(key.signal("Activated", 0), Some(ShortcutState::Pressed));
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert_eq!(key.signal("Deactivated", 0), None);
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(key.signal("Activated", 0), None);
+        assert!(key.release.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_taps_cannot_extend_the_no_repeat_safety_limit() {
+        let mut key = PortalPress {
+            repeat_timeout: Some(Duration::from_secs(15)),
+            ..Default::default()
+        };
+        key.signal("Activated", 1);
+        let deadline = key.release.unwrap();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        key.signal("Activated", 10001);
+        assert_eq!(key.release, Some(deadline));
+        tokio::time::sleep_until(deadline).await;
+        assert_eq!(key.finish(), ShortcutState::Released);
     }
 
     #[test]

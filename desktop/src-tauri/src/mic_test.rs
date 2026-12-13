@@ -112,6 +112,15 @@ impl MicrophoneTest {
         monitor: bool,
     ) -> Result<bool, String> {
         let mut guard = crate::mutex_recover::lock(&self.inner);
+        if guard
+            .recorder
+            .as_ref()
+            .is_some_and(|r| r.has_capture_error() || !r.is_recording())
+        {
+            drop(guard);
+            self.stop(app)?;
+            guard = crate::mutex_recover::lock(&self.inner);
+        }
         if guard.recorder.is_some() {
             // Already capturing (the level check and echo share one stream):
             // only the monitoring flag can still differ.
@@ -129,7 +138,7 @@ impl MicrophoneTest {
         guard.active = true;
         guard.started_at = Instant::now();
         guard.stop_signal.store(false, Ordering::Release);
-        guard.monitor.store(monitor, Ordering::Release);
+        guard.monitor = Arc::new(AtomicBool::new(monitor));
         // The poller reads the same flag the `set_monitor` command writes, so
         // echo can be toggled mid-test without restarting the capture.
         let monitor_flag = Arc::clone(&guard.monitor);
@@ -220,7 +229,26 @@ impl MicrophoneTest {
                     let Some(recorder) = guard.recorder.as_ref() else {
                         break;
                     };
-                    if !recorder.is_recording() {
+                    if recorder.has_capture_error() || !recorder.is_recording() {
+                        // Only the audio worker may drop the stream or join us.
+                        // A queued stop/restart must not tear down the new test.
+                        drop(guard);
+                        use tauri::Manager;
+                        let state = poller_app.state::<AppState>();
+                        let test = state.microphone_test.clone();
+                        let app = poller_app.clone();
+                        let generation = Arc::clone(&monitor);
+                        let _ = state.audio.submit(move || {
+                            let active = {
+                                let guard = crate::mutex_recover::lock(&test.inner);
+                                guard.active && Arc::ptr_eq(&guard.monitor, &generation)
+                            };
+                            if active {
+                                let _ = test.stop(&app);
+                                let message = crate::ui_text::t("Поток микрофона прерван. Проверьте подключение и повторите тест.");
+                                let _ = app.emit("microphone-test-failed", serde_json::json!({"message":message}));
+                            }
+                        });
                         break;
                     }
                     let raw = recorder.level();
