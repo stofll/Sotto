@@ -1597,6 +1597,12 @@ pub fn run() {
             if let Err(error) = crate::config::initialize_onboarding(app.handle()) {
                 log::warn!("first-run initialization failed: {error}");
             }
+            #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+            if let Err(error) = crate::config::config_path(app.handle())
+                .and_then(|path| crate::config::migrate_linux_model(&path))
+            {
+                log::warn!("model selection migration skipped: {error}");
+            }
             crate::window_state::restore(app.handle());
             // Set the locale before creating the native tray menu.
             if let Ok(cfg) = crate::config::Config::load(app.handle()) {

@@ -127,7 +127,9 @@ The default location is `%LOCALAPPDATA%/sotto/models` (Linux/macOS use the syste
 
 The old `whisper-desktop/models` cache is no longer discovered or moved automatically. To reuse those downloads, close Sotto and copy the model files into the current models directory without replacing existing files, or download the models again in the app. The Windows uninstaller still includes the old cache when removing application data.
 
-For Whisper, a compatible `*.bin` file may be placed directly in this directory. For example, a file named `ggml-large-v3-turbo-q5_0.bin` shows up as a user model. Files that match built-in Whisper IDs or aliases are omitted. If a custom file shares a name with a Sherpa bundle, the picker keeps both. For example, `local:gigaam-v3` selects `gigaam-v3.bin` and `gigaam-v3` selects the bundle. Linux upgrades preserve a previous file selection when the matching bundle directory is absent.
+For Whisper, a compatible `*.bin` file may be placed directly in this directory. For example, a file named `ggml-large-v3-turbo-q5_0.bin` shows up as a user model. Files that match built-in Whisper IDs or aliases are omitted. If a custom file shares a name with a Sherpa bundle, the picker keeps both. For example, `local:gigaam-v3` selects `gigaam-v3.bin` and `gigaam-v3` selects the bundle.
+
+The first Linux startup with the Sherpa catalog preserves a previous file selection when the matching bundle directory is absent. Removing a bundle later leaves the selected model ID unchanged.
 
 Such a file is removed from the UI just like downloaded ones, but the confirmation warns about the difference: a catalog model can be downloaded again, while a foreign file cannot be recovered from anywhere.
 

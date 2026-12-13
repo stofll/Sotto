@@ -106,6 +106,7 @@ pub(super) fn start(
                 &conn,
                 &wake,
                 &mut checked,
+                &mut keys,
                 machine.is_down().then_some((code, button.is_some(), root)),
             ) {
                 if stopped.load(std::sync::atomic::Ordering::Acquire) {
@@ -203,6 +204,24 @@ impl PressedKeys {
             *byte &= !mask
         }
     }
+
+    // The trigger is already up. Finish a queued tap, or preserve the
+    // unrelated key transition before interrupting the gesture immediately.
+    fn buffered_release(&mut self, event: Event, code: u8, mouse: bool) -> Option<Event> {
+        match &event {
+            Event::XinputRawKeyRelease(e) if !mouse && e.detail == u32::from(code) => {
+                return Some(event)
+            }
+            Event::XinputRawButtonRelease(e) if mouse && e.detail == u32::from(code) => {
+                return Some(event)
+            }
+            Event::XinputRawKeyPress(e) => self.update(u8::try_from(e.detail).ok()?, true),
+            Event::XinputRawKeyRelease(e) => self.update(u8::try_from(e.detail).ok()?, false),
+            _ => (),
+        }
+        None
+    }
+
     fn modifier_press(&self, code: u8) -> TriggerEvent {
         let mut other = self.0;
         other[usize::from(code / 8)] &= !(1 << (code % 8));
@@ -212,6 +231,30 @@ impl PressedKeys {
             TriggerEvent::ChordDown
         }
     }
+}
+
+#[test]
+fn interrupted_gesture_preserves_buffered_key_transitions() {
+    let mut keys = PressedKeys::default();
+    let other = xinput::RawKeyPressEvent {
+        detail: 38,
+        ..Default::default()
+    };
+    assert!(keys
+        .buffered_release(Event::XinputRawKeyPress(other.clone()), 105, false)
+        .is_none());
+    assert!(matches!(keys.modifier_press(105), TriggerEvent::ChordDown));
+    assert!(keys
+        .buffered_release(Event::XinputRawKeyRelease(other), 105, false)
+        .is_none());
+    assert!(matches!(keys.modifier_press(105), TriggerEvent::Down));
+    let trigger = xinput::RawKeyReleaseEvent {
+        detail: 105,
+        ..Default::default()
+    };
+    assert!(keys
+        .buffered_release(Event::XinputRawKeyRelease(trigger), 105, false)
+        .is_some());
 }
 
 #[test]
@@ -276,6 +319,7 @@ fn next_event(
     conn: &RustConnection,
     wake: &UnixStream,
     checked: &mut std::time::Instant,
+    keys: &mut PressedKeys,
     held: Option<(u8, bool, u32)>,
 ) -> Option<Option<Event>> {
     let mut fds = [wake.as_raw_fd(), conn.stream().as_raw_fd()].map(|fd| libc::pollfd {
@@ -326,16 +370,11 @@ fn next_event(
                     != 0
             };
             if !down {
-                // A buffered release can finish a tap. Unrelated traffic
-                // must never delay stopping a hold after a missed release.
-                if let Some(event) = conn.poll_for_event().ok()? {
-                    if matches!(&event,Event::XinputRawKeyRelease(e) if !mouse && e.detail==u32::from(code))
-                        || matches!(&event,Event::XinputRawButtonRelease(e) if mouse && e.detail==u32::from(code))
-                    {
-                        return Some(Some(event));
-                    }
-                }
-                return Some(None);
+                return Some(
+                    conn.poll_for_event()
+                        .ok()?
+                        .and_then(|event| keys.buffered_release(event, code, mouse)),
+                );
             }
             continue;
         }

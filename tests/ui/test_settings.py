@@ -608,7 +608,8 @@ def test_microphone_stream_failure_can_be_retried(app, page):
     assert len(ui.calls("start_microphone_test")) == 2
 
 
-def test_meter_after_recovery_does_not_restore_stale_echo(app, page):
+@pytest.mark.parametrize("stream", ["live", "replaced", "stopped"])
+def test_meter_preserves_echo_only_on_live_stream(app, page, stream):
     ui = app()
     # Some headless WebKit builds have no audio output API.
     page.evaluate(
@@ -618,14 +619,24 @@ def test_meter_after_recovery_does_not_restore_stale_echo(app, page):
     meter = page.get_by_role("button", name="Проверка микрофона", exact=True)
     echo.click()
     expect(echo).to_have_attribute("aria-pressed", "true")
-    ui.queue("start_microphone_test", {"hold": True})
+    status = page.get_by_text("Эхо включено", exact=True)
+    expect(status).to_be_visible()
+    if stream != "live":
+        ui.queue("start_microphone_test", {"hold": True})
     meter.click()
-    page.wait_for_function("window.__sottoTest.pending('start_microphone_test')")
-    assert ui.calls("start_microphone_test")[-1]["args"]["monitor"] is None
-    ui.emit("microphone-test-stopped", None)
-    ui.settle("start_microphone_test", result={"active": True, "monitor": False})
+    if stream != "live":
+        page.wait_for_function("window.__sottoTest.pending('start_microphone_test')")
+        if stream == "stopped":
+            ui.emit("microphone-test-stopped", None)
+        ui.settle("start_microphone_test", result={"active": True, "monitor": False})
     expect(meter).to_have_attribute("aria-pressed", "true")
-    expect(echo).to_have_attribute("aria-pressed", "false")
+    assert ui.calls("start_microphone_test")[-1]["args"]["monitor"] is None
+    if stream == "live":
+        expect(echo).to_have_attribute("aria-pressed", "true")
+        expect(status).to_be_visible()
+    else:
+        expect(echo).to_have_attribute("aria-pressed", "false")
+        expect(status).not_to_be_visible()
 
 
 def test_microphone_meter_responds_to_events(app, page):

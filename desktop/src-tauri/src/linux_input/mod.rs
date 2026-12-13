@@ -599,6 +599,23 @@ fn wayland_v(app: &AppHandle) -> Option<i32> {
     rx.recv_timeout(Duration::from_millis(250)).ok()?
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasteResult {
+    Delivered,
+    SubmitSkipped,
+    SubmitUnconfirmed,
+}
+
+fn report_paste(app: &AppHandle, result: PasteResult) {
+    let warning = match result {
+        PasteResult::Delivered => return,
+        PasteResult::SubmitSkipped => t("Комбинация вставки отправлена. Enter пропущен. Проверьте активное окно."),
+        PasteResult::SubmitUnconfirmed if wayland() => t("Комбинация вставки отправлена. Проверьте, сработал ли Enter, и заново разрешите вставку Wayland."),
+        PasteResult::SubmitUnconfirmed => t("Комбинация вставки отправлена. Проверьте, сработал ли Enter."),
+    };
+    let _ = app.emit_to("main", "submit-warning", warning);
+}
+
 pub fn send_paste(
     app: &AppHandle,
     text: &str,
@@ -607,7 +624,8 @@ pub fn send_paste(
 ) -> Result<(), String> {
     let matches = || crate::clipboard::linux_matches(text);
     if !wayland() {
-        return x11::paste(auto_submit, matches);
+        report_paste(app, x11::paste(auto_submit, matches)?);
+        return Ok(());
     }
     let keyboard = lock(&KEYBOARD)
         .active
@@ -620,16 +638,11 @@ pub fn send_paste(
         let valid = || wayland_v(app) == Some(v) && matches() && lock(&KEYBOARD).current(&session);
         let result = tauri::async_runtime::block_on(session.paste(auto_submit, v, valid));
         match result {
-            Ok(portal::PasteResult::Delivered) => return Ok(()),
-            Ok(portal::PasteResult::SubmitSkipped) => {
-                let _ = app.emit_to(
-                    "main",
-                    "submit-warning",
-                    t("Комбинация вставки отправлена. Enter пропущен. Проверьте активное окно."),
-                );
+            Ok(PasteResult::SubmitUnconfirmed) => (),
+            Ok(delivery) => {
+                report_paste(app, delivery);
                 return Ok(());
             }
-            Ok(portal::PasteResult::SubmitUnconfirmed) => (),
             Err(portal::KeyError::Changed) => {
                 return Err(t("Буфер обмена изменился. Вставка отменена."))
             }
@@ -642,9 +655,8 @@ pub fn send_paste(
         {
             let _ = app.emit_to("main", "linux-input-changed", ());
         }
-        if matches!(result, Ok(portal::PasteResult::SubmitUnconfirmed)) {
-            let warning=t("Комбинация вставки отправлена. Проверьте, сработал ли Enter, и заново разрешите вставку Wayland.");
-            let _ = app.emit_to("main", "submit-warning", warning);
+        if let Ok(delivery) = result {
+            report_paste(app, delivery);
             return Ok(());
         }
         // A failed key-up may follow a successful paste. Drop the session

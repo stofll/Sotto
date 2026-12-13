@@ -133,6 +133,7 @@ fn en(key: &str) -> Option<&'static str> {
         "Диктовка прервана. Проверьте микрофон и модель в Sotto."=>"Dictation was interrupted. Check your microphone and model in Sotto.",
         "Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto."=>"Could not save your dictation. The text may still be on the clipboard. Check the active window and open Sotto.",
         "Запрос на вставку Wayland отменён или заменён новым."=>"The Wayland paste request was cancelled or superseded.",
+        "Комбинация вставки отправлена. Проверьте, сработал ли Enter."=>"Paste shortcut sent. Check whether Enter worked.",
         "Комбинация вставки отправлена. Enter пропущен. Проверьте активное окно."=>"Paste shortcut sent. Enter was skipped. Check the active window.",
         "Комбинация вставки отправлена. Проверьте, сработал ли Enter, и заново разрешите вставку Wayland."=>"Paste shortcut sent. Check whether Enter worked and grant Wayland paste access again.",
         "Wayland требует сочетание клавиш." => "Choose a keyboard shortcut on Wayland.",

@@ -1,3 +1,4 @@
+use super::PasteResult;
 use std::time::Duration;
 
 use x11rb::{
@@ -57,7 +58,7 @@ fn clear_modifiers(mask: KeyButMask) -> bool {
         == KeyButMask::default()
 }
 
-pub fn paste(auto_submit: bool, matches: impl Fn() -> bool) -> Result<(), String> {
+pub fn paste(auto_submit: bool, matches: impl Fn() -> bool) -> Result<PasteResult, String> {
     paste_when_ready(auto_submit, matches, || {
         std::thread::sleep(Duration::from_millis(10))
     })
@@ -67,7 +68,7 @@ fn paste_when_ready(
     auto_submit: bool,
     matches: impl Fn() -> bool,
     mut wait: impl FnMut(),
-) -> Result<(), String> {
+) -> Result<PasteResult, String> {
     let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
     conn.xkb_use_extension(1, 0)
         .map_err(|e| e.to_string())?
@@ -167,17 +168,24 @@ fn send_keys(
     enter: Option<u8>,
     mut key: impl FnMut(u8, u8) -> Result<(), String>,
     mut check: impl FnMut(bool) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<PasteResult, String> {
     let chord = key(modifier, KEY_PRESS_EVENT).and_then(|_| {
         check(false)?;
         key(paste, KEY_PRESS_EVENT).and(key(paste, KEY_RELEASE_EVENT))
     });
     chord.and(key(modifier, KEY_RELEASE_EVENT))?;
     if let Some(enter) = enter {
-        check(true)?;
-        key(enter, KEY_PRESS_EVENT).and(key(enter, KEY_RELEASE_EVENT))?;
+        if check(true).is_err() {
+            return Ok(PasteResult::SubmitSkipped);
+        }
+        if key(enter, KEY_PRESS_EVENT)
+            .and(key(enter, KEY_RELEASE_EVENT))
+            .is_err()
+        {
+            return Ok(PasteResult::SubmitUnconfirmed);
+        }
     }
-    Ok(())
+    Ok(PasteResult::Delivered)
 }
 
 #[cfg(test)]
@@ -185,7 +193,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_x11_error_prevents_success_and_releases_keys() {
+    fn target_change_after_paste_skips_only_enter() {
+        let mut events = Vec::new();
+        let result = send_keys(
+            1,
+            2,
+            Some(3),
+            |key, event| {
+                events.push((key, event));
+                Ok(())
+            },
+            |submit| {
+                if submit {
+                    Err("changed".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, Ok(PasteResult::SubmitSkipped));
+        assert_eq!(
+            events,
+            [
+                (1, KEY_PRESS_EVENT),
+                (2, KEY_PRESS_EVENT),
+                (2, KEY_RELEASE_EVENT),
+                (1, KEY_RELEASE_EVENT)
+            ]
+        );
+    }
+
+    #[test]
+    fn x11_errors_preserve_delivery_and_release_keys() {
         for failed in 0..6 {
             let mut events = vec![];
             let result = send_keys(
@@ -202,7 +241,11 @@ mod tests {
                 },
                 |_| Ok(()),
             );
-            assert!(result.is_err());
+            if failed < 4 {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result, Ok(PasteResult::SubmitUnconfirmed));
+            }
             assert!(events.contains(&(1, KEY_RELEASE_EVENT)));
             assert_eq!(events.iter().any(|(code, _)| *code == 3), failed >= 4);
             assert_eq!(

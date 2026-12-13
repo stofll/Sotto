@@ -46,6 +46,8 @@ export const isOverlayBody = (target: EventTarget | Element | null) =>
 export function useOverlaySession() {
   const liveStateVersion = useRef(0);
   const sessionId = useRef<number | null>(null);
+  // Engine events can end a dictation before the native overlay queue catches up.
+  const endedThrough = useRef(0);
   const initialConfig = useRef<Promise<void> | null>(null);
   const [config, setConfig] = useState<ConfigResult | null>(null);
   const preferences = overlayPreferences(config?.overlay);
@@ -175,7 +177,7 @@ export function useOverlaySession() {
       if (next === "late" && snapshot?.entry_id != null) setLateEntryId(snapshot.entry_id);
       if (snapshot?.session_id != null) {
         const id = snapshot.session_id;
-        if (sessionId.current != null && id < sessionId.current) return;
+        if (id <= endedThrough.current || (sessionId.current != null && id < sessionId.current)) return;
         if (sessionId.current !== id) resetDetails(snapshot.started_at ?? Date.now());
         sessionId.current = next === "pasted" || next === "error" ? null : id;
         setDictationKey(id);
@@ -277,6 +279,13 @@ export function useOverlaySession() {
   }, [streaming, needsText]);
 
   useEffect(() => {
+    const endSession = (payload: unknown) => {
+      if (sessionId.current === null || !belongsToCurrentSession(payload)) return;
+      liveStateVersion.current++;
+      endedThrough.current = sessionId.current;
+      sessionId.current = null;
+      setState(null);
+    };
     const unlisteners = [
       subscribe<PreviewPayload>("transcription-delta", (payload) => {
         // An event from the previous dictation must not append to the current
@@ -289,6 +298,7 @@ export function useOverlaySession() {
         setArmedSession(payload?.armed ? (payload.session_id ?? null) : null);
       }),
       subscribe<number>("recording-started", (payload) => {
+        if (payload <= endedThrough.current) return;
         liveStateVersion.current++;
         sessionId.current = payload;
         setDictationKey(payload);
@@ -361,29 +371,10 @@ export function useOverlaySession() {
             ?? t("Не удалось распознать речь. Откройте раздел «Модели» и убедитесь, что модель скачана."),
         );
       }),
-      subscribe<ErrorPayload>("whisper-load-failed", (payload) => {
-        if (sessionId.current !== null) return;
-        liveStateVersion.current++;
-        setState("error");
-        setErrorText(
-          payload?.message
-            ?? t("Не удалось загрузить модель. Откройте раздел «Модели» и попробуйте снова."),
-        );
-      }),
-      subscribe<unknown>("whisper-empty", (payload) => {
-        if (!belongsToCurrentSession(payload)) return;
-        liveStateVersion.current++;
-        sessionId.current = null;
-        setState(null);
-        // Overlay hides via Rust's hide() call (subscribe_engine_events).
-      }),
-      subscribe<unknown>("whisper-cancelled", (payload) => {
-        if (!belongsToCurrentSession(payload)) return;
-        liveStateVersion.current++;
-        sessionId.current = null;
-        setState(null);
-        // Overlay will hide via Rust's hide() call on cancellation.
-      }),
+      // The main window reports background model-load failures. Dictation
+      // errors arrive separately via whisper-failed with their session ID.
+      subscribe<unknown>("whisper-empty", endSession),
+      subscribe<unknown>("whisper-cancelled", endSession),
     ];
     return () => unlisteners.forEach((stop) => stop());
   }, []);

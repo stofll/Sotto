@@ -264,6 +264,7 @@ export function MicPicker({ microphone, microphones, onConfigChanged, linux }: {
         if (!result.monitor) {
           closePlayback();
           setEcho(false);
+          setStatus((current) => current?.kind === "running" ? null : current);
         }
         setChecking(result.active);
       }

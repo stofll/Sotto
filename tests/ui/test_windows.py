@@ -129,7 +129,10 @@ def test_overlay_full_lifecycle_and_stale_events(app, page):
 def test_overlay_terminal_event_allows_next_recording(app, page, event):
     ui = app("overlay")
     ui.emit("recording-started", 1)
+    ui.emit("recording-stopped", 1)
     ui.emit(event, 1)
+    expect(page.get_by_test_id("overlay")).not_to_be_visible()
+    ui.emit("overlay-state", {"state": "processing", "session_id": 1})
     expect(page.get_by_test_id("overlay")).not_to_be_visible()
     ui.emit("recording-started", 2)
     expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
@@ -152,9 +155,7 @@ def test_overlay_error_and_recovery(app, page, event):
 def test_background_load_failure_does_not_hide_active_capture(app, page):
     ui = app("overlay")
     ui.emit("recording-started", 19)
-    ui.emit(
-        "whisper-load-failed", {"name": "tiny", "message": "Synthetic load failure"}
-    )
+    page.evaluate("window.__sottoTest.emit('whisper-load-failed', {name:'tiny'})")
     expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
     page.keyboard.press("Escape")
     expect(page.get_by_test_id("overlay")).not_to_be_visible()
@@ -651,6 +652,17 @@ def test_late_answer_action_cannot_hide_new_recording(app, page, command, label)
     expect(page.get_by_test_id("overlay")).to_have_attribute("data-state", "recording")
     ui.settle(command, result=True)
     assert len(ui.calls("hide")) == before
+
+
+def test_background_load_failure_keeps_late_answer_dismissible(app, page):
+    ui = app("overlay")
+    ui.emit("overlay-state", {"state": "late", "entry_id": 41})
+    overlay = page.get_by_test_id("overlay")
+    expect(overlay).to_have_attribute("data-state", "late")
+    page.evaluate("window.__sottoTest.emit('whisper-load-failed', {name:'tiny'})")
+    expect(overlay).to_have_attribute("data-state", "late")
+    page.keyboard.press("Escape")
+    assert ui.calls("hide")[-1]["args"] == {"entryId": 41, "sessionId": None}
 
 
 def test_late_answer_waits_for_successful_copy(app, page):

@@ -218,6 +218,21 @@ fn initialize_onboarding_at(path: &Path, has_models: impl FnOnce() -> bool) -> R
     })
 }
 
+#[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+pub fn migrate_linux_model(path: &Path) -> Result<(), String> {
+    with_locked_config(path, |config, path| {
+        const MIGRATED: &str = "linux_model_ids_migrated";
+        if config.data.get(MIGRATED) == Some(&Value::Bool(true)) {
+            return Ok(());
+        }
+        // Even an unchanged selection is final. Deleting a bundle later must
+        // never reinterpret its ID as a colliding Whisper file on restart.
+        crate::model::migrate_local_selection(Arc::make_mut(&mut config.data));
+        config.set(MIGRATED, Value::Bool(true))?;
+        config.save_at(path)
+    })
+}
+
 /// Snapshot of `config.json`. Snapshots share one JSON tree until one of them
 /// changes it. Disk writers load their snapshot inside `with_locked_config`.
 #[derive(Debug, Clone)]
@@ -265,8 +280,6 @@ impl Config {
         crate::dictionaries::migrate(&mut data);
         crate::overlay_preferences::migrate(&mut data);
         migrate_provider_urls(&mut data);
-        #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
-        crate::model::migrate_local_selection(&mut data);
         let data = Arc::new(data);
         if let Some(stamp) = stamp {
             remember(path, stamp, &data);
@@ -1462,6 +1475,7 @@ mod tests {
         let load = |name: &str| {
             let path = dir.path().join(name);
             std::fs::write(&path, r#"{"model":"gigaam-v3"}"#).unwrap();
+            migrate_linux_model(&path).unwrap();
             Config::load_at(&path).unwrap().get_string("model").unwrap()
         };
         assert_eq!(load("missing.json"), "gigaam-v3");
@@ -1472,6 +1486,20 @@ mod tests {
         assert_eq!(load("legacy.json"), "local:gigaam-v3");
         std::fs::create_dir(dir.path().join("gigaam-v3")).unwrap();
         assert_eq!(load("bundle.json"), "gigaam-v3");
+        std::fs::remove_dir(dir.path().join("gigaam-v3")).unwrap();
+        for name in ["bundle.json", "missing.json", "legacy.json"] {
+            // Read a fresh path to bypass the in-process snapshot cache.
+            let path = dir.path().join(format!("restart-{name}"));
+            fs::copy(dir.path().join(name), &path).unwrap();
+            migrate_linux_model(&path).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let expected = if name == "legacy.json" {
+                "local:gigaam-v3"
+            } else {
+                "gigaam-v3"
+            };
+            assert_eq!(saved["model"], expected);
+        }
     }
 
     #[test]

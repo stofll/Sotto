@@ -609,8 +609,6 @@ export const en: Record<string, string | string[]> = {
   "Модель распознавания не скачана.": "The speech model has not been downloaded.",
   "Не удалось распознать речь. Откройте раздел «Модели» и убедитесь, что модель скачана.":
     "Could not transcribe. Open Models and make sure a model is downloaded.",
-  "Не удалось загрузить модель. Откройте раздел «Модели» и попробуйте снова.":
-    "Could not load the model. Open Models and try again.",
   "Не удалось вставить текст в активное окно.": "Could not insert the text into the active window.",
   "Несохранённая диктовка": "Unsaved dictation",
   "Не удалось скопировать.": "Could not copy.",

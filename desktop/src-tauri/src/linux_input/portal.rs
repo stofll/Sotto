@@ -1,5 +1,6 @@
 //! XDG requests return a handle immediately. Subscribe before the call so even
 //! a portal with a remembered grant cannot race the response listener.
+use super::PasteResult;
 use std::{collections::HashMap, io::Write, path::Path, time::Duration};
 
 use futures_util::StreamExt;
@@ -228,13 +229,6 @@ impl Session {
         })
         .await
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum PasteResult {
-    Delivered,
-    SubmitSkipped,
-    SubmitUnconfirmed,
 }
 
 #[derive(Debug, PartialEq, Eq)]

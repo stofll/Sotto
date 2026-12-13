@@ -1194,7 +1194,8 @@ fn subscribe_notices(app: &AppHandle) {
                 Vec::<String>::new(),
                 std::collections::HashMap::from([("transient", Value::from(!warning))]),
                 if recording {
-                    0i32
+                    // A failed stop notification must not leave a permanent indicator.
+                    30_000i32
                 } else if warning {
                     10000
                 } else {
@@ -1282,7 +1283,7 @@ fn apply_hide(app: &AppHandle) -> Result<(), String> {
 //   `whisper-failed`          → Show("error") + auto-hide after 1800ms
 //   `whisper-cancelled`       → Hide
 //   `whisper-loading`         → Show("loading")
-//   `whisper-load-failed`     → Show("error") only if currently visible
+//   `whisper-load-failed`     → return from loading to processing
 //
 // Auto-hide belongs to the current presentation in the worker. A subsequent
 // show/hide replaces that deadline, including a new session with the same state.

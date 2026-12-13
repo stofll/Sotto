@@ -78,7 +78,9 @@ The portal needs a desktop entry to identify Sotto. The Debian package installs 
 
 Existing entries are never overwritten. If you move the image and the portal no longer recognizes it, remove the old Sotto AppImage entry and restart the app. You can also remove that entry when uninstalling.
 
-The floating overlay needs the Wayland layer-shell protocol. Where it is unavailable, Sotto requests recording notifications instead of opening a window that could steal keyboard focus. The compositor controls notification visibility. If saving fails and Sotto copies a history-only result to the clipboard, the main window also shows a warning until dismissed.
+The floating overlay needs the Wayland layer-shell protocol. Where it is unavailable, Sotto requests recording notifications instead of opening a window that could steal keyboard focus. Sotto asks for the recording notice to expire after 30 seconds and replaces it on stop. Expiry does not stop recording. The compositor controls notification visibility.
+
+If saving fails and Sotto copies a history-only result to the clipboard, the main window also shows a warning until dismissed.
 
 ## Linux packages
 
