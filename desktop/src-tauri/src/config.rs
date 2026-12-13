@@ -107,7 +107,7 @@ pub fn load_hotkey(app: &AppHandle) -> Result<String, String> {
 /// Read the hotkey out of an already-loaded `Config`, falling back to the
 /// default when the key is absent. Extracted from [`load_hotkey`] so the
 /// fallback is testable without an `AppHandle`.
-fn hotkey_from(config: &Config) -> String {
+pub(crate) fn hotkey_from(config: &Config) -> String {
     config
         .get_string("hotkey")
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
@@ -192,12 +192,23 @@ fn validate_onboarding_patch(patch: &Value) -> Result<(), String> {
 
 /// Classify the installation before startup migrations or UI preferences write
 /// to an empty config. An explicit unfinished introduction survives updates.
-pub fn initialize_onboarding(app: &AppHandle) -> Result<(), String> {
-    initialize_onboarding_at(&config_path(app)?, || {
+pub fn initialize_startup_config(app: &AppHandle) -> Result<(), String> {
+    initialize_startup_config_at(&config_path(app)?, || {
         crate::model::list_model_infos("", None)
             .iter()
             .any(|model| model.downloaded)
     })
+}
+
+fn initialize_startup_config_at(
+    path: &Path,
+    has_models: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    initialize_onboarding_at(path, has_models)?;
+    // A migration marker alone would make a fresh installation look configured.
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    migrate_linux_model(path)?;
+    Ok(())
 }
 
 fn initialize_onboarding_at(path: &Path, has_models: impl FnOnce() -> bool) -> Result<(), String> {
@@ -214,6 +225,21 @@ fn initialize_onboarding_at(path: &Path, has_models: impl FnOnce() -> bool) -> R
         if !completed {
             config.set("onboarding_step", Value::from(0))?;
         }
+        config.save_at(path)
+    })
+}
+
+#[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+fn migrate_linux_model(path: &Path) -> Result<(), String> {
+    with_locked_config(path, |config, path| {
+        const MIGRATED: &str = "linux_model_ids_migrated";
+        if config.data.get(MIGRATED) == Some(&Value::Bool(true)) {
+            return Ok(());
+        }
+        // Even an unchanged selection is final. Deleting a bundle later must
+        // never reinterpret its ID as a colliding Whisper file on restart.
+        crate::model::migrate_local_selection(Arc::make_mut(&mut config.data))?;
+        config.set(MIGRATED, Value::Bool(true))?;
         config.save_at(path)
     })
 }
@@ -644,6 +670,13 @@ pub(crate) async fn save_config(
     replacement_baseline: Option<ReplacementBaseline>,
 ) -> Result<Value, String> {
     let state = state.inner().clone();
+    #[cfg(target_os = "linux")]
+    let prepared = match patch.get("hotkey") {
+        Some(value) => {
+            crate::linux_input::prepare(value.as_str().unwrap_or(DEFAULT_HOTKEY)).await?
+        }
+        None => None,
+    };
     // Neither disk I/O nor waiting for a writer/native menu may block the UI
     // thread or an async runtime worker.
     tauri::async_runtime::spawn_blocking(move || {
@@ -655,6 +688,8 @@ pub(crate) async fn save_config(
                 path,
                 patch,
                 replacement_baseline.as_ref(),
+                #[cfg(target_os = "linux")]
+                prepared,
             )
         })
     })
@@ -669,6 +704,7 @@ fn save_config_locked(
     path: &Path,
     patch: Value,
     replacement_baseline: Option<&ReplacementBaseline>,
+    #[cfg(target_os = "linux")] mut prepared: Option<crate::linux_input::Prepared>,
 ) -> Result<Value, String> {
     let device_before = resolve_device(current_config.as_value());
     let cloud_before = cloud_pipeline(current_config.as_value());
@@ -697,10 +733,36 @@ fn save_config_locked(
         &patch,
         replacement_baseline,
         check_loaded_model,
-        |old, new| crate::hotkey::re_register_with_rollback(app, state, old, new),
+        |old, new| {
+            #[cfg(target_os = "linux")]
+            if crate::linux_input::wayland() {
+                // Keep the previous listener live through the disk transaction.
+                let Some(binding) = prepared.as_mut() else {
+                    return crate::linux_input::reuse(new);
+                };
+                binding.validate()?;
+                return Ok(Box::new(|| Ok(())));
+            }
+            crate::hotkey::re_register_with_rollback(app, state, old, new)
+        },
     )?
     .as_value()
     .clone();
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(mut binding) = prepared {
+            if let Err(error) = binding.validate() {
+                current_config.save_at(path)?;
+                return Err(error);
+            }
+            crate::linux_input::install(app, binding);
+        } else if patch.get("hotkey").is_some() && !crate::linux_input::wayland() {
+            crate::linux_input::changed(app, false);
+        }
+        if saved["auto_paste"] == false {
+            crate::linux_input::disable_paste(app);
+        }
+    }
     let device_after = resolve_device(&saved);
     let cloud_after = cloud_pipeline(&saved);
     if cloud_before != cloud_after {
@@ -1416,6 +1478,91 @@ mod tests {
         assert_eq!(ai["profiles"][2]["base_url"], "https://proxy.example/v1");
     }
 
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn linux_model_migration_retries_after_storage_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", &models);
+        let path = dir.path().join("config.json");
+        let initial = json!({"model": "gigaam-v3", "onboarding_completed": true});
+        fs::write(&path, initial.to_string()).unwrap();
+
+        // Both errors are deterministic even when tests run as root.
+        fs::write(&models, "not a directory").unwrap();
+        assert!(migrate_linux_model(&path).is_err());
+        assert_eq!(Config::load_at(&path).unwrap().as_value(), &initial);
+        fs::remove_file(&models).unwrap();
+        fs::create_dir(&models).unwrap();
+        let file = models.join("gigaam-v3.bin");
+        std::os::unix::fs::symlink(&file, &file).unwrap();
+        assert!(migrate_linux_model(&path).is_err());
+        assert_eq!(Config::load_at(&path).unwrap().as_value(), &initial);
+
+        fs::remove_file(&file).unwrap();
+        fs::File::create(file)
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+        migrate_linux_model(&path).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["model"], "local:gigaam-v3");
+        assert_eq!(saved["linux_model_ids_migrated"], true);
+    }
+
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn failed_first_run_can_retry_before_linux_model_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let blocked = path.with_extension("json.tmp");
+        fs::create_dir(&blocked).unwrap();
+        assert!(initialize_startup_config_at(&path, || false).is_err());
+        assert!(!path.exists());
+        fs::remove_dir(blocked).unwrap();
+
+        initialize_startup_config_at(&path, || false).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["onboarding_completed"], false);
+        assert_eq!(saved["onboarding_step"], 0);
+        assert_eq!(saved["linux_model_ids_migrated"], true);
+    }
+
+    #[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+    #[test]
+    fn old_linux_selection_resolves_a_colliding_whisper_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", dir.path());
+        let load = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, r#"{"model":"gigaam-v3"}"#).unwrap();
+            migrate_linux_model(&path).unwrap();
+            Config::load_at(&path).unwrap().get_string("model").unwrap()
+        };
+        assert_eq!(load("missing.json"), "gigaam-v3");
+        std::fs::File::create(dir.path().join("gigaam-v3.bin"))
+            .unwrap()
+            .set_len(64 * 1024 * 1024)
+            .unwrap();
+        assert_eq!(load("legacy.json"), "local:gigaam-v3");
+        std::fs::create_dir(dir.path().join("gigaam-v3")).unwrap();
+        assert_eq!(load("bundle.json"), "gigaam-v3");
+        std::fs::remove_dir(dir.path().join("gigaam-v3")).unwrap();
+        for name in ["bundle.json", "missing.json", "legacy.json"] {
+            // Read a fresh path to bypass the in-process snapshot cache.
+            let path = dir.path().join(format!("restart-{name}"));
+            fs::copy(dir.path().join(name), &path).unwrap();
+            migrate_linux_model(&path).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let expected = if name == "legacy.json" {
+                "local:gigaam-v3"
+            } else {
+                "gigaam-v3"
+            };
+            assert_eq!(saved["model"], expected);
+        }
+    }
+
     #[test]
     fn load_at_missing_file_yields_empty_config() {
         let dir = tempfile::tempdir().unwrap();
@@ -1708,15 +1855,14 @@ mod tests {
         assert_eq!(on_disk.as_value(), &returned);
     }
 
-    // GigaAM is in the Sherpa catalog on both supported desktop platforms.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn validate_refuses_a_russian_only_model_in_another_language() {
         let bad = json!({ "model": "gigaam-v3", "language": "en" });
         assert!(validate(&bad).is_err());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn validate_allows_the_languages_a_russian_only_model_can_serve() {
         for language in ["ru", "auto"] {
@@ -1952,7 +2098,7 @@ mod tests {
             "en"
         );
         assert_eq!(effective_language(&json!({"model": "small.en"})), "en");
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(sotto_sherpa)]
         {
             assert_eq!(
                 effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),

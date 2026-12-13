@@ -106,6 +106,12 @@ fn set_on_screen(value: bool) {
 // ---------------------------------------------------------------------------
 
 enum OverlayOp {
+    // Only the worker may install a snapshot or decide to retire it.
+    Session(&'static str, serde_json::Value),
+    Dismiss {
+        session_id: Option<u64>,
+        entry_id: Option<u64>,
+    },
     Show(String),
     ShowFor(String, Duration),
     /// Start leaving: the WebView plays its exit, then `Conceal` follows.
@@ -164,7 +170,10 @@ impl AutoHide {
             }
             OverlayOp::Hide => self.deadline = None,
             OverlayOp::Conceal => self.conceal = None,
-            OverlayOp::Configure(_) | OverlayOp::Presentation { .. } => {}
+            OverlayOp::Configure(_)
+            | OverlayOp::Presentation { .. }
+            | OverlayOp::Session(..)
+            | OverlayOp::Dismiss { .. } => {}
         }
     }
 
@@ -211,6 +220,11 @@ pub fn start_worker(app: AppHandle) {
     thread::spawn(move || {
         let mut auto_hide = AutoHide::default();
         while let Some(op) = auto_hide.receive(&rx) {
+            let Some(op) =
+                resolve_session_op(op, &mut crate::mutex_recover::lock(&SESSION_SNAPSHOT))
+            else {
+                continue;
+            };
             auto_hide.observe(&op, Instant::now());
             let result = match op {
                 OverlayOp::Show(state) | OverlayOp::ShowFor(state, _) => apply_show(&app, state),
@@ -220,6 +234,7 @@ pub fn start_worker(app: AppHandle) {
                     }
                 }),
                 OverlayOp::Conceal => apply_hide(&app),
+                OverlayOp::Session(..) | OverlayOp::Dismiss { .. } => unreachable!(),
                 OverlayOp::Configure(next) => {
                     *crate::mutex_recover::lock(&PREFERENCES) = next;
                     refresh_geometry(&app)
@@ -313,6 +328,20 @@ fn reveal(window: &tauri::WebviewWindow) -> Result<(), String> {
         crate::windows::overlay_diag::snapshot(hwnd, "reveal:after-uncloak");
         crate::windows::overlay_diag::enumerate_top_level(hwnd, "reveal:after-uncloak");
     }
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        // A regular Wayland toplevel can steal the focus even when it is
+        // marked non-focusable. Never send a paste into our own overlay.
+        use gtk_layer_shell::LayerShell;
+        let overlay = window.clone();
+        return window
+            .run_on_main_thread(move || {
+                if overlay.gtk_window().is_ok_and(|gtk| gtk.is_layer_window()) {
+                    let _ = overlay.show();
+                }
+            })
+            .map_err(|e| e.to_string());
+    }
     #[cfg(not(windows))]
     {
         window.show().map_err(|e| e.to_string())?;
@@ -328,8 +357,112 @@ fn set_last_state(state: Option<&str>) {
     }
 }
 
+static SESSION_SNAPSHOT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+// A late webview needs the same identity and result as a live listener.
+// Keep only presentation fields, never the draft or recognised text.
+fn resolve_session_op(
+    op: OverlayOp,
+    snapshot: &mut Option<serde_json::Value>,
+) -> Option<OverlayOp> {
+    let (phase, data) = match op {
+        OverlayOp::Session(phase, data) => (phase, data),
+        OverlayOp::Dismiss {
+            session_id,
+            entry_id,
+        } => {
+            let current = snapshot.as_ref();
+            if current.and_then(|s| s["session_id"].as_u64()) != session_id
+                || current.and_then(|s| s["entry_id"].as_u64()) != entry_id
+            {
+                return None;
+            }
+            return Some(OverlayOp::Hide);
+        }
+        other => return Some(other),
+    };
+    let id = data.as_u64().or_else(|| data["session_id"].as_u64());
+    match phase {
+        "end" => {
+            if id.is_none() || snapshot.as_ref()?["session_id"].as_u64() != id {
+                return None;
+            }
+            *snapshot = None;
+            return Some(OverlayOp::Hide);
+        }
+        "loading" | "ready" => {
+            let (from, to) = if phase == "loading" {
+                ("processing", "loading")
+            } else {
+                ("loading", "processing")
+            };
+            let current = snapshot.as_mut().filter(|s| s["state"] == from)?;
+            current["state"] = to.into();
+            return Some(OverlayOp::Show(to.into()));
+        }
+        _ => (),
+    }
+    let previous = snapshot.as_ref().and_then(|s| s["session_id"].as_u64());
+    if id.is_some() && previous > id {
+        return None;
+    }
+    let mut next = serde_json::json!({"state":phase,"session_id":id});
+    if phase == "pasted" {
+        for field in ["length", "destination", "ai_processing"] {
+            next[field] = data[field].clone();
+        }
+    }
+    if phase == "error" {
+        next["message"] = data["message"].clone();
+    }
+    if phase == "late" {
+        if snapshot.is_some() {
+            return None;
+        }
+        next["entry_id"] = data["entry_id"].clone();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    if id.is_some() && id == previous {
+        if let Some(old) = snapshot.as_ref() {
+            for field in ["started_at", "stopped_at", "decoded_at"] {
+                next[field] = old[field].clone();
+            }
+        }
+    }
+    match phase {
+        "recording" => next["started_at"] = now.into(),
+        "processing" if next["stopped_at"].is_null() => next["stopped_at"] = now.into(),
+        "done" => next["decoded_at"] = now.into(),
+        _ => (),
+    }
+    let delay = match phase {
+        "done" => Some(STUCK_OVERLAY_TIMEOUT_MS),
+        "pasted" => Some(pasted_hold_ms(
+            preferences().pasted_hold_ms,
+            pasted_note_warns(&next),
+        )),
+        "late" => Some(LATE_ANSWER_NOTE_MS),
+        "error" => Some(AUTO_HIDE_DELAY_MS),
+        _ => None,
+    };
+    *snapshot = Some(next);
+    Some(match delay {
+        Some(ms) => OverlayOp::ShowFor(phase.into(), Duration::from_millis(ms)),
+        None => OverlayOp::Show(phase.into()),
+    })
+}
+
 #[command]
-pub fn current_state() -> Option<String> {
+pub fn current_state() -> Option<serde_json::Value> {
+    crate::mutex_recover::lock(&SESSION_SNAPSHOT)
+        .clone()
+        .or_else(|| visible_state().map(serde_json::Value::String))
+}
+
+fn visible_state() -> Option<String> {
     LAST_STATE.lock().ok().and_then(|g| g.clone())
 }
 
@@ -569,7 +702,7 @@ fn cursor_over_overlay_ns(ns_window: *mut objc2::runtime::AnyObject) -> Option<P
 
 /// Worker-thread body of `OverlayOp::Show`.
 fn apply_show(app: &AppHandle, state: String) -> Result<(), String> {
-    let prev_state = current_state();
+    let prev_state = visible_state();
     log::debug!("apply_show({state}); current_state={prev_state:?}");
     if state == "recording" && matches!(prev_state.as_deref(), Some("pasted" | "error" | "late")) {
         *crate::mutex_recover::lock(&PRESENTATION) = (false, false);
@@ -585,7 +718,7 @@ fn apply_show(app: &AppHandle, state: String) -> Result<(), String> {
     // after a real window.hide() this prevents show() from presenting the
     // previous transparent/default surface while React catches up.
     window
-        .emit("overlay-state", &state)
+        .emit("overlay-state", current_state())
         .map_err(|e| e.to_string())?;
     if !is_on_screen() {
         // Issue #24: number the show/hide cycles. The defect is reported on
@@ -775,7 +908,7 @@ fn position_overlay(window: &tauri::WebviewWindow) -> Result<(), String> {
     let (monitor_pos, monitor_size) = (monitor.position(), monitor.size());
     let prefs = preferences();
     let (streaming, needs_text) = *crate::mutex_recover::lock(&PRESENTATION);
-    let state = current_state();
+    let state = visible_state();
     let layout = prefs.layout(
         streaming && state.as_deref() == Some("recording"),
         // The late-answer note needs full text width; recipe errors stay in their shell's own size.
@@ -797,6 +930,40 @@ fn position_overlay(window: &tauri::WebviewWindow) -> Result<(), String> {
         // Sent before the state that shows the band: asking after
         // "recording-started" could overtake this placement and read the last one.
         let _ = window.emit("overlay-notch", fit);
+    }
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+        let overlay = window.clone();
+        let anchor = if notched { "top-center" } else { prefs.anchor };
+        let margin = if notched { 0 } else { prefs.edge_offset as i32 };
+        window
+            .run_on_main_thread(move || {
+                if !gtk_layer_shell::is_supported() {
+                    return;
+                }
+                let Ok(gtk) = overlay.gtk_window() else {
+                    return;
+                };
+                if !gtk.is_layer_window() {
+                    gtk.init_layer_shell();
+                    gtk.set_layer(Layer::Overlay);
+                    gtk.set_keyboard_mode(KeyboardMode::None);
+                }
+                for (edge, enabled) in [
+                    (Edge::Top, anchor.starts_with("top")),
+                    (Edge::Bottom, anchor.starts_with("bottom")),
+                    (Edge::Left, anchor.ends_with("left")),
+                    (Edge::Right, anchor.ends_with("right")),
+                ] {
+                    gtk.set_anchor(edge, enabled);
+                    gtk.set_layer_shell_margin(edge, if enabled { margin } else { 0 });
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        return window
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(|e| e.to_string());
     }
     let win_size = tauri::PhysicalSize::new(
         (width * scale).round() as u32,
@@ -923,8 +1090,11 @@ pub fn set_overlay_presentation(streaming: bool, needs_text: bool) {
 /// the backend's `whisper-cancelled` listener calls it from a tokio thread;
 /// doing the work here is what deadlocked the app.
 #[command]
-pub fn hide() {
-    post(OverlayOp::Hide);
+pub fn hide(session_id: Option<u64>, entry_id: Option<u64>) {
+    post(OverlayOp::Dismiss {
+        session_id,
+        entry_id,
+    });
 }
 
 /// Worker-thread body of `OverlayOp::Hide`. A window on screen gets its exit
@@ -946,10 +1116,131 @@ fn begin_leave(app: &AppHandle) -> Result<bool, String> {
     }
 }
 
+// This queue receives capture events even when the overlay is hidden.
+// Only fixed, translated labels may cross the notification boundary.
+#[cfg(target_os = "linux")]
+fn subscribe_notices(app: &AppHandle) {
+    if !crate::linux_input::wayland() || gtk_layer_shell::is_supported() {
+        return;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for event in [
+        "recording-started",
+        "recording-stopped",
+        "whisper-empty",
+        "whisper-cancelled",
+        "whisper-failed",
+        "paste-failed",
+    ] {
+        let tx = tx.clone();
+        app.listen(event, move |e| {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(e.payload()) else {
+                return;
+            };
+            let Some(id) = value.as_u64().or_else(|| value["session_id"].as_u64()) else {
+                return;
+            };
+            let _ = tx.send((
+                id,
+                event,
+                value["emergency_copy"] == true,
+                value["start_failed"] == true,
+            ));
+        });
+    }
+    tauri::async_runtime::spawn(async move {
+        use zbus::{zvariant::Value, Connection, Proxy};
+        let name = "org.freedesktop.Notifications";
+        let mut active = None;
+        let mut replace = 0u32;
+        let mut service = None;
+        while let Some((id, event, emergency, start_failed)) = rx.recv().await {
+            let recording = event == "recording-started";
+            let failed = event == "whisper-failed";
+            let warning = emergency || failed || event == "paste-failed";
+            let replaces_recording = failed && active == Some(id);
+            if replaces_recording {
+                active = None;
+            }
+            let label = if recording {
+                active = Some(id);
+                crate::ui_text::t("Идёт запись")
+            } else if emergency {
+                crate::ui_text::t(
+                    "Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.",
+                )
+            } else if event == "paste-failed" {
+                crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
+            } else if start_failed {
+                crate::ui_text::t("Не удалось начать запись. Проверьте микрофон в Sotto.")
+            } else if failed {
+                crate::ui_text::t("Диктовка прервана. Проверьте микрофон и модель в Sotto.")
+            } else if active == Some(id) {
+                active = None;
+                crate::ui_text::t("Запись завершена")
+            } else {
+                continue;
+            };
+            let args = (
+                "Sotto",
+                if warning && !replaces_recording {
+                    0
+                } else {
+                    replace
+                },
+                "",
+                label,
+                "",
+                Vec::<String>::new(),
+                std::collections::HashMap::from([("transient", Value::from(!warning))]),
+                if recording {
+                    // A failed stop notification must not leave a permanent indicator.
+                    30_000i32
+                } else if warning {
+                    10000
+                } else {
+                    2000
+                },
+            );
+            let sent = tokio::time::timeout(Duration::from_secs(3), async {
+                if service.is_none() {
+                    service = Some(
+                        Proxy::new_owned(
+                            Connection::session().await?,
+                            name,
+                            "/org/freedesktop/Notifications",
+                            name,
+                        )
+                        .await?,
+                    );
+                }
+                service
+                    .as_ref()
+                    .unwrap()
+                    .call::<_, _, u32>("Notify", &args)
+                    .await
+            })
+            .await;
+            match sent {
+                Ok(Ok(n)) => {
+                    if !warning || replaces_recording {
+                        replace = if recording { n } else { 0 }
+                    }
+                }
+                _ => {
+                    service = None;
+                    replace = 0;
+                }
+            }
+        }
+    });
+}
+
 /// Worker-thread body of `OverlayOp::Conceal`.
 fn apply_hide(app: &AppHandle) -> Result<(), String> {
     log::debug!("apply_hide()");
     set_last_state(None);
+    *crate::mutex_recover::lock(&SESSION_SNAPSHOT) = None;
     *crate::mutex_recover::lock(&PRESENTATION) = (false, false);
     // Issue #24: the cancel path is where the flash is reported. If Windows
     // is substituting a stand-in frame for a stalled UI thread, this probe
@@ -992,7 +1283,7 @@ fn apply_hide(app: &AppHandle) -> Result<(), String> {
 //   `whisper-failed`          → Show("error") + auto-hide after 1800ms
 //   `whisper-cancelled`       → Hide
 //   `whisper-loading`         → Show("loading")
-//   `whisper-load-failed`     → Show("error") only if currently visible
+//   `whisper-load-failed`     → return from loading to processing
 //
 // Auto-hide belongs to the current presentation in the worker. A subsequent
 // show/hide replaces that deadline, including a new session with the same state.
@@ -1006,7 +1297,7 @@ fn apply_hide(app: &AppHandle) -> Result<(), String> {
 
 const AUTO_HIDE_DELAY_MS: u64 = 1800;
 
-/// Whether the "inserted" note carries an LLM warning. Mirrors
+/// Whether the delivery note carries an LLM warning. Mirrors
 /// `shortAiProblem` in useOverlaySession.ts.
 fn pasted_note_warns(payload: &serde_json::Value) -> bool {
     let ai = &payload["ai_processing"];
@@ -1054,129 +1345,100 @@ const LATE_ANSWER_NOTE_MS: u64 = 8_000;
 /// what used to deadlock against React's own `invoke("hide")` on the main
 /// thread.
 pub fn subscribe_engine_events(app: &AppHandle) {
-    // recording-started: emitted by `dictation::start` once capture begins.
-    // Maps to "recording" overlay state.
-    app.listen("recording-started", move |_event| {
-        post(OverlayOp::Show("recording".to_string()));
-    });
-
-    // whisper-started: dispatcher fires this when the engine begins
-    // inference. Maps to "processing" — the audio has stopped, the
-    // engine is now chewing on it.
-    app.listen("whisper-started", move |_event| {
-        post(OverlayOp::Show("processing".to_string()));
-    });
-
-    // whisper-done: dispatcher fires this on a successful
-    // InferenceCompleted — the speech is decoded, but the text has NOT
-    // been inserted yet: local formatting and (in hybrid mode) the LLM
-    // pass still run, and the latter can take tens of seconds. So this
-    // shows "done" without scheduling the usual hide; `paste-done` ends
-    // the cycle. The long timer is only a stuck-overlay guard — see
-    // `STUCK_OVERLAY_TIMEOUT_MS`.
-    app.listen("whisper-done", move |_event| {
-        post(OverlayOp::ShowFor(
-            "done".to_string(),
-            Duration::from_millis(STUCK_OVERLAY_TIMEOUT_MS),
-        ));
-    });
-
-    // paste-done: dispatcher fires this once the text is actually in the
-    // focused window. This is the real end of the cycle and the only
-    // point where a character count is true. The recipe sets how long the
-    // note stays, but never shorter than usual when it carries an LLM
-    // warning: that one has to be read.
-    app.listen("paste-done", move |event| {
-        let warned = serde_json::from_str::<serde_json::Value>(event.payload())
-            .is_ok_and(|payload| pasted_note_warns(&payload));
-        post(OverlayOp::ShowFor(
-            "pasted".to_string(),
-            Duration::from_millis(pasted_hold_ms(preferences().pasted_hold_ms, warned)),
-        ));
-    });
-
-    // llm-late-answer: an answer that missed the timeout arrived and is now in
-    // the history entry. Only an idle overlay says so — over a new recording
-    // or its result the note would be about the wrong dictation, and the
-    // history page carries the change either way.
-    app.listen("llm-late-answer", move |_event| {
-        if current_state().is_none() {
-            post(OverlayOp::ShowFor(
-                "late".to_string(),
-                Duration::from_millis(LATE_ANSWER_NOTE_MS),
-            ));
-        }
-    });
-
-    // paste-failed: the transcription succeeded but the text never reached
-    // the window. Releases the overlay from the "распознано" state it
-    // would otherwise hold until the stuck-overlay timeout.
-    app.listen("paste-failed", move |_event| {
-        post(OverlayOp::ShowFor(
-            "error".to_string(),
-            Duration::from_millis(AUTO_HIDE_DELAY_MS),
-        ));
-    });
-
-    // whisper-failed: dispatcher fires this on a failed
-    // InferenceCompleted. Same auto-hide cadence as done, but with the
-    // "error" state.
-    app.listen("whisper-failed", move |_event| {
-        post(OverlayOp::ShowFor(
-            "error".to_string(),
-            Duration::from_millis(AUTO_HIDE_DELAY_MS),
-        ));
-    });
-
-    // whisper-empty: dispatcher fires this when a transcription returns
-    // empty text — hide the overlay immediately (no "Текст готов" message).
-    app.listen("whisper-empty", move |_event| {
-        post(OverlayOp::Hide);
-    });
-
-    // whisper-cancelled: dispatcher fires this when a cancelled session
-    // finishes — hide the overlay immediately. No auto-hide delay
-    // because there's nothing for the user to look at.
-    app.listen("whisper-cancelled", move |_event| {
-        post(OverlayOp::Hide);
-    });
-
-    // whisper-loading: dispatcher fires this when the engine starts
-    // loading a model. Only worth showing when the user is waiting on it —
-    // i.e. a session is already in flight. The auto-load that runs at app
-    // startup also fires this, and popping a "Загрузка модели" pill at
-    // every launch is just noise (same reasoning as whisper-load-failed).
-    app.listen("whisper-loading", move |_event| {
-        match current_state().as_deref() {
-            Some("processing") => {
-                post(OverlayOp::Show("loading".to_string()));
+    #[cfg(target_os = "linux")]
+    subscribe_notices(app);
+    for (event, phase) in [
+        ("recording-started", "recording"),
+        ("recording-stopped", "processing"),
+        ("whisper-started", "processing"),
+        ("whisper-done", "done"),
+        ("paste-done", "pasted"),
+        ("paste-failed", "error"),
+        ("whisper-failed", "error"),
+        ("llm-late-answer", "late"),
+        ("whisper-empty", "end"),
+        ("whisper-cancelled", "end"),
+        ("whisper-loading", "loading"),
+        ("whisper-ready", "ready"),
+        ("whisper-load-failed", "ready"),
+    ] {
+        app.listen(event, move |e| {
+            let Ok(mut data) = serde_json::from_str::<serde_json::Value>(e.payload()) else {
+                return;
+            };
+            // Do not queue transcripts or other unneeded event fields.
+            if let Some(fields) = data.as_object_mut() {
+                fields.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "session_id"
+                            | "entry_id"
+                            | "message"
+                            | "length"
+                            | "destination"
+                            | "ai_processing"
+                    )
+                });
             }
-            _ => log::debug!("whisper-loading ignored: no session in flight"),
-        }
-    });
-
-    // whisper-ready: dispatcher fires this when the engine finishes
-    // loading a model successfully. The dictation still awaits inference;
-    // model readiness is not a terminal result for the recording.
-    app.listen("whisper-ready", move |_event| {
-        if current_state().as_deref() == Some("loading") {
-            post(OverlayOp::Show("processing".to_string()));
-        }
-    });
-
-    // whisper-load-failed: dispatcher fires this when SetModel fails.
-    // A queued inference emits its own scoped terminal failure. Preserve
-    // capture and cancellation until that result arrives.
-    app.listen("whisper-load-failed", move |_event| {
-        if current_state().as_deref() == Some("loading") {
-            post(OverlayOp::Show("processing".to_string()));
-        }
-    });
+            post(OverlayOp::Session(phase, data));
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_hide_cannot_erase_the_next_session_or_cancel_its_timer() {
+        use serde_json::json;
+        let mut current = None;
+        let mut timer = AutoHide::default();
+        let now = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (phase, id) in [("recording", 1), ("end", 1), ("recording", 2)] {
+            tx.send(OverlayOp::Session(phase, json!(id))).unwrap();
+        }
+        for _ in 0..3 {
+            let op = resolve_session_op(timer.receive(&rx).unwrap(), &mut current).unwrap();
+            timer.observe(&op, now);
+            if matches!(op, OverlayOp::Hide) {
+                timer.leave(now);
+            }
+        }
+        assert!(timer.conceal.is_none());
+        assert_eq!(current.as_ref().unwrap()["session_id"], 2);
+        for stale in [
+            OverlayOp::Dismiss {
+                session_id: None,
+                entry_id: Some(10),
+            },
+            OverlayOp::Dismiss {
+                session_id: Some(1),
+                entry_id: None,
+            },
+            OverlayOp::Session("end", json!(1)),
+        ] {
+            assert!(resolve_session_op(stale, &mut current).is_none());
+        }
+        assert!(matches!(
+            resolve_session_op(OverlayOp::Session("end", json!(2)), &mut current),
+            Some(OverlayOp::Hide)
+        ));
+        assert!(current.is_none());
+    }
+
+    #[test]
+    fn only_the_displayed_history_entry_can_dismiss_its_note() {
+        let mut snapshot = Some(serde_json::json!({"state":"late","entry_id":7}));
+        for (entry_id, accepted) in [(None, false), (Some(6), false), (Some(7), true)] {
+            let op = OverlayOp::Dismiss {
+                session_id: None,
+                entry_id,
+            };
+            assert_eq!(resolve_session_op(op, &mut snapshot).is_some(), accepted);
+        }
+    }
 
     #[test]
     fn terminal_deadlines_belong_to_the_latest_presentation() {

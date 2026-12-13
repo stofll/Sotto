@@ -8,7 +8,7 @@
 //!
 //! Windows holds the clipboard through each guarded write. macOS checks
 //! the pasteboard change count just before writing, and the portable Linux
-//! backend compares text for restore. See `docs/privacy.md` for the limits.
+//! backend compares text and image contents. See `docs/privacy.md` for the limits.
 //!
 //! The restore waits [`RESTORE_DELAY`]: the keystroke is queued input, and the
 //! target reads the clipboard only when it gets to it. It runs through
@@ -29,8 +29,10 @@ use tauri::AppHandle;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(not(any(windows, target_os = "macos")), test))]
+#[cfg(target_os = "linux")]
 mod portable;
+#[cfg(target_os = "linux")]
+pub(crate) use portable::matches as linux_matches;
 #[cfg(windows)]
 mod windows;
 
@@ -56,7 +58,7 @@ trait Session {
     /// Everything a restore needs to put back.
     type Snapshot;
     /// Identifies the clipboard's current contents for guarded writes.
-    /// The portable backend can identify contents only by comparing text.
+    /// The portable backend can identify contents by comparing contents.
     type Stamp: PartialEq;
     fn stamp(&self) -> Self::Stamp;
     /// The current contents. Fails, without changing anything, when a
@@ -88,9 +90,8 @@ trait Session {
 /// it; one that cannot hold it (macOS) narrows the window to that moment.
 #[derive(Debug)]
 enum WriteError<T> {
-    /// Someone else wrote since `expected`; nothing was changed. Only the
-    /// macOS backend produces it: Windows holds the clipboard instead, and
-    /// the portable backend cannot see a change.
+    /// Someone else wrote since `expected`. Windows holds
+    /// the clipboard instead. Linux compares contents before replacing it.
     #[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
     Changed,
     Failed {

@@ -50,6 +50,8 @@ mod history;
 mod hotkey;
 pub mod http_client;
 mod late_answer;
+#[cfg(target_os = "linux")]
+mod linux_input;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos_cli;
 pub mod mic_test;
@@ -270,7 +272,7 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
         && pipeline_mode != "cloud"
         && model.as_deref().is_some_and(crate::model::is_downloaded);
 
-    serde_json::json!({
+    let status = serde_json::json!({
         "model_loaded": loaded_engine.is_some(),
         "model_loads_on_demand": loads_on_demand,
         // A portable copy deliberately does not touch autostart (see
@@ -290,7 +292,14 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
         "cpu_only": loaded_engine.is_some_and(|engine| engine.is_sherpa()),
         "recording": state.recorder.is_recording(),
         "state": state_str,
-    })
+    });
+    #[cfg(target_os = "linux")]
+    let status = {
+        let mut value = status;
+        value["linux_input"] = linux_input::status();
+        value
+    };
+    status
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -709,7 +718,7 @@ mod model_restore_tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn an_unloaded_streaming_model_still_arms_preview() {
         let config = json!({"model": "zipformer-ru-streaming"});
@@ -1556,6 +1565,14 @@ pub fn run() {
         // state a second instance would duplicate. Two instances would both
         // try to claim the global hotkey and one would silently lose.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            #[cfg(target_os = "linux")]
+            if _args.len() == 2 {
+                match _args[1].as_str() {
+                    "--toggle-dictation" => return linux_input::toggle(app),
+                    "--cancel-dictation" => return linux_input::cancel(app),
+                    _ => {}
+                }
+            }
             // Launching the app again is how a user asks for the window when
             // they have forgotten it lives in the tray.
             if let Some(window) = app.get_webview_window("main") {
@@ -1577,8 +1594,8 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             crate::macos_cli::on_launch();
-            if let Err(error) = crate::config::initialize_onboarding(app.handle()) {
-                log::warn!("first-run initialization failed: {error}");
+            if let Err(error) = crate::config::initialize_startup_config(app.handle()) {
+                log::warn!("startup configuration incomplete: {error}");
             }
             crate::window_state::restore(app.handle());
             // Set the locale before creating the native tray menu.
@@ -1744,8 +1761,14 @@ pub fn run() {
             // dispatch into the engine thread.
             let state: tauri::State<AppState> = app.state();
             match config::load_hotkey(app.handle()) {
+                #[cfg(target_os = "linux")]
+                Ok(hotkey) if linux_input::wayland() => {
+                    linux_input::startup(app.handle().clone(), hotkey)
+                }
                 Ok(hotkey) => {
                     if let Err(e) = hotkey::register(app.handle(), &state, &hotkey) {
+                        #[cfg(target_os = "linux")]
+                        linux_input::changed(app.handle(), true);
                         log::warn!("Failed to register the saved dictation shortcut: {e}");
                         let _ = app.emit("hotkey-error", e);
                     }
@@ -1854,6 +1877,7 @@ pub fn run() {
             // call this after the user grants access in System Settings).
             accessibility::check_accessibility,
             clipboard::test_paste,
+            clipboard::set_wayland_paste,
             sounds::preview_sound_cue,
             sounds::import_sound_cue,
             output_volume::preview_output_duck,
@@ -2653,7 +2677,7 @@ mod completion_tests {
         for noise in ["о", "О.", "у", "м", "t", "..."] {
             let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
             // Without the Sherpa catalogue this ID can name a local Whisper file.
-            if cfg!(any(windows, target_os = "macos")) {
+            if cfg!(sotto_sherpa) {
                 assert!(matches!(delivery, DictationDelivery::Empty), "{noise:?}");
             } else {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");

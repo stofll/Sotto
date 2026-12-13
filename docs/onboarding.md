@@ -1,6 +1,10 @@
 # First launch
 
-A new installation opens a four-step introduction in the main window: how dictation works, a local speech model, the shortcut and microphone, then optional preferences. The model shortlist uses the current catalogue and speech language, or the interface language before a speech language is set; Linux offers Whisper only. When you repeat the introduction, a downloaded model you already use stays on the list, and continuing with it does not reload it.
+On Wayland, approve the dictation shortcut in the system dialog. The introduction and Help show the shortcut assigned by the desktop. If the desktop declines it, use the retry button or [bind a desktop command](platforms.md#wayland).
+
+To enable automatic paste, select **Allow Wayland paste** in Settings. Until you grant access, paste the result manually from the clipboard or copy it from History if **Keep clipboard unchanged** is enabled.
+
+A new installation opens a four-step introduction in the main window: how dictation works, a local speech model, the shortcut and microphone, then optional preferences. The model shortlist uses the current catalogue and speech language, or the interface language before a speech language is set. On Linux x86_64, the same language filters apply to Whisper turbo, GigaAM v4 and Nemotron 3.5. When you repeat the introduction, a downloaded model you already use stays on the list, and continuing with it does not reload it.
 
 When you finish or skip the introduction, Sotto saves the interface language as the speech language if none was set. If the active local model does not support that language, Sotto uses the first language the model supports. A pending download does not change this choice, and cloud recognition ignores local model restrictions.
 

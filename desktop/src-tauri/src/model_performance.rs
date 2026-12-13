@@ -490,11 +490,8 @@ mod tests {
             serde_json::from_str(include_str!("model_reference.json")).unwrap();
         let mut checked = 0;
         for value in values {
-            // References are shared across targets, but Linux deliberately
-            // omits the Sherpa registry. Windows/macOS validate every entry.
-            if !cfg!(any(windows, target_os = "macos"))
-                && model::catalog_model(&value.model_id).is_none()
-            {
+            // The shared references include bundles absent on Whisper-only targets.
+            if !cfg!(sotto_sherpa) && model::catalog_model(&value.model_id).is_none() {
                 continue;
             }
             assert!(

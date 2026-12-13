@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke as tauriInvoke } from "../bridge/invoke";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { subscribe } from "../bridge/events";
@@ -6,34 +6,34 @@ import { isCurrentSession, isCurrentSessionOrUnscoped } from "../bridge/sessionE
 import type { ConfigResult } from "../bridge/types";
 import { applyLocaleFromConfig, t } from "../i18n";
 import { overlayPreferences, overlayLayout } from "./overlayPreferences";
-import type { OverlayDetailState as OverlayState } from "./overlayDetail";
+import type { DeliveryDestination, OverlayDetailState as OverlayState } from "./overlayDetail";
 
 type PreviewPayload = { session_id: number; text: string };
 
-// `done` means the speech is decoded; `pasted` means the text is in the
-// window. They used to be one state, so a slow LLM pass produced an
-// overlay that announced a character count before anything was inserted.
+// The legacy "pasted" phase means delivery completed. Only the event
+// payload tells us whether the result reached a window, clipboard or history.
 
 type AiProcessingPayload = { fallback?: boolean; skipped_reason?: string; late_pending?: boolean };
 type TranscriptionPayload = { text?: string; length?: number; ai_processing?: AiProcessingPayload; ai_problem?: string };
-type PastePayload = { session_id?: number; length?: number; ai_processing?: AiProcessingPayload };
-type ErrorPayload = { session_id?: number; message?: string };
+type PastePayload = { session_id?: number; destination?: DeliveryDestination; length?: number | null; ai_processing?: AiProcessingPayload };
+type ErrorPayload = { session_id?: number; message?: string; start_failed?: boolean };
+type Snapshot = PastePayload & ErrorPayload & { state: OverlayState; entry_id?: number; started_at?: number; stopped_at?: number; decoded_at?: number };
 
-function shortAiProblem(payload?: TranscriptionPayload) {
+function shortAiProblem(payload?: Pick<TranscriptionPayload, "ai_problem" | "ai_processing">) {
   if (payload?.ai_problem) return payload.ai_problem;
   const ai = payload?.ai_processing;
   // An unconfigured provider is not a fallback: no request was made at all, and
   // before this line such a dictation arrived without a single word about why
   // unprocessed text was inserted in a mode with an LLM.
   if (ai?.skipped_reason === "missing_provider" || ai?.skipped_reason === "missing_api_key" || ai?.skipped_reason === "missing_system_prompt") {
-    return t("LLM не настроена, вставлен локальный текст");
+    return t("LLM не настроена, использован локальный текст");
   }
   if (!ai?.fallback) return "";
   // Still running: the answer, if it comes, goes into the history entry.
   if (ai.skipped_reason === "provider_timeout" && ai.late_pending) return t("LLM не успела — ответ появится в истории");
-  if (ai.skipped_reason === "provider_timeout") return t("LLM не ответила, вставлен локальный текст");
-  if (ai.skipped_reason === "provider_quota_or_rate_limit") return t("Лимит LLM, вставлен локальный текст");
-  return t("Ошибка LLM, вставлен локальный текст");
+  if (ai.skipped_reason === "provider_timeout") return t("LLM не ответила, использован локальный текст");
+  if (ai.skipped_reason === "provider_quota_or_rate_limit") return t("Лимит LLM, использован локальный текст");
+  return t("Ошибка LLM, использован локальный текст");
 }
 
 /** The visible body of the overlay. The window around it is transparent and
@@ -46,6 +46,8 @@ export const isOverlayBody = (target: EventTarget | Element | null) =>
 export function useOverlaySession() {
   const liveStateVersion = useRef(0);
   const sessionId = useRef<number | null>(null);
+  // Engine events can end a dictation before the native overlay queue catches up.
+  const endedThrough = useRef(0);
   const initialConfig = useRef<Promise<void> | null>(null);
   const [config, setConfig] = useState<ConfigResult | null>(null);
   const preferences = overlayPreferences(config?.overlay);
@@ -86,6 +88,7 @@ export function useOverlaySession() {
   // `paste-done`. Deliberately NOT derived from the `whisper-done` payload:
   // that text is the pre-LLM draft, so counting it announced a number for
   // characters that were never inserted.
+  const [destination, setDestination] = useState<DeliveryDestination | null>(null);
   const [pastedLength, setPastedLength] = useState<number | null>(null);
   // When decoding finished, so "Распознано" can start showing how long the
   // post-processing has been running.
@@ -118,8 +121,11 @@ export function useOverlaySession() {
     if (isClosingRef.current || state === null) return;
     isClosingRef.current = true;
     setIsClosing(true);
-    const hide = () => tauriInvoke("hide").catch(() => {});
-    // Every path below has to end in `hide()` and release `isClosingRef`.
+    const hide = () => tauriInvoke("hide", {
+      sessionId: state === "late" ? null : dictationKey,
+      entryId: state === "late" ? lateEntryId : null,
+    }).catch(() => {});
+    // Each close must release the guard without hiding a newer session.
     // The pill has no other control, so a path that skips either one leaves
     // the user staring at an overlay they cannot dismiss until the
     // stuck-overlay timeout.
@@ -137,16 +143,14 @@ export function useOverlaySession() {
       void hide().finally(release);
       return;
     }
-    void tauriInvoke<boolean>("cancel_recording", { sessionId: sessionId.current })
-      // A refusal (`false`) means final delivery already claimed the session,
-      // so nothing was cancelled. That is a reason not to *claim* a cancel,
-      // not a reason to keep the pill on screen — hide either way.
-      .then((cancelled) => {
-        if (!cancelled) console.warn("cancelRecording: backend refused, session already committing");
-      })
+    const closing = sessionId.current;
+    void tauriInvoke<boolean>("cancel_recording", { sessionId: closing })
+      // The decoder may acknowledge cancellation before its current fragment
+      // finishes. Dismiss only if this session still owns the overlay.
       .catch(() => {})
-      .finally(() => hide().finally(release));
-  }, [state]);
+      .then(() => sessionId.current === closing ? hide() : undefined)
+      .finally(() => { if (sessionId.current === closing || sessionId.current === null) release(); });
+  }, [state, dictationKey, lateEntryId]);
 
   const resetDetails = (startedAt = Date.now()) => {
     isClosingRef.current = false;
@@ -154,6 +158,7 @@ export function useOverlaySession() {
     setRecordingStartedAt(startedAt);
     setRecordingStoppedAt(null);
     setLimitAt(null);
+    setDestination(null);
     setPastedLength(null);
     setDecodedAt(null);
     setErrorText("");
@@ -165,29 +170,50 @@ export function useOverlaySession() {
     const isOverlayState = (value: unknown): value is OverlayState => {
       return typeof value === "string" && ["recording", "processing", "loading", "done", "pasted", "error", "late"].includes(value);
     };
-    const applyOverlayState = (next: OverlayState) => {
+    const applyOverlayState = (value: string | Snapshot) => {
+      const snapshot = typeof value === "string" ? null : value;
+      const next = snapshot?.state ?? value;
+      if (!isOverlayState(next)) return;
+      if (next === "late" && snapshot?.entry_id != null) setLateEntryId(snapshot.entry_id);
+      if (snapshot?.session_id != null) {
+        const id = snapshot.session_id;
+        if (id <= endedThrough.current || (sessionId.current != null && id < sessionId.current)) return;
+        if (sessionId.current !== id) resetDetails(snapshot.started_at ?? Date.now());
+        sessionId.current = next === "pasted" || next === "error" ? null : id;
+        setDictationKey(id);
+        if (snapshot.stopped_at) setRecordingStoppedAt(snapshot.stopped_at);
+        if (next === "done") setDecodedAt(snapshot.decoded_at ?? Date.now());
+        if (next === "pasted") {
+          setDestination(snapshot.destination ?? "paste");
+          setPastedLength(snapshot.length ?? null);
+          setAiProblem(shortAiProblem(snapshot));
+        }
+        if (next === "error") setErrorText(snapshot.message ?? "");
+      }
       isClosingRef.current = false;
       setIsClosing(false);
       setLeaving(false);
       setState(next);
-      if (next === "recording") resetDetails();
+      if (next === "recording" && !snapshot && sessionId.current === null) resetDetails();
       if (next === "processing") {
         setRecordingStoppedAt((current) => current ?? Date.now());
       }
     };
     const resetOverlayState = () => {
       sessionId.current = null;
+      setDictationKey(null);
       setLeaving(false);
       resetDetails();
       setState(null);
       setPreviewText("");
       setArmedSession(null);
       setHovered(false);
+      setLateEntryId(null);
     };
 
     let disposed = false;
-    const unlistenState = win.listen<string>("overlay-state", (e) => {
-      if (disposed || !isOverlayState(e.payload)) return;
+    const unlistenState = win.listen<string | Snapshot>("overlay-state", (e) => {
+      if (disposed || !e.payload) return;
       liveStateVersion.current++;
       applyOverlayState(e.payload);
     });
@@ -227,9 +253,9 @@ export function useOverlaySession() {
       await tauriInvoke("overlay_ready");
       if (disposed) return;
       const version = liveStateVersion.current;
-      const current = await tauriInvoke<string | null>("current_state");
+      const current = await tauriInvoke<string | Snapshot | null>("current_state");
       if (disposed || version !== liveStateVersion.current) return;
-      if (isOverlayState(current)) applyOverlayState(current);
+      if (current) applyOverlayState(current);
       else if (!current) void tauriInvoke("hide").catch(() => {});
     }).catch(() => {});
     return () => {
@@ -245,13 +271,21 @@ export function useOverlaySession() {
   // warm-up: there is nowhere to show a hypothesis inside the pill.
   const streaming = state === "recording" && (armedSession !== null || previewText.length > 0);
   // The late-answer note and LLM warnings need full text width; recipe errors stay in their shell's own size.
-  const needsText = (state === "error" && !preferences.recipe) || state === "late" || (state === "pasted" && !!aiProblem);
+  const fallback = config?.auto_paste !== false && (destination === "clipboard" || destination === "history");
+  const needsText = (state === "error" && !preferences.recipe) || state === "late" || (state === "pasted" && (!!aiProblem || fallback));
   const layout = overlayLayout(preferences.form, streaming, needsText);
   useEffect(() => {
     void tauriInvoke("set_overlay_presentation", { streaming, needsText }).catch(() => {});
   }, [streaming, needsText]);
 
   useEffect(() => {
+    const endSession = (payload: unknown) => {
+      if (sessionId.current === null || !belongsToCurrentSession(payload)) return;
+      liveStateVersion.current++;
+      endedThrough.current = sessionId.current;
+      sessionId.current = null;
+      setState(null);
+    };
     const unlisteners = [
       subscribe<PreviewPayload>("transcription-delta", (payload) => {
         // An event from the previous dictation must not append to the current
@@ -264,6 +298,7 @@ export function useOverlaySession() {
         setArmedSession(payload?.armed ? (payload.session_id ?? null) : null);
       }),
       subscribe<number>("recording-started", (payload) => {
+        if (payload <= endedThrough.current) return;
         liveStateVersion.current++;
         sessionId.current = payload;
         setDictationKey(payload);
@@ -304,13 +339,13 @@ export function useOverlaySession() {
         setAiProblem("");
         setDecodedAt(Date.now());
       }),
-      // The text is in the window: the only moment a character count is
-      // true, and the first moment the LLM outcome is known.
+      // Only a confirmed paste carries a count. Older events lack a destination.
       subscribe<PastePayload>("paste-done", (payload) => {
         if (!belongsToCurrentSession(payload)) return;
         liveStateVersion.current++;
         sessionId.current = null;
         setState("pasted");
+        setDestination(payload?.destination ?? "paste");
         setPastedLength(typeof payload?.length === "number" ? payload.length : null);
         setAiProblem(shortAiProblem(payload));
         setDecodedAt(null);
@@ -327,7 +362,7 @@ export function useOverlaySession() {
         setErrorText(payload?.message ?? t("Не удалось вставить текст в активное окно."));
       }),
       subscribe<ErrorPayload>("whisper-failed", (payload) => {
-        if (!belongsToCurrentSessionOrIsUnscoped(payload)) return;
+        if (!belongsToCurrentSessionOrIsUnscoped(payload) && !(payload?.start_failed && sessionId.current === null)) return;
         liveStateVersion.current++;
         sessionId.current = null;
         setState("error");
@@ -336,36 +371,15 @@ export function useOverlaySession() {
             ?? t("Не удалось распознать речь. Откройте раздел «Модели» и убедитесь, что модель скачана."),
         );
       }),
-      subscribe<ErrorPayload>("whisper-load-failed", (payload) => {
-        liveStateVersion.current++;
-        setState("error");
-        setErrorText(
-          payload?.message
-            ?? t("Не удалось загрузить модель. Откройте раздел «Модели» и попробуйте снова."),
-        );
-      }),
-      subscribe<unknown>("whisper-empty", (payload) => {
-        if (!belongsToCurrentSession(payload)) return;
-        liveStateVersion.current++;
-        sessionId.current = null;
-        setState(null);
-        // Overlay hides via Rust's hide() call (subscribe_engine_events).
-      }),
-      subscribe<{ entry_id?: number }>("llm-late-answer", (payload) => {
-        if (typeof payload?.entry_id === "number") setLateEntryId(payload.entry_id);
-      }),
-      subscribe<unknown>("whisper-cancelled", (payload) => {
-        if (!belongsToCurrentSession(payload)) return;
-        liveStateVersion.current++;
-        sessionId.current = null;
-        setState(null);
-        // Overlay will hide via Rust's hide() call on cancellation.
-      }),
+      // The main window reports background model-load failures. Dictation
+      // errors arrive separately via whisper-failed with their session ID.
+      subscribe<unknown>("whisper-empty", endSession),
+      subscribe<unknown>("whisper-cancelled", endSession),
     ];
     return () => unlisteners.forEach((stop) => stop());
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") handleClose();
     };
@@ -375,7 +389,7 @@ export function useOverlaySession() {
 
   return {
     state, config, preferences, layout, dictationKey, streaming, recordingStartedAt, recordingStoppedAt, limitAt,
-    pastedLength, decodedAt, previewText, errorText, aiProblem, isClosing, leaving, hovered, setHovered, handleClose,
+    destination, needsText, pastedLength, decodedAt, previewText, errorText, aiProblem, isClosing, leaving, hovered, setHovered, handleClose,
     lateEntryId,
   };
 }

@@ -48,7 +48,9 @@ export function fallbackModels(): ModelInfo[] {
   // The real list comes from Rust and is authoritative. This fallback is only
   // for a transient bridge failure; match the platforms that link Sherpa.
   const platform = typeof navigator === "undefined" ? "" : `${navigator.platform} ${navigator.userAgent}`;
-  return /windows|mac/i.test(platform) ? [...FALLBACK_MODELS, ...BUNDLE_FALLBACKS] : FALLBACK_MODELS;
+  const target = import.meta.env.TAURI_ENV_TARGET_TRIPLE;
+  const linux = target ? target === "x86_64-unknown-linux-gnu" : /Linux x86_64/i.test(platform);
+  return linux || /windows|mac/i.test(platform) ? [...FALLBACK_MODELS, ...BUNDLE_FALLBACKS] : FALLBACK_MODELS;
 }
 
 /**

@@ -174,7 +174,7 @@ pub(super) fn code_revision(executable: &Path) -> Result<Value, Box<dyn Error>> 
         hash.update(fs::read(path)?);
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     let gigaam_runtime_sha256 = {
         let path = sherpa::gigaam_runtime_path(executable).ok_or("No executable directory")?;
         match fs::read(path) {
@@ -183,7 +183,7 @@ pub(super) fn code_revision(executable: &Path) -> Result<Value, Box<dyn Error>> 
             Err(error) => return Err(error.into()),
         }
     };
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(sotto_sherpa))]
     let gigaam_runtime_sha256: Option<String> = None;
 
     Ok(json!({
@@ -292,7 +292,7 @@ fn open_sherpa(
     beam_size: Option<i32>,
 ) -> Result<sherpa::SherpaRecognizer, String> {
     if let Some(size) = beam_size {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(sotto_sherpa)]
         {
             use model::ArtifactRole as R;
             return Ok(sherpa::SherpaRecognizer::Offline(
@@ -306,10 +306,10 @@ fn open_sherpa(
                 )?,
             ));
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(sotto_sherpa))]
         {
             let _ = size;
-            return Err("Sherpa beam probes require Windows or macOS".into());
+            return Err("Sherpa beam probes require the native runtime".into());
         }
     }
     sherpa::SherpaRecognizer::open(engine, files, threads)
@@ -593,7 +593,7 @@ mod tests {
             Some("Cargo")
         );
         // Sherpa models are only in the catalog where the Sherpa runtime ships.
-        let sherpa = cfg!(any(windows, target_os = "macos"));
+        let sherpa = cfg!(sotto_sherpa);
         if sherpa {
             let mut qwen = args.clone();
             qwen.insert("--model".to_string(), "qwen3-asr-0.6b".to_string());
@@ -703,8 +703,7 @@ mod tests {
             .contains_key("--beam-size"));
     }
 
-    // Fragment probes target Parakeet Ultra, a Sherpa model absent on Linux.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn ultra_accepts_an_explicit_shorter_fragment_limit() {
         let args = options(
@@ -733,7 +732,7 @@ mod tests {
         assert_eq!(args["--fragment-seconds"], "30");
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn fragment_probes_reject_invalid_limits_and_unsupported_modes_or_models() {
         let base = [

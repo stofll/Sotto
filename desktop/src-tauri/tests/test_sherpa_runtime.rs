@@ -2,7 +2,7 @@
 //! into a temporary directory and verifies their pinned hashes before using FFI.
 //! Run: cargo test --locked --test test_sherpa_runtime -- --ignored
 //! Silence exercises reset; speech checks the streaming decoder's final word.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 use sotto_lib::model::{self, ModelLoadSpec};

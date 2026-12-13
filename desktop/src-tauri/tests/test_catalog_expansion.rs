@@ -1,5 +1,5 @@
 //! Opt-in inference on pinned public speech with isolated, verified models.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 use sotto_lib::{model, model_download, sherpa::SherpaRecognizer};
@@ -17,15 +17,6 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16",
         "/resolve/4fb5407ff028a69fec516cdf4c10fac9ddea7c16/test_wavs/example.wav"),
         "d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69").await;
-    let qwen_speech = common::speech_sample(
-        &client,
-        concat!(
-            "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
-            "/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/test_wavs/ru1.wav"
-        ),
-        "e48b22f32d4d1c38f0a94a58acfc43bb8f5b7fc3b0ac01ea49372040ca831acf",
-    )
-    .await;
     let english = common::speech_sample(&client,
         "https://raw.githubusercontent.com/ggml-org/whisper.cpp/a8d002cfd879315632a579e73f0148d06959de36/samples/jfk.wav",
         "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e").await;
@@ -45,6 +36,19 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         // The pinned Qwen export also misspells words in its own prose sample
         // in a direct upstream run. Check recognizable reference anchors and
         // repeated phrases here, not an unsupported claim of exact accuracy.
+        let qwen_speech = if id == "qwen3-asr-0.6b" {
+            common::speech_sample(
+                &client,
+                concat!(
+                    "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+                    "/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/test_wavs/ru1.wav"
+                ),
+                "e48b22f32d4d1c38f0a94a58acfc43bb8f5b7fc3b0ac01ea49372040ca831acf",
+            )
+            .await
+        } else {
+            Vec::new()
+        };
         let (speech, first_word, last_word) = if id == "qwen3-asr-0.6b" {
             (&qwen_speech, "живущий", "вол")
         } else {

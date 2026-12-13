@@ -71,6 +71,7 @@ export function install(seed: any = {}) {
     models: seed.models ?? models, stats: { ...stats, ...seed.stats }, history: seed.history ?? [],
     keys: seed.keys ?? {}, assessments: seed.assessments ?? [], runtime: { model_loaded: true, loaded_model: 'tiny', model: 'tiny', device: 'cpu', engine: 'whisper.cpp', recording: false, state: 'idle', os: 'windows', ...seed.runtime },
   };
+  let micTest = { active: false, monitor: false };
   const calls: Array<{ command: string; args: any }> = [];
   const unknown: string[] = JSON.parse(sessionStorage.getItem('sotto-test-unknown') ?? '[]');
   const queues: Record<string, any[]> = structuredClone(seed.responses ?? {});
@@ -114,6 +115,10 @@ export function install(seed: any = {}) {
         persist(); return structuredClone(state.config);
       case 'list_models': return structuredClone(state.models);
       case 'list_microphones': return [{ id: 'test-mic', name: 'Synthetic microphone' }];
+      case 'set_wayland_paste':
+        state.runtime.linux_input.paste_granted = args.enabled;
+        await emit('linux-input-changed');
+        return null;
       case 'get_runtime_status': return structuredClone(state.runtime);
       case 'get_stats': return structuredClone(state.stats);
       case 'list_history': {
@@ -195,10 +200,12 @@ export function install(seed: any = {}) {
       case 'plugin:window|minimize': case 'plugin:window|toggle_maximize': case 'plugin:window|close':
       case 'plugin:window|start_dragging': case 'overlay_ready': case 'hide': case 'paste_target_name': case 'overlay_notch':
       case 'set_overlay_presentation': case 'open_url':
-      case 'start_microphone_test': case 'stop_microphone_test': case 'set_microphone_test_monitor':
       case 'preview_sound_cue': case 'preview_output_duck': case 'open_diagnostics_folder':
       case 'open_recordings_folder':
       case 'validate_hotkey': return null;
+      case 'start_microphone_test': return { active: true, monitor: args.monitor ?? micTest.monitor };
+      case 'stop_microphone_test': return { active: false, monitor: false };
+      case 'set_microphone_test_monitor': return { active: micTest.active, monitor: micTest.active && args.enabled === true };
       case 'set_hotkey_capture': case 'cancel_audio_file':
       case 'track_ui_event': return null;
       default:
@@ -212,6 +219,11 @@ export function install(seed: any = {}) {
   const invoke = internals.invoke;
   internals.invoke = async (command: string, args: any) => {
     const result = await invoke(command, args);
+    // Queued recovery responses replace the stream just like default responses.
+    if (command === 'start_microphone_test' || command === 'set_microphone_test_monitor' || command === 'stop_microphone_test') {
+      const active = result?.active === true;
+      micTest = { active, monitor: active && result.monitor === true };
+    }
     if (command === 'apply_history_ai_processing' && result?.updated && result.entry) {
       state.history = state.history.map((entry: HistoryEntry) => entry.id === result.entry.id ? structuredClone(result.entry) : entry);
       persist();
@@ -223,7 +235,11 @@ export function install(seed: any = {}) {
     return result;
   };
   (window as any).__sottoTest = {
-    state, calls, unknown, subscriptions, emit,
+    state, calls, unknown, subscriptions,
+    emit(event: string, payload?: unknown) {
+      if (event === 'microphone-test-stopped') micTest = { active: false, monitor: false };
+      return emit(event, payload);
+    },
     queue(command: string, answers: any[]) { (queues[command] ??= []).push(...answers); },
     pending: (command: string) => pending.has(command),
     settle(command: string, answer: any) {

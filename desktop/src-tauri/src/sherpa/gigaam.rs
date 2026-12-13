@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 use libloading::os::windows::{
     Library, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use libloading::Library;
 
 use super::{check_threads, path_string, LANG_AUTO};
@@ -143,6 +143,19 @@ pub fn runtime_path(executable: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn runtime_path(executable: &Path) -> Option<PathBuf> {
+    let directory = executable.parent()?;
+    // Both the Debian installation and the AppImage mount have a usr/bin.
+    // Cargo stages the adapter beside development, example and test binaries.
+    let filename = "libsotto-gigaam-runtime.so";
+    if directory.ends_with("usr/bin") {
+        Some(directory.parent()?.join("lib/sotto").join(filename))
+    } else {
+        Some(directory.join(filename))
+    }
+}
+
 #[cfg(windows)]
 fn load_from(path: &Path) -> Result<Library, libloading::Error> {
     // Share the DLL beside Sotto and keep the working directory out of the search.
@@ -154,7 +167,7 @@ fn load_from(path: &Path) -> Result<Library, libloading::Error> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn load_from(path: &Path) -> Result<Library, libloading::Error> {
     unsafe { Library::new(path) }
 }
@@ -170,6 +183,18 @@ fn native_error(operation: &str, error: &[c_char]) -> String {
     // The buffer starts zeroed and the bridge writes with snprintf.
     let message = unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy();
     format!("SHERPA_GIGAAM_{operation}: {message}")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn packaged_adapter_stays_under_the_executable_prefix() {
+    for root in ["/", "/tmp/.mount_Sotto"] {
+        let prefix = Path::new(root).join("usr");
+        assert_eq!(
+            runtime_path(&prefix.join("bin/Sotto")).unwrap(),
+            prefix.join("lib/sotto/libsotto-gigaam-runtime.so")
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
+import { shortcutDisplay } from "../runtimePresentation";
 import { useEffect, useRef, useState } from "react";
+import type { LinuxInput } from "../../bridge/types";
 import { invoke, on } from "../../bridge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Segmented } from "../../components/Shell";
@@ -43,12 +45,14 @@ function assignmentWarning(hotkey: string, hold: boolean) {
   return [altGr, hold && holdWarning(hotkey)].filter(Boolean).join(" ");
 }
 
-export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY, onConfigChanged }: {
+export function HotkeyDisplay({ hotkey, linuxInput, recordingMode, fallback = DEFAULT_HOTKEY, onConfigChanged }: {
   hotkey?: string;
+  linuxInput?: LinuxInput;
   recordingMode?: string;
   fallback?: string;
   onConfigChanged: ConfigChanged;
 }) {
+  const nativeAllowed = linuxInput ? !linuxInput.wayland : supportsNativeTriggers();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(hotkey || fallback);
   const [recording, setRecording] = useState(false);
@@ -138,8 +142,8 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
       void invoke("set_hotkey_capture", { active: false }).catch((e: Error) => setError(e.message));
     }, { once: true });
     try {
-      // Windows can route the existing registered shortcut exclusively to the app.
-      if (!isMacOS() && supportsNativeTriggers()) {
+      // A global grab can consume the chord before the webview receives it.
+      if (!isMacOS()) {
         const stop = await on("captured-current-shortcut", () => {
           if (!signal.aborted) void commit(hotkey || fallback);
         });
@@ -181,7 +185,6 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
       // Ignore OS key auto-repeat: the combo is captured once, on the initial
       // press of the non-modifier key, using whatever modifiers are held.
       if (e.repeat) return;
-      const nativeAllowed = supportsNativeTriggers();
       // On Windows AltGr keyboard layouts, pressing physical Right Alt emits
       // ControlLeft followed by AltRight with key === "AltGraph". Treat that
       // pair as a standalone Right Alt trigger instead of a ctrl+alt chord.
@@ -194,7 +197,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
         pressedRef.current.delete("ctrl");
       }
       const rightMod = nativeAllowed && pressedRef.current.size === 0
-        ? standaloneRightModifierToken(e)
+        ? standaloneRightModifierToken(e, isMacOS(), nativeAllowed)
         : null;
       pendingRightModRef.current = rightMod;
       // Add the newly pressed key first so sequential modifier presses keep
@@ -220,7 +223,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
     }
     function onKeyUp(e: KeyboardEvent) {
       const pendingRight = pendingRightModRef.current;
-      if (pendingRight && standaloneRightModifierToken(e) === pendingRight && pressedRef.current.size <= 1) {
+      if (pendingRight && standaloneRightModifierToken(e, isMacOS(), nativeAllowed) === pendingRight && pressedRef.current.size <= 1) {
         e.preventDefault();
         e.stopPropagation();
         pressedRef.current = new Set();
@@ -238,7 +241,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
       }
     }
     function onMouseDown(e: MouseEvent) {
-      const trigger = mouseTriggerToken(e.button);
+      const trigger = mouseTriggerToken(e.button, nativeAllowed);
       if (!trigger) return;
       e.preventDefault();
       e.stopPropagation();
@@ -273,7 +276,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
     // Capture only while armed; the synchronous saving ref also rejects a
     // second chord before React has removed these listeners.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recording]);
+  }, [recording, nativeAllowed]);
 
   if (editing) {
     return (
@@ -316,7 +319,7 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
         {recording && (
           <div className="hotkey-record-chip" role="status" aria-live="polite">
             <span className="hotkey-record-chip__hint">
-              {supportsNativeTriggers()
+              {nativeAllowed
                 ? t("Нажмите комбинацию, правый модификатор или кнопку мыши")
                 : t("Нажмите комбинацию…")}
             </span>
@@ -344,11 +347,12 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
   }
 
   const shown = hotkey || fallback;
+  const { keys, shortcutNotice } = shortcutDisplay(shown, linuxInput);
   return (
     <>
       <div className="hotkey-display">
         <div className="hotkey-display__keys">
-          {hotkeyParts(shown).map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
+          {shortcutNotice ? <span>{linuxInput?.shortcut_failed ? t("Не назначено") : shortcutNotice}</span> : keys.map((key, i, arr) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><span className="kbd">{key}</span>{i < arr.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}
         </div>
         <Hint text={t("Изменить")}>
           <button
@@ -359,6 +363,12 @@ export function HotkeyDisplay({ hotkey, recordingMode, fallback = DEFAULT_HOTKEY
           ><Icon name="pencil" size={13}/></button>
         </Hint>
       </div>
+      {linuxInput?.shortcut_failed && (
+        <div className="hotkey-display__note" role="alert">
+          {shortcutNotice}
+          <button type="button" className="btn btn--ghost" disabled={saving} onClick={() => void commit(shown)}>{t("Повторить")}</button>
+        </div>
+      )}
       {savedError && <p className="hotkey-display__note" style={{ color: "var(--err)" }} role="alert">{savedError}</p>}
       {import.meta.env.TAURI_ENV_PLATFORM === "windows" && dependsOnNumLock(shown) && (
         <p className="hotkey-display__note">{t("Срабатывает при включённом NumLock")}</p>

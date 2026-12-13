@@ -20,12 +20,12 @@
 //! Deliveries go through [`run_delivery`], which picks the thread each
 //! platform needs.
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "linux")), test))]
 use enigo::{
     Direction::{Press, Release},
     Key, Keyboard,
 };
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use enigo::{Enigo, Settings};
 
 use tauri::{AppHandle, Runtime};
@@ -48,9 +48,8 @@ pub fn capture_target() {
 
 /// What happens to the final text once the pipeline has produced it.
 ///
-/// Kept separate from [`paste_text`], which stays a pure "get these
-/// characters into the focused window" primitive with its own fallback
-/// chain. This struct is the policy layer on top.
+/// Only dictation passes the submit preference to the paste pipeline.
+/// The clipboard test never submits the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeliveryOptions {
     /// Paste into the focused window. When off, the text is only copied —
@@ -67,6 +66,8 @@ pub struct DeliveryOptions {
     /// Leave the user's clipboard as it was: an automatic paste puts it
     /// back afterwards, copy-only mode does not touch it at all.
     pub preserve_clipboard: bool,
+    #[cfg(target_os = "linux")]
+    pub grant: Option<u64>,
 }
 
 impl Default for DeliveryOptions {
@@ -76,6 +77,8 @@ impl Default for DeliveryOptions {
             trailing_space: false,
             auto_submit: false,
             preserve_clipboard: false,
+            #[cfg(target_os = "linux")]
+            grant: None,
         }
     }
 }
@@ -93,6 +96,8 @@ impl DeliveryOptions {
             trailing_space: flag("paste_trailing_space", false),
             auto_submit: flag("paste_auto_submit", false),
             preserve_clipboard: flag("preserve_clipboard", false),
+            #[cfg(target_os = "linux")]
+            grant: None,
         }
     }
 
@@ -145,24 +150,25 @@ pub fn apply_delivery_text(text: &str, options: DeliveryOptions) -> String {
 /// thread, and a paste waits up to a quarter of a second on the clipboard
 /// and the target window; on the main thread every window of the app froze
 /// for that long. macOS keeps the main thread, where enigo's keyboard
-/// lookups have to run.
+/// lookups have to run. Linux uses the queue too so a clipboard read from
+/// Sotto's own webview can be served by its main loop.
 pub fn run_delivery<R: Runtime>(
     app: &AppHandle<R>,
     job: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let _ = app;
         queue_delivery(Box::new(job))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         app.run_on_main_thread(job)
             .map_err(|error| error.to_string())
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 type DeliveryJob = Box<dyn FnOnce() + Send>;
 
 /// Run `job` on the delivery thread after every job queued before it.
@@ -170,7 +176,7 @@ type DeliveryJob = Box<dyn FnOnce() + Send>;
 /// One long-lived thread in queue order, as the main thread used to run
 /// them: two pastes racing for the clipboard and the focus would interleave
 /// their text, and a later dictation must not land before an earlier one.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn queue_delivery(job: DeliveryJob) -> Result<(), String> {
     use std::sync::mpsc::{channel, Sender};
     use std::sync::OnceLock;
@@ -212,7 +218,14 @@ pub fn deliver(
     text: &str,
     options: DeliveryOptions,
     history_saved: bool,
+    replaced: &mut bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if options.auto_paste && options.grant != crate::linux_input::paste_grant() {
+        return Err(crate::ui_text::t(
+            "Разрешите вставку Wayland в настройках Sotto или вставьте текст вручную.",
+        ));
+    }
     let text = apply_delivery_text(text, options);
     if !options.auto_paste {
         // With the clipboard preserved there is nothing to deliver to: the
@@ -231,9 +244,7 @@ pub fn deliver(
         return result;
     }
     if !options.preserve_clipboard {
-        paste_text(app, text)?;
-        submit_if_requested(options);
-        return Ok(());
+        return paste_text(app, text, options);
     }
 
     // Checked before the clipboard is touched: the paste could not happen,
@@ -247,7 +258,8 @@ pub fn deliver(
         return Err(error);
     }
     let result = crate::clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
-        send_paste(&app, &text).map_err(|error| {
+        *replaced = true;
+        send_paste(&app, &text, options).map_err(|error| {
             if history_saved {
                 // The old clipboard comes back after this, so the text is
                 // not left there to paste by hand.
@@ -255,9 +267,7 @@ pub fn deliver(
             } else {
                 error
             }
-        })?;
-        submit_if_requested(options);
-        Ok(())
+        })
     });
     // The paste may not have run at all; see the copy-only branch.
     #[cfg(windows)]
@@ -265,8 +275,9 @@ pub fn deliver(
     result
 }
 
-fn submit_if_requested(options: DeliveryOptions) {
-    if options.auto_submit {
+#[cfg(not(target_os = "linux"))]
+fn submit_if_requested(auto_submit: bool) {
+    if auto_submit {
         // Failure to submit is not a failure to deliver — the text is in
         // the window either way, and reporting an error here would make the
         // caller treat a successful dictation as a failed one.
@@ -276,9 +287,8 @@ fn submit_if_requested(options: DeliveryOptions) {
     }
 }
 
-/// Press Enter in the focused window. No-op off Windows: the paste
-/// pipeline's fallbacks are Windows-only too, and a submit that fires on
-/// some platforms and not others is worse than one that never does.
+// Linux submits on the same connection that issued the paste.
+#[cfg(not(target_os = "linux"))]
 fn send_submit_key() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -290,7 +300,7 @@ fn send_submit_key() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err("auto-submit is only implemented on Windows".to_string())
+        Err("auto-submit is unavailable on this platform".to_string())
     }
 }
 
@@ -347,7 +357,7 @@ pub fn copy_to_clipboard<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(
 /// "text inserted twice" bug). The releases are still attempted
 /// best-effort, and `release_stuck_modifiers()` in the caller cleans up
 /// any key left down.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn paste_strategy_1_enigo() -> Result<(), String> {
     let settings = Settings {
         independent_of_keyboard_state: true,
@@ -376,7 +386,7 @@ pub fn paste_strategy_1_enigo() -> Result<(), String> {
 /// having made this removable: `get_layoutdependent_keycode` initialises the
 /// keycode to 0 and returns it unchanged when no keycode in 0..128 produces
 /// the string it was asked for.
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(any(windows, target_os = "linux")), test))]
 fn send_paste_shortcut(
     enigo: &mut impl Keyboard,
     modifier: Key,
@@ -528,7 +538,7 @@ pub fn paste_strategy_2_osascript() -> Result<(), String> {
 }
 
 /// Top-level paste entry point. Dispatches to the platform-appropriate
-/// pipeline. Always called from the main/UI thread.
+/// pipeline. Always called from the delivery job.
 ///
 /// On Windows: copy → write-readback → focus-restore + modifier-release →
 /// Strategies 1→2→3, escalating ONLY when a strategy reports an error.
@@ -537,10 +547,10 @@ pub fn paste_strategy_2_osascript() -> Result<(), String> {
 /// guessing wrong in the other direction pastes the text twice.
 /// On macOS: copy → modifier settle → enigo (Strategy 1) → osascript
 /// (Strategy 2).
-/// On Linux: copy + Strategy 1 alone.
+/// On Linux: copy, confirm ownership, then XTest or an authorized keyboard portal.
 ///
 /// The caller runs this inside [`run_delivery`].
-pub fn paste_text(app: AppHandle, text: String) -> Result<(), String> {
+fn paste_text(app: AppHandle, text: String, options: DeliveryOptions) -> Result<(), String> {
     copy_to_clipboard(&app, &text)?;
 
     // CGEventPost can report success while macOS silently rejects the keys.
@@ -552,11 +562,114 @@ pub fn paste_text(app: AppHandle, text: String) -> Result<(), String> {
             "Текст скопирован. Нажмите ⌘V для вставки. Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.",
         ));
     }
-    send_paste(&app, &text).map_err(|error| format!("{error}; the text is on the clipboard"))
+    #[cfg(target_os = "linux")]
+    return send_paste(&app, &text, options);
+    #[cfg(not(target_os = "linux"))]
+    send_paste(&app, &text, options)
+        .map_err(|error| format!("{error}; the text is on the clipboard"))
+}
+
+// arboard can wait indefinitely for a foreign selection. Only a read may
+// outlive the deadline. Keep the plugin mutex out of the timed-out thread.
+#[cfg(target_os = "linux")]
+static READ_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+struct ReadPermit;
+#[cfg(target_os = "linux")]
+impl ReadPermit {
+    pub fn acquire() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        READ_BUSY
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| Self)
+            .map_err(|_| "clipboard busy".to_owned())
+    }
+}
+#[cfg(target_os = "linux")]
+impl Drop for ReadPermit {
+    fn drop(&mut self) {
+        READ_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bounded_read<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let guard = ReadPermit::acquire()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("selection-read".into())
+        .spawn(move || {
+            let result = read();
+            drop(guard);
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(std::time::Duration::from_millis(300))
+        .map_err(|_| "clipboard read timed out".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use crate::clipboard_preserve::linux_matches;
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn stalled_selection_cannot_block_delivery_or_accumulate_readers() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    assert!(bounded_read(move || rx.recv().map_err(|e| e.to_string())).is_err());
+    assert!(bounded_read(|| Ok(())).is_err());
+    tx.send(()).unwrap();
+    for _ in 0..100 {
+        if ReadPermit::acquire().is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("reader did not release its permit")
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_linux_write(mut matches: impl FnMut() -> bool, mut wait: impl FnMut()) -> bool {
+    let start = std::time::Instant::now();
+    for _ in 0..15 {
+        if matches() {
+            return true;
+        }
+        if start.elapsed() >= std::time::Duration::from_millis(150) {
+            return false;
+        }
+        wait();
+    }
+    matches()
 }
 
 /// The keystroke half of [`paste_text`], for `text` already on the clipboard.
-fn send_paste(app: &AppHandle, text: &str) -> Result<(), String> {
+fn send_paste(app: &AppHandle, text: &str, options: DeliveryOptions) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        send_native_paste(app, text)?;
+        submit_if_requested(options.auto_submit);
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // wl-clipboard advertises the new selection on a background thread.
+        // Confirm it before sending any keys, never retry a keystroke.
+        if !confirm_linux_write(
+            || linux_matches(text),
+            || std::thread::sleep(std::time::Duration::from_millis(10)),
+        ) {
+            return Err(crate::ui_text::t(
+                "Буфер обмена изменился. Вставка отменена.",
+            ));
+        }
+        crate::linux_input::send_paste(app, text, options.auto_submit, options.grant)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_native_paste(app: &AppHandle, text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use crate::windows_util::{
@@ -697,6 +810,21 @@ fn wait_for_clipboard_write(expected: &str, timeout_ms: u64) -> bool {
     false
 }
 
+/// Only Settings may ask for keyboard access. Never prompt during dictation.
+#[tauri::command]
+pub(crate) async fn set_wayland_paste(app: AppHandle, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        if enabled {
+            return crate::linux_input::enable_paste(app).await;
+        }
+        crate::linux_input::disable_paste(&app);
+        return Ok(());
+    }
+    let _ = (app, enabled);
+    Err("Wayland session required".to_string())
+}
+
 /// Test the paste pipeline from the frontend.
 /// Copies test text to the clipboard and pastes it through `paste_text`,
 /// the same path a dictation takes.
@@ -712,7 +840,15 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
     let paste_app = app.clone();
     let paste_text = test_text.clone();
     run_delivery(&app, move || {
-        let _ = reply.send(crate::clipboard::paste_text(paste_app, paste_text));
+        let _ = reply.send(crate::clipboard::paste_text(
+            paste_app,
+            paste_text,
+            DeliveryOptions {
+                #[cfg(target_os = "linux")]
+                grant: crate::linux_input::paste_grant(),
+                ..Default::default()
+            },
+        ));
     })?;
     match result
         .await
@@ -730,6 +866,27 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
 mod delivery_tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a stalled foreign selection on a private X server"]
+    fn native_x11_stalled_read() {
+        let start = std::time::Instant::now();
+        assert!(!linux_matches("synthetic"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_waits_for_clipboard_publication_but_gives_up_on_a_different_selection() {
+        let polls = std::cell::Cell::new(0);
+        assert!(confirm_linux_write(
+            || polls.get() == 2,
+            || polls.set(polls.get() + 1)
+        ));
+        assert!(!confirm_linux_write(|| false, || {}));
+        assert!(confirm_linux_write(|| true, || panic!("already published")));
+    }
 
     #[test]
     fn defaults_paste_without_space_or_submit() {
@@ -965,7 +1122,7 @@ mod delivery_tests {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod delivery_thread_tests {
     use super::queue_delivery;
     use std::sync::atomic::{AtomicUsize, Ordering};

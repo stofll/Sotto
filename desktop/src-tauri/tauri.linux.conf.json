@@ -1,10 +1,27 @@
 {
+  "build": {
+    "beforeBundleCommand": "node ../scripts/check-linux-staging.mjs"
+  },
   "bundle": {
     "targets": ["deb", "appimage"],
     "createUpdaterArtifacts": false,
     "linux": {
       "deb": {
-        "depends": ["libasound2t64 | libasound2"]
+        "depends": ["libasound2t64 | libasound2", "libgtk-layer-shell0", "libasound2-plugins | pipewire-alsa"],
+        "files": {
+          "/usr/lib/sotto/libsherpa-onnx-c-api.so": ".tauri-native/linux/x64/libsherpa-onnx-c-api.so",
+          "/usr/lib/sotto/libonnxruntime.so": ".tauri-native/linux/x64/libonnxruntime.so",
+          "/usr/lib/sotto/libsotto-gigaam-runtime.so": ".tauri-native/gigaam/libsotto-gigaam-runtime.so",
+          "/usr/share/doc/sotto/GIGAAM-RUNTIME-LICENSE.txt": ".tauri-native/gigaam/GIGAAM-RUNTIME-LICENSE.txt"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/lib/libsherpa-onnx-c-api.so": ".tauri-native/linux/x64/libsherpa-onnx-c-api.so",
+          "/usr/lib/libonnxruntime.so": ".tauri-native/linux/x64/libonnxruntime.so",
+          "/usr/lib/sotto/libsotto-gigaam-runtime.so": ".tauri-native/gigaam/libsotto-gigaam-runtime.so",
+          "/usr/share/doc/sotto/GIGAAM-RUNTIME-LICENSE.txt": ".tauri-native/gigaam/GIGAAM-RUNTIME-LICENSE.txt"
+        }
       }
     }
   }

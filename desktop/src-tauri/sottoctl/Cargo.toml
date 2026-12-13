@@ -3,6 +3,7 @@ name = "sottoctl"
 version = "0.1.0"
 edition = "2021"
 publish = false
+build = "../build_support/sherpa.rs"
 
 # Only Tauri's build script enables the desktop runtime in the shared catalog.
 [lints.rust]

@@ -652,7 +652,7 @@ fn dictation_language_follows_model_constraints_except_for_cloud_and_explicit_ch
     ] {
         assert_eq!(Profile::new(config).ok(&args)["language"], lang);
     }
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     {
         let p = Profile::new(
             json!({"ui_language":"en","model":"gigaam-v3","text_formatting":{"normalize_dimensions":true}}),

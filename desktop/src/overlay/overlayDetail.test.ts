@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { overlayDetail, recordingClock } from "./overlayDetail";
 
 const base = {
+    destination: "paste" as const,
     pastedLength: null as number | null,
     polishingMs: 0,
     errorText: "",
@@ -56,6 +57,15 @@ describe("overlayDetail", () => {
         const detail = overlayDetail({ ...base, state: "pasted", pastedLength: null });
         expect(detail.kind).toBe("text");
         expect("text" in detail && detail.text.length).toBeGreaterThan(0);
+    });
+
+    it.each([
+        ["clipboard", "Текст скопирован в буфер"],
+        ["history", "Текст сохранён в истории"],
+        [null, "Готово"],
+    ] as const)("не объявляет вставку для %s", (destination, text) => {
+        expect(overlayDetail({ ...base, state: "pasted", destination, pastedLength: 42, aiProblem: "LLM" }))
+            .toEqual({ kind: "text", text, warning: "LLM" });
     });
 
     it("нулевая длина — это ноль, а не «неизвестно»", () => {

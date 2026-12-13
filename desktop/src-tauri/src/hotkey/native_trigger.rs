@@ -6,6 +6,7 @@
 //!   (no `WH_KEYBOARD_LL`), lazy `WH_MOUSE_LL` only for extra mouse buttons so
 //!   Mouse4/Mouse5 clicks do not navigate Back/Forward in browsers.
 //! - macOS: `CGEventTap` gated on Accessibility permission.
+//! - X11: XInput2 for right modifiers and passive grabs for extra buttons.
 //! - Other platforms: rejected cleanly.
 
 use std::sync::{LazyLock, Mutex};
@@ -14,7 +15,7 @@ use tauri::AppHandle;
 
 use crate::state::AppState;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use super::{capturing, hotkey_do_stop};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,12 +43,12 @@ impl NativeTrigger {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
     pub const fn is_mouse(self) -> bool {
         matches!(self, Self::MouseMiddle | Self::Mouse4 | Self::Mouse5)
     }
 
-    pub const fn supported_on_current_platform(self) -> bool {
+    pub fn supported_on_current_platform(self) -> bool {
         #[cfg(windows)]
         {
             !matches!(self, Self::RightCmd)
@@ -57,7 +58,11 @@ impl NativeTrigger {
             let _ = self;
             true
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        {
+            !crate::linux_input::wayland() && !matches!(self, Self::RightCmd)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = self;
             false
@@ -66,7 +71,7 @@ impl NativeTrigger {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 pub(crate) enum TriggerEvent {
     Down,
     ChordDown,
@@ -76,7 +81,7 @@ pub(crate) enum TriggerEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 pub(crate) enum TriggerAction {
     Toggle,
     Start,
@@ -90,17 +95,17 @@ pub(crate) enum TriggerAction {
 /// no other modifier was held and no key or mouse button was pressed during
 /// the hold. Push-to-talk starts on down and stops on up for both.
 #[derive(Debug, Clone)]
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 pub(crate) struct TriggerStateMachine {
     trigger: NativeTrigger,
     down: bool,
     chord_dirty: bool,
     holding: bool,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     session: Option<u64>,
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
 impl TriggerStateMachine {
     pub(crate) fn new(trigger: NativeTrigger) -> Self {
         Self {
@@ -108,7 +113,7 @@ impl TriggerStateMachine {
             down: false,
             chord_dirty: false,
             holding: false,
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             session: None,
         }
     }
@@ -163,7 +168,7 @@ impl TriggerStateMachine {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn dispatch_action(
     app: &AppHandle,
     state: &AppState,
@@ -201,7 +206,7 @@ fn dispatch_action(
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn handle_trigger_event(
     machine: &mut TriggerStateMachine,
     app: &AppHandle,
@@ -304,22 +309,63 @@ fn process_events(
 
 struct ActiveListener {
     trigger: NativeTrigger,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    retired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     stop: Box<dyn FnOnce() + Send>,
 }
 
 impl ActiveListener {
+    fn running(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return !self.retired.load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
     fn stop(self) {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         (self.stop)();
     }
 }
 
 static ACTIVE: LazyLock<Mutex<Option<ActiveListener>>> = LazyLock::new(|| Mutex::new(None));
 
+#[cfg(target_os = "linux")]
+pub(super) fn listener_failed() -> bool {
+    crate::mutex_recover::lock(&ACTIVE)
+        .as_ref()
+        .is_some_and(|listener| !listener.running())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn forget_failed_listener() {
+    let retired = crate::mutex_recover::lock(&ACTIVE).take_if(|l| !l.running());
+    if let Some(listener) = retired {
+        listener.stop();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn listener_exit_is_local_to_its_registration() {
+    let listener = || ActiveListener {
+        trigger: NativeTrigger::RightCtrl,
+        retired: std::sync::Arc::default(),
+        stop: Box::new(|| {}),
+    };
+    let old = listener();
+    let replacement = listener();
+    old.retired
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert!(!old.running());
+    assert!(replacement.running());
+}
+
 pub fn active_trigger() -> Option<NativeTrigger> {
     crate::mutex_recover::lock(&ACTIVE)
         .as_ref()
+        .filter(|listener| listener.running())
         .map(|listener| listener.trigger)
 }
 
@@ -346,7 +392,7 @@ pub(super) fn replace_listener(
     if !force
         && guard
             .as_ref()
-            .is_some_and(|active| active.trigger == trigger)
+            .is_some_and(|active| active.trigger == trigger && active.running())
     {
         return Ok(());
     }
@@ -362,6 +408,10 @@ pub(super) fn replace_listener(
 }
 
 pub(crate) fn unsupported_message(trigger: NativeTrigger) -> String {
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        return crate::ui_text::t("Wayland требует сочетание клавиш.");
+    }
     if matches!(trigger, NativeTrigger::RightCmd) {
         crate::ui_text::t("Right Command доступен только на macOS.")
     } else {
@@ -1431,7 +1481,11 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[path = "native_trigger/linux.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::*;
 

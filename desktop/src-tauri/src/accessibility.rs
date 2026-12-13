@@ -30,8 +30,7 @@ pub fn is_accessibility_granted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
-/// Non-macOS stub: accessibility is always "granted" because there's no
-/// equivalent permission model on Windows/Linux for enigo keystroke injection.
+/// Only macOS uses Accessibility. Wayland has its own keyboard portal grant.
 #[cfg(not(target_os = "macos"))]
 pub fn is_accessibility_granted() -> bool {
     true

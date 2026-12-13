@@ -5,12 +5,12 @@ import { catalogLanguages, downloadToastCopy, fallbackModels, familySections, fi
 describe("fallback catalog platforms", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(["MacIntel", "Macintosh", "Windows NT 10.0"])("offers Sherpa on %s", (platform) => {
+  it.each(["MacIntel", "Macintosh", "Windows NT 10.0", "Linux x86_64"])("offers Sherpa on %s", (platform) => {
     vi.stubGlobal("navigator", { platform, userAgent: "" });
     expect(fallbackModels().some((model) => model.id === "gigaam-v4")).toBe(true);
   });
 
-  it.each(["Linux x86_64", ""])("keeps unsupported platforms Whisper-only: %s", (platform) => {
+  it.each(["Linux aarch64", ""])("keeps unsupported platforms Whisper-only: %s", (platform) => {
     vi.stubGlobal("navigator", { platform, userAgent: "" });
     expect(fallbackModels().every((model) => model.engine !== "sherpa-onnx")).toBe(true);
   });

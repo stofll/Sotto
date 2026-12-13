@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { Icon } from "../components/Icon";
 import { t, useLocale } from "../i18n";
 import { overlayPalette } from "./overlayPalette";
-import { overlayDetail, recordingClock } from "./overlayDetail";
+import { deliveryLabel, overlayDetail, recordingClock } from "./overlayDetail";
 import { OverlayWaveform } from "./OverlayWaveform";
 import { isOverlayBody, useOverlaySession, type OverlaySession } from "./useOverlaySession";
 import { regionOf, type Recipe, type ScenePhase } from "./overlayRecipe";
@@ -79,7 +79,7 @@ export function OverlayApp() {
               <div className="overlay-detail">
                 {state === "recording"
                   ? <OverlayWaveform key={session.dictationKey} surfaceRef={surfaceRef} circular={bead} />
-                  : bead ? <span className="overlay-bead-status" aria-label={beadLabel(state)} role="status" /> : <StateDetail session={session} />}
+                  : bead ? <span className="overlay-bead-status" aria-label={beadLabel(state, session.destination)} role="status" /> : <StateDetail session={session} />}
               </div>
               <button className="overlay-close" aria-label={closeLabel} onClick={handleClose} disabled={isClosing}>
                 <Icon name="x" size={15} />
@@ -110,7 +110,7 @@ function RecipeOverlay({ session, recipe }: { session: OverlaySession; recipe: R
   if (state === null) return null;
   const clock = recordingClock(session.recordingStartedAt, session.recordingStoppedAt, session.limitAt, now);
   const detail = overlayDetail({
-    state, pastedLength: session.pastedLength,
+    state, pastedLength: session.pastedLength, destination: session.destination,
     polishingMs: session.decodedAt === null ? 0 : now - session.decodedAt,
     errorText: session.errorText, aiProblem: session.aiProblem,
   });
@@ -123,7 +123,7 @@ function RecipeOverlay({ session, recipe }: { session: OverlaySession; recipe: R
     <Suspense fallback={<SceneFallback loading phase={scenePhase(state)} timer={clock.text} status={status}
       close={{ label: finished(state) ? t("Закрыть") : t("Отменить запись"), text: t("Отмена"), onClick: session.handleClose, disabled: session.isClosing }}/>}>
       <OverlayScene key={session.dictationKey} recipe={recipe} size={preferences.size} phase={scenePhase(state)}
-        streaming={session.streaming} notch={notch} needsText={state === "late" || (state === "pasted" && !!session.aiProblem)}
+        streaming={session.streaming} notch={notch} needsText={session.needsText}
         draft={session.previewText} draftPlaceholder={t("Говорите — текст появится здесь")}
         timer={state === "loading" ? "--:--" : clock.text} limited={clock.limited} status={status}
         figures={{
@@ -152,9 +152,9 @@ function glowMode(state: NonNullable<OverlaySession["state"]>): "listen" | "proc
   return "idle";
 }
 
-function beadLabel(state: NonNullable<OverlaySession["state"]>) {
+function beadLabel(state: NonNullable<OverlaySession["state"]>, destination: OverlaySession["destination"]) {
   if (state === "loading") return t("Подготавливаю локальную модель");
-  if (state === "pasted") return t("Текст вставлен");
+  if (state === "pasted") return deliveryLabel(destination, null);
   if (state === "late") return t("LLM ответила позже — результат в истории");
   return t("Обрабатываю");
 }
@@ -200,7 +200,7 @@ function TimerBadge({ session }: { session: OverlaySession }) {
 function StateDetail({ session }: { session: OverlaySession }) {
   const now = useNow(session.state === "done");
   const detail = overlayDetail({
-    state: session.state!, pastedLength: session.pastedLength,
+    state: session.state!, pastedLength: session.pastedLength, destination: session.destination,
     polishingMs: session.decodedAt === null ? 0 : now - session.decodedAt,
     errorText: session.errorText, aiProblem: session.aiProblem,
   });
@@ -221,7 +221,17 @@ function StateDetail({ session }: { session: OverlaySession }) {
  *  it. Both close the note: it has been acted on. */
 function LateAnswerNote({ session, text }: { session: OverlaySession; text: string }) {
   const id = session.lateEntryId;
-  const done = (request: Promise<unknown>) => void request.catch(() => {}).finally(session.handleClose);
+  const visibleEntry = useRef(id);
+  useLayoutEffect(() => {
+    visibleEntry.current = id;
+    return () => { visibleEntry.current = null; };
+  }, [id]);
+  const done = (request: Promise<unknown>) => {
+    // A history reply can arrive after this note has been replaced by a recording.
+    void request.then(() => {
+      if (id !== null && visibleEntry.current === id) session.handleClose();
+    }).catch(() => {});
+  };
   return <div className="overlay-late">
     <Hint asChild ifClipped text={text}><div className="overlay-text">{text}</div></Hint>
     <div className="overlay-late__actions">
