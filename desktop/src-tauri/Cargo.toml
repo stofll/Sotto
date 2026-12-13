@@ -43,25 +43,7 @@ tauri-plugin-single-instance = "2.4.5"
 # publisher" is only cured by Authenticode.
 # Windows updates use the signed setup executable; ZIP extraction is unused.
 tauri-plugin-updater = { version = "2.14.0", default-features = false, features = ["rustls-tls", "system-proxy"] }
-# Synthesizes the paste keystroke on macOS and Linux. Windows does not use it
-# for the keystroke — `windows_util::send_ctrl_v_sendinput` sends the raw VK
-# instead, see `clipboard.rs` — though the crate is an unconditional dependency
-# and still builds and links there, where a test double implements its
-# `Keyboard` trait.
-#
-# Upstream's default feature set, deliberately. 0.3 pinned `features = ["xdo"]`
-# with defaults off, which decided nothing: `xdo` was an empty marker feature
-# and `default` was `["xdo"]`, so the two resolved identically. The feature
-# still exists in 0.6 and could have been carried forward. The reason not to is
-# that it selects the Linux X11 backend, upstream moved that default to `x11rb`
-# in 0.5 calling it the more reliable of the two, and we have no grounds to
-# overrule them: Linux ships no artifact (docs/platforms.md), so this path is
-# only ever built in CI. Pinning either backend would mean maintaining an
-# opinion about a platform we do not ship. On the bundles that do ship, the
-# defaults add no dependency at all — `x11rb`, `nom` and `xkbcommon` are gated
-# to unix-not-macos.
-#
-# 0.4 raised enigo's MSRV to 1.85; the pinned Rust toolchain satisfies it.
+# macOS paste and keyboard test doubles. Linux uses XTest or a desktop portal.
 enigo = "0.6"
 log = "0.4"
 # Base (CPU) dependency, with no GPU backend. The backends are opt-in via
@@ -127,11 +109,23 @@ windows = { version = "0.61", features = [
     "Win32_System_Variant",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.18.4"
+gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
+x11rb = { version = "0.13.2", features = ["xinput", "xtest"] }
+zbus = "5.19.0"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 libloading = "0.8.9"
+
+# The Linux static archives crash in ONNX Runtime's std::regex initialization.
+# Keep the C++ implementations in separate, version-matched shared objects.
+[target.x86_64-unknown-linux-gnu.dependencies]
+libloading = "0.8.9"
+sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Embed Sherpa and ONNX Runtime in the app — the crate's default `static`. No

@@ -1,4 +1,4 @@
-name: Experimental Linux packages
+name: Linux packages
 
 on:
   workflow_call:
@@ -20,6 +20,16 @@ on:
       - "desktop/src-tauri/tauri.linux.conf.json"
       - "desktop/src-tauri/Cargo.toml"
       - "desktop/src-tauri/Cargo.lock"
+      - "desktop/src-tauri/build.rs"
+      - "desktop/src-tauri/build_support/sherpa.rs"
+      - "desktop/src-tauri/native/gigaam/**"
+      - "desktop/src-tauri/src/sherpa/gigaam.rs"
+      - "scripts/build-gigaam-runtime.mjs"
+      - "scripts/fetch-sherpa-runtime.sh"
+      - "scripts/native-components.json"
+      - "scripts/sherpa-runtime.lock"
+      - "scripts/verified-tauri.mjs"
+      - "scripts/check-linux-native-libs.sh"
       - "scripts/smoke-linux-package.sh"
       - "scripts/check-build-paths.py"
 
@@ -48,7 +58,16 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libudev-dev libxdo-dev libxkbcommon-dev libclang-dev patchelf
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-layer-shell-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libudev-dev libxdo-dev libxkbcommon-dev libclang-dev patchelf
+      # Ubuntu 22.04 ships CMake 3.22. The adapter needs LINK_LIBRARY (3.24+).
+      - name: Prepare CMake for the GigaAM adapter
+        working-directory: ${{ runner.temp }}
+        run: |
+          file=cmake-3.31.10-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 -o "$file" "https://github.com/Kitware/CMake/releases/download/v3.31.10/$file"
+          echo "3cb3dd247b6a1de2d0f4b20c6fd4326c9024e894cebc9dc8699758887e566ca7  $file" | sha256sum -c -
+          tar -xzf "$file"
+          echo "$PWD/${file%.tar.gz}/bin" >> "$GITHUB_PATH"
       - name: Build CPU packages
         working-directory: desktop
         env:
@@ -63,6 +82,7 @@ jobs:
           export CXXFLAGS="${CXXFLAGS:-} $prefix_maps"
           pnpm tauri build --ci --bundles deb,appimage -- --locked
           python3 ../scripts/check-build-paths.py src-tauri/target/release/Sotto
+          python3 ../scripts/check-build-paths.py src-tauri/target/release/libsotto-gigaam-runtime.so
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sotto-linux-x86_64
@@ -99,12 +119,20 @@ jobs:
           package=$(dpkg-deb -f packages/deb/*.deb Package)
           binary=$(dpkg-query -L "$package" | sed -n '/^\/usr\/bin\/[^/]*$/p')
           test -x "$binary"
+          bash scripts/check-linux-native-libs.sh /usr
           bash scripts/smoke-linux-package.sh "$binary"
           sudo apt-get remove -y "$package"
           test ! -e "$binary"
+          test ! -e /usr/lib/sotto/libsotto-gigaam-runtime.so
+          test ! -e /usr/lib/sotto/libsherpa-onnx-c-api.so
+          test ! -e /usr/lib/sotto/libonnxruntime.so
       - name: Launch the AppImage without FUSE
         if: matrix.format == 'appimage'
         run: |
           sudo apt-get install -y --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libasound2t64 libfontconfig1 fonts-dejavu-core libfribidi0 libharfbuzz0b
-          chmod +x packages/appimage/*.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/smoke-linux-package.sh packages/appimage/*.AppImage
+          images=(packages/appimage/*.AppImage)
+          test "${#images[@]}" -eq 1
+          chmod +x "${images[0]}"
+          "${images[0]}" --appimage-extract >/dev/null
+          bash scripts/check-linux-native-libs.sh "$PWD/squashfs-root/usr"
+          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/smoke-linux-package.sh "${images[0]}"

@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,8 +13,9 @@ if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('GigaAM runtime needs a pi
 
 const windows = process.platform === 'win32';
 const target = process.env.TARGET;
-if (target !== (windows ? 'x86_64-pc-windows-msvc' : 'aarch64-apple-darwin')
-    || (!windows && process.platform !== 'darwin')) {
+const linux = process.platform === 'linux';
+const targets = { win32: 'x86_64-pc-windows-msvc', darwin: 'aarch64-apple-darwin', linux: 'x86_64-unknown-linux-gnu' };
+if (!target || target !== targets[process.platform]) {
   throw new Error(`Unsupported GigaAM runtime build for ${process.platform}/${target}`);
 }
 
@@ -23,7 +24,8 @@ const profile = resolve(process.env.OUT_DIR, '../../..');
 const cache = join(dirname(profile), 'gigaam-runtime');
 const source = join(cache, 'sherpa-onnx');
 const build = join(cache, 'build');
-const filename = windows ? 'sotto-gigaam-runtime.dll' : 'libsotto-gigaam-runtime.dylib';
+const filename = windows ? 'sotto-gigaam-runtime.dll'
+  : linux ? 'libsotto-gigaam-runtime.so' : 'libsotto-gigaam-runtime.dylib';
 
 function git(args, capture = false) {
   return execFileSync('git', ['-C', source, ...args], {
@@ -50,10 +52,8 @@ if (windows) delete env.CMAKE_GENERATOR;
 const cmake = (args) => execFileSync('cmake', args, { stdio: 'inherit', env });
 cmake([
   '-S', source, '-B', build,
-  ...(windows ? ['-A', 'x64'] : [
-    '-DCMAKE_OSX_ARCHITECTURES=arm64',
-    '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
-  ]),
+  ...(windows ? ['-A', 'x64'] : ['-DCMAKE_POSITION_INDEPENDENT_CODE=ON']),
+  ...(process.platform === 'darwin' ? ['-DCMAKE_OSX_ARCHITECTURES=arm64'] : []),
   `-DCMAKE_PROJECT_INCLUDE=${join(crate, 'native/gigaam/target.cmake')}`,
   '-DCMAKE_BUILD_TYPE=Release',
   `-DBUILD_SHARED_LIBS=${windows ? 'ON' : 'OFF'}`,
@@ -66,13 +66,22 @@ cmake([
   '-DSHERPA_ONNX_ENABLE_C_API=OFF',
   '-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF',
 ]);
-cmake(['--build', build, '--config', 'Release', '--target', 'sotto-gigaam-runtime', '--parallel', '8']);
+cmake(['--build', build, '--config', 'Release', '--target', 'sotto-gigaam-runtime', '--parallel', linux ? '3' : '8']);
 
 function stageFile(bytes, filename, directories) {
   for (const dir of directories) {
     mkdirSync(dir, { recursive: true });
     const dest = join(dir, filename);
-    if (!existsSync(dest) || !bytes.equals(readFileSync(dest))) writeFileSync(dest, bytes);
+    if (!existsSync(dest) || !bytes.equals(readFileSync(dest))) {
+      // A test or dev process can still have the previous ELF file mapped.
+      if (linux) {
+        const temporary = `${dest}.${process.pid}.tmp`;
+        writeFileSync(temporary, bytes, { flag: 'wx' });
+        renameSync(temporary, dest);
+      } else {
+        writeFileSync(dest, bytes);
+      }
+    }
     console.log(`cargo:rerun-if-changed=${dest}`);
   }
 }
@@ -80,7 +89,7 @@ function stageFile(bytes, filename, directories) {
 function onnxNotice(filename, sha256) {
   if (windows) return readFileSync(join(build, '_deps/onnxruntime-src', filename), 'utf8');
 
-  // The static macOS archive omits notices. Use the source revision of ONNX Runtime 1.28.2.
+  // The static archives omit notices. Use the source revision of ONNX Runtime 1.28.2.
   const revision = '33ca9628233dc8f002435e868d4c2e9f82766ca1';
   const path = join(cache, `onnxruntime-${revision}-${filename}`);
   const url = `https://raw.githubusercontent.com/csukuangfj/onnxruntime/${revision}/${filename}`;
@@ -117,6 +126,17 @@ const notices = [
   onnxNotice('LICENSE', '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c'),
   onnxNotice('ThirdPartyNotices.txt', '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2'),
 ].join('\n\n');
+
+if (linux) {
+  const libraries = process.env.SHERPA_ONNX_LIB_DIR;
+  const staging = join(crate, '.tauri-native/linux/x64');
+  for (const name of ['libsherpa-onnx-c-api.so', 'libonnxruntime.so']) {
+    // Restore profile copies even when a warm Cargo cache lacks the shared objects.
+    stageFile(readFileSync(join(libraries, name)), name, [
+      staging, profile, join(profile, 'deps'), join(profile, 'examples'),
+    ]);
+  }
+}
 
 const staging = join(crate, '.tauri-native/gigaam');
 stageFile(readFileSync(join(build, 'sotto', filename)), filename, [

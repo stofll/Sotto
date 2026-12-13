@@ -3,13 +3,11 @@
 //! images, so other formats — HTML, copied files — are not kept: text stays
 //! as plain text, anything unreadable is cleared after the paste.
 //!
-//! Known gaps, tracked separately because Linux is experimental: the reads
-//! run on the thread `run_delivery` picks (the main thread off Windows),
-//! which the plugin warns can freeze on content copied from our own WebView,
-//! and a failed read is indistinguishable from an empty clipboard here. There
+//! Reads run on the delivery worker so the main loop can service clipboard
+//! requests. A failed read is indistinguishable from an empty clipboard. There
 //! is no change counter either, so ownership is judged by the text: a copy of
 //! exactly the dictated text made before the restore counts as Sotto's, and
-//! nothing re-checks the clipboard just before it is written.
+//! a change may race the final read before a write.
 
 // Compiled into the tests on every platform so the Linux path cannot rot
 // unnoticed; only Linux calls it.
@@ -84,12 +82,10 @@ impl super::Session for Plugin {
         })
     }
 
-    /// `expected` is not checked here; see the module notes.
-    fn replace_with_text(
-        &mut self,
-        text: &str,
-        _expected: &Text,
-    ) -> Result<Text, WriteError<Text>> {
+    fn replace_with_text(&mut self, text: &str, expected: &Text) -> Result<Text, WriteError<Text>> {
+        if self.stamp().0 != expected.0 {
+            return Err(WriteError::Changed);
+        }
         match crate::clipboard::copy_to_clipboard(&self.0, text) {
             Ok(()) => Ok(Text(Some(text.to_string()))),
             Err(error) => Err(WriteError::Failed {
@@ -102,8 +98,11 @@ impl super::Session for Plugin {
     fn replace_with(
         &mut self,
         snapshot: &Snapshot,
-        _expected: &Text,
+        expected: &Text,
     ) -> Result<Text, WriteError<Text>> {
+        if &self.stamp() != expected {
+            return Err(WriteError::Changed);
+        }
         let clipboard = self.0.clipboard();
         let written = match snapshot {
             Snapshot::Empty => clipboard.clear(),

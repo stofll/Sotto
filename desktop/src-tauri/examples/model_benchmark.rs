@@ -546,16 +546,12 @@ mod tests {
         assert!(validate(&[fixture]).is_err());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn benchmark_revision_changes_when_gigaam_runtime_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("model_benchmark");
-        let library = dir.path().join(if cfg!(windows) {
-            "sotto-gigaam-runtime.dll"
-        } else {
-            "libsotto-gigaam-runtime.dylib"
-        });
+        let library = sherpa::gigaam_runtime_path(&executable).unwrap();
         std::fs::write(&executable, b"unchanged benchmark").unwrap();
         std::fs::write(&library, b"first adapter build").unwrap();
         let original = speech_eval::code_revision(&executable).unwrap();
@@ -586,7 +582,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn streaming_models_share_english_but_parakeet_rejects_russian() {
         let options = parse(&[

@@ -114,6 +114,10 @@ export function install(seed: any = {}) {
         persist(); return structuredClone(state.config);
       case 'list_models': return structuredClone(state.models);
       case 'list_microphones': return [{ id: 'test-mic', name: 'Synthetic microphone' }];
+      case 'set_wayland_paste':
+        state.runtime.linux_input.paste_granted = args.enabled;
+        await emit('linux-input-changed');
+        return null;
       case 'get_runtime_status': return structuredClone(state.runtime);
       case 'get_stats': return structuredClone(state.stats);
       case 'list_history': {

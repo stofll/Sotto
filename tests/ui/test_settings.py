@@ -35,6 +35,63 @@ def test_preferences_persist(app, page, label, field, initial):
     )
 
 
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_wayland_keyboard_permission_is_explicit_and_retryable(
+    app, page, locale, theme
+):
+    ui = app(
+        config={"ui_language": locale, "theme": theme},
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": "Portal F9",
+                "shortcut_failed": False,
+                "paste_granted": False,
+            },
+        },
+        responses={"set_wayland_paste": [{"error": "Dialog cancelled"}]},
+    )
+    expect(page.get_by_text("Portal F9", exact=True)).to_be_visible()
+    allow = "Разрешить вставку Wayland" if locale == "ru" else "Allow Wayland paste"
+    revoke = (
+        "Отключить вставку Wayland" if locale == "ru" else "Disconnect Wayland paste"
+    )
+    button = page.get_by_role("button", name=allow)
+    expect(button).to_be_visible()
+    assert not ui.calls("set_wayland_paste")
+    button.focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("Dialog cancelled")).to_be_visible()
+    button.click()
+    expect(page.get_by_text("Dialog cancelled")).to_have_count(0)
+    page.get_by_role("button", name=revoke).click()
+    expect(button).to_be_visible()
+    assert [call["args"]["enabled"] for call in ui.calls("set_wayland_paste")] == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_wayland_shortcut_fallback_does_not_replace_the_saved_preference(app, page):
+    ui = app(
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": None,
+                "shortcut_failed": True,
+                "paste_granted": False,
+            },
+        },
+    )
+    expect(page.get_by_text("Sotto --toggle-dictation", exact=False)).to_be_visible()
+    page.get_by_role("button", name="Повторить", exact=True).click()
+    ui.saved("hotkey", ui.state()["config"]["hotkey"])
+
+
 def test_paste_options_depend_on_auto_paste(app, page):
     ui = app()
     page.get_by_text("Дополнительно", exact=True).click()

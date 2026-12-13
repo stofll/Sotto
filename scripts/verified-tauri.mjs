@@ -38,6 +38,9 @@ if (args[0] === 'dev' || args[0] === 'build') {
   } else if (process.platform === 'darwin' && process.arch === 'arm64') {
     command = 'sh';
     fetchArgs = [repoFile('./fetch-sherpa-runtime.sh'), 'osx-arm64-static'];
+  } else if (process.platform === 'linux' && process.arch === 'x64') {
+    command = 'sh';
+    fetchArgs = [repoFile('./fetch-sherpa-runtime.sh'), 'linux-x64-shared'];
   } else if (process.platform !== 'linux') {
     console.error(`No verified Sherpa runtime is pinned for ${process.platform}/${process.arch}`);
     process.exit(1);

@@ -120,7 +120,7 @@ export default function Onboarding(props: OnboardingProps) {
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
   // A fresh installation has no speech language yet; the interface language is
   // the best guess of what the user will dictate.
-  const choices = onboardingModels(models, config.language?.trim() || locale, runtime?.os, config.model);
+  const choices = onboardingModels(models, config.language?.trim() || locale, config.model);
   // The choice shows and counts at once; its write may still be queued when
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);
@@ -359,7 +359,7 @@ export default function Onboarding(props: OnboardingProps) {
         {insufficient && <p className="inline-error" role="alert">{downloadSpaceText(disk)}</p>}
       </>}
       {step === 2 && <div className="card-stack">
-        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay recordingMode={config.recording_mode} hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented hotkey={config.hotkey} value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
+        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay linuxInput={runtime?.linux_input} recordingMode={config.recording_mode} hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented hotkey={config.hotkey} value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
         <Card pad="rows"><span className="set-label">{t("Микрофон")}</span>{microphonesLoading ? <span role="status">{t("Загрузка…")}</span>
           : <MicPicker microphone={config.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}<p>{t("Проверьте микрофон сейчас, чтобы получить системное разрешение до первой диктовки.")}</p></Card>
         {runtime?.os === "macos" && <AccessibilityNotice/>}

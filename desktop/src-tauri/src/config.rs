@@ -107,7 +107,7 @@ pub fn load_hotkey(app: &AppHandle) -> Result<String, String> {
 /// Read the hotkey out of an already-loaded `Config`, falling back to the
 /// default when the key is absent. Extracted from [`load_hotkey`] so the
 /// fallback is testable without an `AppHandle`.
-fn hotkey_from(config: &Config) -> String {
+pub(crate) fn hotkey_from(config: &Config) -> String {
     config
         .get_string("hotkey")
         .unwrap_or_else(|| DEFAULT_HOTKEY.to_string())
@@ -644,6 +644,13 @@ pub(crate) async fn save_config(
     replacement_baseline: Option<ReplacementBaseline>,
 ) -> Result<Value, String> {
     let state = state.inner().clone();
+    #[cfg(target_os = "linux")]
+    let prepared = match patch.get("hotkey") {
+        Some(value) => {
+            crate::linux_input::prepare(value.as_str().unwrap_or(DEFAULT_HOTKEY)).await?
+        }
+        None => None,
+    };
     // Neither disk I/O nor waiting for a writer/native menu may block the UI
     // thread or an async runtime worker.
     tauri::async_runtime::spawn_blocking(move || {
@@ -655,6 +662,8 @@ pub(crate) async fn save_config(
                 path,
                 patch,
                 replacement_baseline.as_ref(),
+                #[cfg(target_os = "linux")]
+                prepared,
             )
         })
     })
@@ -669,6 +678,7 @@ fn save_config_locked(
     path: &Path,
     patch: Value,
     replacement_baseline: Option<&ReplacementBaseline>,
+    #[cfg(target_os = "linux")] prepared: Option<crate::linux_input::Prepared>,
 ) -> Result<Value, String> {
     let device_before = resolve_device(current_config.as_value());
     let cloud_before = cloud_pipeline(current_config.as_value());
@@ -697,10 +707,28 @@ fn save_config_locked(
         &patch,
         replacement_baseline,
         check_loaded_model,
-        |old, new| crate::hotkey::re_register_with_rollback(app, state, old, new),
+        |old, new| {
+            #[cfg(target_os = "linux")]
+            if crate::linux_input::wayland() {
+                return Ok(match prepared {
+                    Some(binding) => crate::linux_input::install(app, binding),
+                    None => crate::linux_input::reuse(new)?,
+                });
+            }
+            crate::hotkey::re_register_with_rollback(app, state, old, new)
+        },
     )?
     .as_value()
     .clone();
+    #[cfg(target_os = "linux")]
+    {
+        if patch.get("hotkey").is_some() {
+            crate::linux_input::changed(app, false);
+        }
+        if saved["auto_paste"] == false {
+            crate::linux_input::disable_paste(app);
+        }
+    }
     let device_after = resolve_device(&saved);
     let cloud_after = cloud_pipeline(&saved);
     if cloud_before != cloud_after {
@@ -1708,15 +1736,14 @@ mod tests {
         assert_eq!(on_disk.as_value(), &returned);
     }
 
-    // GigaAM is in the Sherpa catalog on both supported desktop platforms.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn validate_refuses_a_russian_only_model_in_another_language() {
         let bad = json!({ "model": "gigaam-v3", "language": "en" });
         assert!(validate(&bad).is_err());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn validate_allows_the_languages_a_russian_only_model_can_serve() {
         for language in ["ru", "auto"] {
@@ -1952,7 +1979,7 @@ mod tests {
             "en"
         );
         assert_eq!(effective_language(&json!({"model": "small.en"})), "en");
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(sotto_sherpa)]
         {
             assert_eq!(
                 effective_language(&json!({"ui_language": "en", "model": "gigaam-v3"})),

@@ -121,7 +121,7 @@ Get the latest version from [Releases](https://github.com/stofll/Sotto/releases/
 | **Windows x64** | Run the `.exe` installer, or unpack the [portable ZIP](docs/portable.md) and launch `Sotto.exe`. |
 | **macOS · Apple Silicon** | Open the `.dmg` and drag Sotto into Applications. Grant microphone and Accessibility permissions when prompted. |
 
-Windows and macOS are supported platforms. Linux is an experimental build target; full functionality is not guaranteed. See [platform support](docs/platforms.md) for architecture details and limitations.
+Sotto supports Windows, macOS and Linux x86_64. On Wayland, global shortcuts and automatic paste depend on desktop permissions. See [platform support](docs/platforms.md) for architecture details and limitations.
 
 Builds currently lack a publisher certificate, so Windows or macOS may warn on first launch.
 

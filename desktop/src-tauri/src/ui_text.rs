@@ -115,6 +115,20 @@ fn translate(key: &str, locale: u8) -> &str {
 fn en(key: &str) -> Option<&'static str> {
     Some(match key {
         "Выход" => "Quit",
+        "Отменить диктовку" => "Cancel dictation",
+        "Идёт запись" => "Recording",
+        "Запись завершена" => "Recording stopped",
+        "Микрофон недоступен. Проверьте вход PipeWire или PulseAudio и выберите микрофон в настройках." => "Microphone unavailable. Check your PipeWire or PulseAudio input and choose a microphone in Settings.",
+        "Диктовка Sotto" => "Sotto dictation",
+        "Начать или завершить диктовку" => "Start or stop dictation",
+        "Wayland требует сочетание клавиш." => "Choose a keyboard shortcut on Wayland.",
+        "Wayland не назначил сочетание. Проверьте разрешение или настройте команду Sotto --toggle-dictation в системе." => "Wayland did not assign a shortcut. Check permissions or bind Sotto --toggle-dictation in system settings.",
+        "Wayland не разрешил автоматическую вставку. Скопируйте текст из истории или повторите запрос." => "Wayland did not grant automatic paste. Copy from History or try again.",
+        "Разрешите вставку Wayland в настройках Sotto или вставьте текст вручную." => "Allow Wayland paste in Sotto settings or paste manually.",
+        "Буфер обмена изменился. Вставка отменена." => "The clipboard changed. Paste was cancelled.",
+        "Отпустите клавиши и вставьте текст вручную." => "Release the keys and paste manually.",
+        "Активное окно изменилось. Вставьте текст вручную." => "The active window changed. Paste manually.",
+
         "Не выбран провайдер." => "No provider selected.",
         "LLM не вернула результат." => "The LLM returned nothing.",
         "Вставьте текст для обработки." => "Paste some text to process.",

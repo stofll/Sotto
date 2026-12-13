@@ -264,6 +264,13 @@ impl Dispatcher {
             .as_ref()
             .map(|cfg| crate::clipboard::DeliveryOptions::from_config(cfg.as_value()))
             .unwrap_or_default();
+        // Without Wayland keyboard permission, use the existing copy/history
+        // policy. Do not claim a paste or ask for control over a focused app.
+        #[cfg(target_os = "linux")]
+        let delivery = crate::clipboard::DeliveryOptions {
+            auto_paste: delivery.auto_paste && crate::linux_input::can_paste(),
+            ..delivery
+        };
         let entry_id = if delivery.waits_for_history() {
             // The history may be the only copy of this text: deliver it only
             // once the write is known, so a failure can say where the text is.

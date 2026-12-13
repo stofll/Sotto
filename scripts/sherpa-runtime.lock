@@ -13,5 +13,6 @@
 
 version 1.13.8
 
+linux-x64-shared sherpa-onnx-v1.13.8-linux-x64-shared-lib.tar.bz2 3892d184be41027e18165e67f549cd4e4cdd8dcd73ac5579e97afd55e14e30b6
 win-x64-shared sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2 b8eedf41bd6d3779218887b48367bb7a3ece5aaa7667f01f69ee823a12b0a9e7
 osx-arm64-static sherpa-onnx-v1.13.8-osx-arm64-static-lib.tar.bz2 9091bf160dc7fdacedbc906b212badf53c2993f4e5277a0e03998e96c31d60da

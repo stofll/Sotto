@@ -107,7 +107,7 @@ function pageFor(tab: TabId, data: {
     return <DataLoadingState failed={data.startup[resource] === "error"} onRetry={() => data.onRetryStartup(resource)}/>;
   }
   switch (tab) {
-    case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} onConfigChanged={data.onConfigChanged}/>;
+    case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} linuxInput={data.runtime?.linux_input} onConfigChanged={data.onConfigChanged}/>;
     case "models": return <ModelsPage models={data.models} config={data.config} onConfigChanged={data.onConfigChanged} onModelsChanged={data.onModelsChanged}/>;
     case "text": return <TextPageLoader config={data.config} onConfigChanged={data.onConfigChanged} previewDraft={data.textPreviewDraft} onPreviewDraftChange={data.onTextPreviewDraftChange}/>;
     case "ai": return <AiPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onNavigate={(t) => data.onNavigate(t)}/>;
@@ -393,6 +393,7 @@ export function MainWindow() {
     }));
     const refreshModels = () => { void loadModels(); };
     const refreshRuntime = () => { void loadRuntime(); };
+    unlisteners.push(subscribe<unknown>("linux-input-changed", refreshRuntime));
     unlisteners.push(subscribe<unknown>("model-ready", () => {
       if (mounted) setDownloadProgress(null);
       refreshModels();

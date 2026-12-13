@@ -305,7 +305,9 @@ So instead of a flag, the release build moves the target directory itself: whisp
 
 `scripts/build-installer.sh` sets `CARGO_TARGET_DIR` to `<repo drive>:/sotto-build`; override with `SOTTO_BUILD_DIR`. The bundle therefore lands in `$CARGO_TARGET_DIR/release/bundle/nsis`, **not** under `desktop/src-tauri`.
 
-The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/pnpm-lock.yaml`. Cargo builds the GigaAM Multilingual v2 adapter for Windows x64 and macOS arm64. Windows packages it beside the executable, and macOS signs it in `Sotto.app/Contents/Frameworks`. The release SBOM includes `native-components.json` with archive SHA-256 pins, the GigaAM adapter's Sherpa source revision, the vendored Whisper source version and each platform's ONNX Runtime version. Review it alongside the Cargo and runtime locks when updating native dependencies.
+The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/pnpm-lock.yaml`. Cargo builds the GigaAM Multilingual v2 adapter for Windows x64, macOS arm64 and Linux x86_64. Windows packages it beside the executable and macOS signs it in `Sotto.app/Contents/Frameworks`. Both Linux formats ship the adapter under `usr/lib/sotto` and the runtime notices under `usr/share/doc/sotto`.
+
+The release SBOM includes `native-components.json` with archive SHA-256 pins, the GigaAM adapter's Sherpa source revision, the vendored Whisper source version and each platform's ONNX Runtime version. Review it alongside the Cargo and runtime locks when updating native dependencies.
 
 The cost is a second build tree: a release build shares nothing with a plain `cargo build`, and the first one after this change compiles whisper.cpp from scratch.
 
@@ -343,7 +345,7 @@ The disk image script applies the [DMG artwork and icon arrangement](installer-d
 
 ### Checksum Generation
 
-The `checksums` job attaches the experimental Linux packages after both smoke tests pass. It then downloads the draft assets, finalizes the Windows updater entry and hashes every asset except the checksum list itself.
+The `checksums` job attaches the Linux packages after both smoke tests pass. It then downloads the draft assets, finalizes the Windows updater entry and hashes every asset except the checksum list itself.
 
 Hashing the release rather than the build directory is the point — it verifies what people will actually download.
 
@@ -434,7 +436,7 @@ Everything below is uploaded by CI. A missing entry means a job failed or was sk
 | `Sotto-<tag>-windows-x64-portable.zip` | `release` job, Windows — manual-update portable build |
 | `latest.json` | `release` job, then Windows setup selection in `checksums` after both builds finish |
 | `Sotto-<tag>-metadata.zip` | Three CycloneDX SBOMs, two npm license reports and the native component inventory |
-| x86_64 `.deb` and `.AppImage` | Built from the release commit, smoke-tested on Ubuntu and labeled Experimental Linux |
+| x86_64 `.deb` and `.AppImage` | Built from the release commit, smoke-tested on Ubuntu and labeled Linux x86_64 |
 | `SHA256SUMS.txt` | `checksums` job, hashed over the draft's own assets |
 
 The source archives GitHub attaches on its own appear only once the draft is published, and are not covered by `SHA256SUMS.txt`.

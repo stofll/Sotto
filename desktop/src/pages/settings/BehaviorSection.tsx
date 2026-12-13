@@ -4,13 +4,27 @@ import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";
 import { HintIcon, type ConfigChanged } from "./controls";
 import { t } from "../../i18n";
-import type { ConfigResult } from "../../bridge/types";
+import { invoke } from "../../bridge";
+import type { ConfigResult, LinuxInput } from "../../bridge/types";
 import { SoundCuePanel, SoundFeedbackControl } from "./SoundCues";
 
-export function BehaviorSection({ config, onConfigChanged }: { config: ConfigResult | null; onConfigChanged: ConfigChanged }) {
+export function BehaviorSection({ config, linuxInput, onConfigChanged }: { linuxInput?: LinuxInput; config: ConfigResult | null; onConfigChanged: ConfigChanged }) {
   const autoPaste = config?.auto_paste ?? true;
   const preserveClipboard = config?.preserve_clipboard ?? false;
   const duckOutput = config?.duck_output_while_recording ?? false;
+  const [requesting, setRequesting] = useState(false);
+  const [pasteError, setPasteError] = useState("");
+  async function setKeyboardAccess(enabled: boolean) {
+    setRequesting(true);
+    setPasteError("");
+    try {
+      await invoke("set_wayland_paste", { enabled });
+    } catch (error) {
+      setPasteError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRequesting(false);
+    }
+  }
   const [duckTest, setDuckTest] = useState<"idle" | "running" | "done" | "error">("idle");
   const [duckTestError, setDuckTestError] = useState("");
   const [tuningSounds, setTuningSounds] = useState(false);
@@ -49,6 +63,17 @@ export function BehaviorSection({ config, onConfigChanged }: { config: ConfigRes
           </label>
           <HintIcon text={t("Сразу вставлять распознанный текст в активное поле. Если выключить, текст копируется в буфер обмена, а при «Не изменять буфер обмена» остаётся только в истории.")}/>
         </span>
+        {linuxInput?.wayland && autoPaste && <>
+          <span className="label-with-hint">
+            <button type="button" className="btn btn--ghost" disabled={requesting}
+              onClick={() => void setKeyboardAccess(!linuxInput.paste_granted)}>
+              {requesting ? t("Ожидаем разрешения…") : linuxInput.paste_granted
+                ? t("Отключить вставку Wayland") : t("Разрешить вставку Wayland")}
+            </button>
+            <HintIcon text={t("Для Ctrl+V разрешите управление клавиатурой до выхода из Sotto. Экран и мышь не запрашиваются. Без разрешения вставляйте текст вручную.")}/>
+          </span>
+          {pasteError && <p className="hotkey-display__note" role="alert">{pasteError}</p>}
+        </>}
         {/* Independent of auto-paste: with it off, the setting keeps the
             text off the clipboard altogether. */}
         <span className="label-with-hint">

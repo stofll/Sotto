@@ -342,8 +342,14 @@ def test_downloaded_model_activation_failure_preserves_current_model_and_retries
     assert not ui.calls("download_model")
 
 
-def test_model_radios_keep_keyboard_focus_and_name_only_the_model(app, page):
-    ui = first_run(app, 1)
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_model_radios_keep_keyboard_focus_and_name_only_the_model(
+    app, page, locale, theme
+):
+    ui = first_run(
+        app, 1, runtime={"os": "linux"}, config={"ui_language": locale, "theme": theme}
+    )
     turbo = page.get_by_role("radio", name="Whisper turbo", exact=True)
     expect(turbo).to_be_checked()
     turbo.focus()

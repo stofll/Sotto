@@ -1,0 +1,4 @@
+{
+  global: SottoGigaamCreate; SottoGigaamDecode; SottoGigaamDestroy;
+  local: *;
+};

@@ -1,5 +1,5 @@
 //! Opt-in inference on pinned public speech with isolated, verified models.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 use sotto_lib::{model, model_download, sherpa::SherpaRecognizer};

@@ -217,9 +217,24 @@ impl AudioRecorder {
                     .to_string()
             })?,
         };
-        let supported = device
-            .default_input_config()
-            .map_err(|e| format!("default_input_config: {e}"))?;
+        let supported = device.default_input_config();
+        #[cfg(target_os = "linux")]
+        let (device, supported) = match supported {
+            Ok(config) => (device, config),
+            Err(_) if selection.is_none() => {
+                // ALSA exposes a synthetic "default" even when that PCM is
+                // missing. Only try desktop default routes, never another
+                // physical microphone in place of an explicit selection.
+                host.input_devices()
+                    .map_err(|e| format!("input_devices: {e}"))?
+                    .filter(|device| matches!(device.name().as_deref(), Ok("pipewire" | "pulse")))
+                    .find_map(|device| device.default_input_config().ok().map(|config| (device, config)))
+                    .ok_or_else(|| crate::ui_text::t("Микрофон недоступен. Проверьте вход PipeWire или PulseAudio и выберите микрофон в настройках."))?
+            }
+            Err(error) => return Err(format!("default_input_config: {error}")),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let supported = supported.map_err(|e| format!("default_input_config: {e}"))?;
         // cpal wraps sample_rate in `cpal::SampleRate(pub u32)`.
         // We extract the inner u32 everywhere it's used (preallocated
         // buffer sizing, StreamConfig, process_samples).
@@ -321,6 +336,14 @@ impl AudioRecorder {
             SampleFormat::I16 => build_converting_stream!(i16, |&s| i16_to_f32(s)),
             SampleFormat::I32 => build_converting_stream!(i32, |&s| s as f32 / 2147483648.0),
             SampleFormat::U8 => build_converting_stream!(u8, |&s| u8_to_f32(s)),
+            #[cfg(target_os = "linux")]
+            SampleFormat::I8 => build_converting_stream!(i8, |&s| s as f32 / 128.0),
+            #[cfg(target_os = "linux")]
+            SampleFormat::U16 => build_converting_stream!(u16, |&s| (s as f32 - 32768.0) / 32768.0),
+            #[cfg(target_os = "linux")]
+            SampleFormat::U32 => {
+                build_converting_stream!(u32, |&s| (s as f32 - 2147483648.0) / 2147483648.0)
+            }
             SampleFormat::F64 => build_converting_stream!(f64, |&s| s as f32),
             _ => {
                 return Err(format!(

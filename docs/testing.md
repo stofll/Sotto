@@ -27,7 +27,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-Build the frontend before Cargo checks: Tauri reads `desktop/dist`. On Windows, prepare the verified Sherpa runtime before direct Cargo commands using the steps in [Development](development.md) and [Rust CI](../.github/workflows/rust-ci.yml); plain Cargo does not run the bundling hook. Use CPU defaults unless testing the appropriate platform's GPU feature.
+Build the frontend before Cargo checks: Tauri reads `desktop/dist`. On Windows x64, macOS arm64 and Linux x86_64, prepare the verified Sherpa runtime before direct Cargo commands using the steps in [Development](development.md) and [Rust CI](../.github/workflows/rust-ci.yml); plain Cargo does not run the bundling hook. Use CPU defaults unless testing the appropriate platform's GPU feature.
 
 The [`sotto` CLI](cli.md) uses the internal Cargo target `sottoctl` to avoid overwriting the desktop executable on case-insensitive filesystems. Run `cargo test --locked -p sottoctl` for its integration tests with synthetic profiles and temporary databases. From `desktop/`, `pnpm build:cli` stages the public executable in a separate `bin` folder. PR CI runs that executable with `--version` on all three platforms.
 
@@ -61,7 +61,7 @@ Run `node --test scripts/generate-native-inventory.test.mjs` when changing nativ
 
 ## Prepared speech and real models
 
-Every PR runs deterministic tests without speech downloads, plus an explicitly selected real Whisper CPU smoke test on Windows, macOS and Linux. Windows and macOS also run the Sherpa smoke test. The ignored marker keeps network/model downloads out of an ordinary local `cargo test`; the CI commands explicitly include those tests.
+Every PR runs deterministic tests without speech downloads, plus an explicitly selected real Whisper CPU smoke test on Windows, macOS and Linux. All three also run the Sherpa smoke test. The ignored marker keeps network/model downloads out of an ordinary local `cargo test`; the CI commands explicitly include those tests.
 
 Whisper uses the repository's portable [CPU instruction baseline](RELEASE.md#cpu-instruction-baseline), including in GPU builds. CI cache keys include its configuration. When adopting or changing that baseline in an existing local build directory, run `cargo clean -p whisper-rs-sys` before rebuilding (also `cargo clean --release -p whisper-rs-sys` for release builds): Cargo does not track edits inside the CMake toolchain file. From the repository root, run `node scripts/check-ggml-baseline.mjs desktop/src-tauri/target/debug` to check the compiled debug baseline, or pass the full target directory to check all compiled profiles. Test the benchmark's argument validation with `cargo test --locked --example model_benchmark` from `desktop/src-tauri`.
 
@@ -69,9 +69,20 @@ Reproduce the model tests locally from `desktop/src-tauri` when changing capture
 
 ```bash
 cargo test --locked --test test_whisper_engine -- --ignored --nocapture
-# Windows and macOS:
 cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
 ```
+
+Linux Rust CI runs `scripts/check-linux-input.sh` with a compiled library test binary as a non-root user. It starts an isolated PulseAudio null sink, runs ten one-second capture sessions, and verifies that a GTK editor receives exactly one synthetic paste per X11 layout (US and Russian), with Enter sent only when enabled. Reproduce it from `desktop/src-tauri` after native preparation with the command in the Linux input step of [Rust CI](../.github/workflows/rust-ci.yml).
+
+For Wayland, confirm the portal's assigned shortcut, release during hold mode, refusal and retry, and cancellation before decoding. Check paste into a native Wayland editor with and without keyboard permission and after revocation. Verify that the recording overlay never takes focus.
+
+Run GNOME Shell with Mutter and KDE with KWin in separate Wayland sessions with their own D-Bus buses and matching portal backends. Test a fresh profile and a returning one. Launch the installed package directly outside a desktop launcher. Test AppImage separately with the Debian package absent. Confirm the permission dialog appears above Settings and identifies Sotto.
+
+Use a native Wayland editor. Hold the shortcut past the keyboard repeat delay for at least ten seconds. Expect one capture and one delivery. Release Ctrl before the main key as well as after it. Repeat in toggle mode, change the shortcut, and check that only the new combination works, including after a restart. Confirm denial and retry in the real permission dialogs. On GNOME check clipboard transfer through XWayland as well.
+
+On a desktop without Global Shortcuts, bind the [running-instance commands](platforms.md#wayland) and repeat the toggle and cancel checks.
+
+For Linux package checks, run `bash scripts/check-linux-native-libs.sh /usr` after installing the Debian package in an isolated environment. For AppImage, run the file with `--appimage-extract` in a fresh directory, then run the same check with the absolute path to `squashfs-root/usr`. It loads the packaged adapter and checks its API, notices and native dependencies. Verify both packages on a real desktop with a streaming model and GigaAM Multilingual v2, including cancel and retry.
 
 After changing the Parakeet unified export, run `cargo test --locked --test test_parakeet_streaming -- --ignored --nocapture`. This separate test downloads approximately 632 MB into a temporary directory, or copies weights from `SOTTO_TEST_PARAKEET_DIR` when supplied; both paths verify the catalog hashes. It checks repeated full-file recognition, chunked input, final words and reset on public English speech.
 

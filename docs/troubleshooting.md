@@ -20,7 +20,7 @@ Run the frontend and Rust checks separately from their documented working direct
 
 ## A model is missing or fails to load
 
-Check the model family, platform, cache directory, and available disk space in [Models](models.md). GigaAM v3 is available on Windows and macOS.
+Check the model family, platform, cache directory, and available disk space in [Models](models.md). GigaAM v3 is available on Windows x64, macOS arm64 and Linux x86_64.
 
 A custom Whisper file must be a compatible `.bin` model; do not rename an unrelated model to make it appear in the catalog.
 

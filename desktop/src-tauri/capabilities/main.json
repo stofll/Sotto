@@ -70,6 +70,7 @@
     "allow-term-matching",
     "allow-test-ai-prompt",
     "allow-test-paste",
+    "allow-set-wayland-paste",
     "allow-track-ui-event",
     "allow-transcribe-audio-file",
     "allow-validate-hotkey",

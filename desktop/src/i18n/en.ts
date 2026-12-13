@@ -14,6 +14,12 @@
 // tPlural picks the right one by the array's length.
 
 export const en: Record<string, string | string[]> = {
+  "Wayland не назначил сочетание. В системных настройках можно привязать Sotto --toggle-dictation.": "Wayland did not assign a shortcut. You can bind Sotto --toggle-dictation in system settings.",
+  "Не удалось назначить сочетание. Выберите другое или повторите попытку.": "Could not register the shortcut. Choose another or try again.",
+  "Ожидаем разрешения…": "Waiting for permission…",
+  "Отключить вставку Wayland": "Disconnect Wayland paste",
+  "Разрешить вставку Wayland": "Allow Wayland paste",
+  "Для Ctrl+V разрешите управление клавиатурой до выхода из Sotto. Экран и мышь не запрашиваются. Без разрешения вставляйте текст вручную.": "Allow keyboard control for Ctrl+V until Sotto quits. Sotto does not request screen or pointer access. Without permission, paste manually.",
   "Доступна новая версия Sotto {p0}": "Sotto {p0} is available",
   "Обновитесь, когда будет удобно.": "Update whenever it suits you.",
   "Закрыть уведомление": "Dismiss notification",

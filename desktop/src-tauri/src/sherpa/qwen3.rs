@@ -1,6 +1,6 @@
 //! Qwen3 stream options for the pinned multilingual export.
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub(super) fn language_name(code: &str) -> Option<&'static str> {
     Some(match code {
         "zh" => "Chinese",
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(bounded_hotwords(""), "");
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn every_catalog_language_can_be_forced_without_enabling_unsupported_languages() {
         for code in crate::model::model_languages("qwen3-asr-0.6b").unwrap() {

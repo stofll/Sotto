@@ -21,6 +21,8 @@ macOS also needs:
 
 - **Xcode Command Line Tools** (`xcode-select --install`)
 
+For Linux x86_64 (glibc), use CMake 3.24 or newer. The GigaAM adapter uses a dependency that requires `LINK_LIBRARY`. Ubuntu 22.04 ships CMake 3.22, so the [Linux packaging workflow](../.github/workflows/linux-packages.yml) verifies and uses CMake 3.31.10. Follow its dependency list for WebKitGTK, ALSA, X11, GTK Layer Shell (`libgtk-layer-shell-dev`) and packaging tools. Git, curl, bzip2 and shasum are required for native preparation.
+
 ## Run locally
 
 From the repository root:
@@ -31,9 +33,9 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-The `pnpm tauri dev` and `pnpm tauri build` commands verify the pinned Sherpa native archive before Tauri starts Cargo. On supported Windows x64 and macOS arm64 hosts, an invalid archive stops the build; a direct Cargo invocation instead requires the verified `SHERPA_ONNX_LIB_DIR` setup below.
+The `pnpm tauri dev` and `pnpm tauri build` commands verify the pinned Sherpa native archive before Tauri starts Cargo. An invalid archive stops the build. A direct Cargo invocation requires the verified `SHERPA_ONNX_LIB_DIR` setup below.
 
-Cargo builds the GigaAM Multilingual v2 adapter automatically on Windows x64 and macOS arm64. The first build fetches its pinned Sherpa fork and CMake dependencies and caches them in the Cargo target tree. Both GigaAM v4 and Multilingual v2 are listed under GigaAM in Models.
+Cargo builds the GigaAM Multilingual v2 adapter automatically on Windows x64, macOS arm64 and Linux x86_64 (glibc). The first build fetches its pinned Sherpa fork and CMake dependencies and caches them in the Cargo target tree. Both GigaAM v4 and Multilingual v2 are listed under GigaAM in Models.
 
 On macOS, `pnpm tauri dev` runs `target/debug/Sotto` directly rather than an application bundle, which matters for anything that needs Accessibility — the hotkey and automatic paste. That binary is a separate TCC client from an installed `/Applications/Sotto.app`, and macOS attributes its request to the process that launched it, so the grant has to go to the terminal you run the build from. Granting it to the installed copy does nothing for a development run. Builds are signed ad hoc, which also means every rebuild changes the code hash and silently invalidates an existing grant while the switch in Settings stays on; `tccutil reset Accessibility com.sotto.app` clears the stale entry for the bundle, and [a stable identity](#keep-the-macos-permissions-across-builds) stops it from going stale at all.
 
@@ -65,6 +67,12 @@ $env:TAURI_ENV_DEBUG = "true"
 
 Keep this session for the Cargo checks so `SHERPA_ONNX_LIB_DIR` remains set. The fetch script verifies the archive against `scripts/sherpa-runtime.lock`; staging supplies Tauri's resource glob and the DLLs needed by test executables. A cached Cargo build can lack those DLLs, which is why the missing-file branch rebuilds the native dependency. Plain Cargo does not run Tauri's bundling hook.
 
+For Linux x86_64, prepare the shared runtime from the repository root before direct Cargo checks and keep the same shell open. The static Linux archive is incompatible with the recognizers in this build.
+
+```sh
+SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh linux-x64-shared)" && export SHERPA_ONNX_LIB_DIR
+```
+
 On macOS arm64, prepare the verified static runtime from the repository root with `export SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh osx-arm64-static)"` before Cargo checks. The executable preparation steps and platform matrix live in [Rust CI](../.github/workflows/rust-ci.yml).
 
 ## Build the desktop app
@@ -88,6 +96,8 @@ scripts/build-installer.sh
 That wrapper uses a build directory outside the checkout by default and prints the artifact path. See [Release process](RELEASE.md) for its required signing and telemetry inputs; calling `build-installer.bat` directly is rejected.
 
 The wrapper verifies the pinned Sherpa archive, builds its release runtime and stages the DLLs before compiling the application. It also repairs a warm Cargo cache whose runtime DLLs were removed. Install the desktop dependencies with `pnpm install --frozen-lockfile` first: the wrapper uses the repository's locked Tauri CLI.
+
+On Linux x86_64, run `pnpm tauri build --ci --bundles deb,appimage -- --locked` from `desktop/`. The packages land under `src-tauri/target/release/bundle/`. Use `APPIMAGE_EXTRACT_AND_RUN=1` on hosts without FUSE.
 
 On macOS `pnpm tauri build` produces the application in `desktop/src-tauri/target/release/bundle/macos/Sotto.app`, together with the updater archive. The disk image is a separate step that needs `uv` and no Finder automation permission:
 
@@ -182,7 +192,7 @@ An advisory that cannot reach the shipped app may be ignored in `desktop/src-tau
 
 On a release tag the workflow bundles the three SBOMs, both license reports and the native component inventory into `Sotto-<tag>-metadata.zip` and attaches it to the draft. The archive includes the [Windows setup](windows-setup.md) inventory.
 
-The application Rust SBOM is generated with `--target all --all-features`: most of the graph arrives through `[target.'cfg(...)']` blocks and optional GPU features, and a Linux-only inventory would describe a build we do not ship. The separate setup Rust SBOM uses `--target all` to include its Windows-specific dependencies.
+The application Rust SBOM is generated with `--target all --all-features`: most of the graph arrives through `[target.'cfg(...)']` blocks and optional GPU features, and a Linux-only inventory would omit Windows and macOS dependencies. The separate setup Rust SBOM uses `--target all` to include its Windows-specific dependencies.
 
 On the npm side, platform binaries for operating systems other than the runner's are listed but carry no license — they are named in the lockfile and never installed, so there is no manifest to read. The job's summary step prints how many components lack a license so that number stays visible.
 

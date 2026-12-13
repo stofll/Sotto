@@ -76,7 +76,7 @@ jobs:
           fi
 
   linux:
-    name: Experimental Linux packages
+    name: Linux packages
     needs: resolve
     uses: ./.github/workflows/linux-packages.yml
     with:
@@ -487,7 +487,7 @@ jobs:
         run: |
           for file in packages/deb/*.deb packages/appimage/*.AppImage; do
             test -s "$file"
-            gh release upload "$RELEASE_TAG" "$file#Experimental Linux x86_64 — ${file##*/}" --clobber
+            gh release upload "$RELEASE_TAG" "$file#Linux x86_64 — ${file##*/}" --clobber
           done
       - name: Compute SHA-256 and attach to the draft
         env:

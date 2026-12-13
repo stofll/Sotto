@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { Card, PageHeader } from "../components/Shell";
-import type { ConfigResult, MicrophoneResult, ModelInfo } from "../bridge/types";
+import type { ConfigResult, LinuxInput, MicrophoneResult, ModelInfo } from "../bridge/types";
 import { t } from "../i18n";
 import { DEFAULT_HOTKEY } from "../hotkey";
 import { fallbackModels } from "./modelCatalog";
@@ -24,10 +24,11 @@ type Props = {
   models: ModelInfo[];
   /** A portable copy does not manage autostart — see the row itself. */
   portable?: boolean;
+  linuxInput?: LinuxInput;
   onConfigChanged: ConfigChanged;
 };
 
-export function SettingsPage({ config, microphones, microphonesLoading = false, models, portable, onConfigChanged }: Props) {
+export function SettingsPage({ config, microphones, microphonesLoading = false, models, portable, linuxInput, onConfigChanged }: Props) {
   const model = config?.model || "large-v3";
   // Settings need only the selected model — the speech language and the device
   // choice follow from its properties (language, CPU-only).
@@ -54,7 +55,7 @@ export function SettingsPage({ config, microphones, microphonesLoading = false, 
           <div className="capture-row">
             <div className="set-cell">
               <SetLabel title={t("Горячая клавиша")} hint={t("Диктовка. Пойдёт ли текст в LLM, решает режим обработки на вкладке «ИИ».")}/>
-              <HotkeyDisplay recordingMode={config?.recording_mode} hotkey={config?.hotkey} fallback={DEFAULT_HOTKEY} onConfigChanged={onConfigChanged}/>
+              <HotkeyDisplay linuxInput={linuxInput} recordingMode={config?.recording_mode} hotkey={config?.hotkey} fallback={DEFAULT_HOTKEY} onConfigChanged={onConfigChanged}/>
             </div>
             <div className="vrule"/>
             <div className="set-cell">
@@ -92,7 +93,7 @@ export function SettingsPage({ config, microphones, microphonesLoading = false, 
         {/* 4. Behaviour row: the paste settings as one sequence of checkboxes; a
             separate switch created a false visual hierarchy. */}
         <Card pad="rows">
-          <BehaviorSection config={config} onConfigChanged={onConfigChanged}/>
+          <BehaviorSection linuxInput={linuxInput} config={config} onConfigChanged={onConfigChanged}/>
         </Card>
 
         <details className="card card--rows advanced" data-testid="overlay-disclosure" open={overlayOpen}

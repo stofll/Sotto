@@ -313,6 +313,20 @@ fn reveal(window: &tauri::WebviewWindow) -> Result<(), String> {
         crate::windows::overlay_diag::snapshot(hwnd, "reveal:after-uncloak");
         crate::windows::overlay_diag::enumerate_top_level(hwnd, "reveal:after-uncloak");
     }
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        // A regular Wayland toplevel can steal the focus even when it is
+        // marked non-focusable. Never send a paste into our own overlay.
+        use gtk_layer_shell::LayerShell;
+        let overlay = window.clone();
+        return window
+            .run_on_main_thread(move || {
+                if overlay.gtk_window().is_ok_and(|gtk| gtk.is_layer_window()) {
+                    let _ = overlay.show();
+                }
+            })
+            .map_err(|e| e.to_string());
+    }
     #[cfg(not(windows))]
     {
         window.show().map_err(|e| e.to_string())?;
@@ -574,6 +588,13 @@ fn apply_show(app: &AppHandle, state: String) -> Result<(), String> {
     if state == "recording" && matches!(prev_state.as_deref(), Some("pasted" | "error" | "late")) {
         *crate::mutex_recover::lock(&PRESENTATION) = (false, false);
     }
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() && prev_state.as_deref() != Some(&state) {
+        let recording = state == "recording";
+        if recording || prev_state.as_deref() == Some("recording") {
+            wayland_recording_notice(app, recording);
+        }
+    }
     set_last_state(Some(&state));
     ensure_window(app)?;
     let window = app
@@ -798,6 +819,40 @@ fn position_overlay(window: &tauri::WebviewWindow) -> Result<(), String> {
         // "recording-started" could overtake this placement and read the last one.
         let _ = window.emit("overlay-notch", fit);
     }
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() {
+        use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+        let overlay = window.clone();
+        let anchor = if notched { "top-center" } else { prefs.anchor };
+        let margin = if notched { 0 } else { prefs.edge_offset as i32 };
+        window
+            .run_on_main_thread(move || {
+                if !gtk_layer_shell::is_supported() {
+                    return;
+                }
+                let Ok(gtk) = overlay.gtk_window() else {
+                    return;
+                };
+                if !gtk.is_layer_window() {
+                    gtk.init_layer_shell();
+                    gtk.set_layer(Layer::Overlay);
+                    gtk.set_keyboard_mode(KeyboardMode::None);
+                }
+                for (edge, enabled) in [
+                    (Edge::Top, anchor.starts_with("top")),
+                    (Edge::Bottom, anchor.starts_with("bottom")),
+                    (Edge::Left, anchor.ends_with("left")),
+                    (Edge::Right, anchor.ends_with("right")),
+                ] {
+                    gtk.set_anchor(edge, enabled);
+                    gtk.set_layer_shell_margin(edge, if enabled { margin } else { 0 });
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        return window
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(|e| e.to_string());
+    }
     let win_size = tauri::PhysicalSize::new(
         (width * scale).round() as u32,
         (height * scale).round() as u32,
@@ -946,9 +1001,52 @@ fn begin_leave(app: &AppHandle) -> Result<bool, String> {
     }
 }
 
+/// Desktops without layer-shell still need a recording indicator. Never
+/// expose the live draft, application name or clipboard to notifications.
+#[cfg(target_os = "linux")]
+fn wayland_recording_notice(app: &AppHandle, recording: bool) {
+    let _ = app.run_on_main_thread(move || {
+        if gtk_layer_shell::is_supported() {
+            return;
+        }
+        let summary = if recording {
+            crate::ui_text::t("Идёт запись")
+        } else {
+            crate::ui_text::t("Запись завершена")
+        };
+        tauri::async_runtime::spawn(async move {
+            use zbus::{zvariant::Value, Connection, Proxy};
+            let Ok(bus) = Connection::session().await else {
+                return;
+            };
+            let name = "org.freedesktop.Notifications";
+            let Ok(proxy) = Proxy::new(&bus, name, "/org/freedesktop/Notifications", name).await
+            else {
+                return;
+            };
+            let hints = std::collections::HashMap::from([("transient", Value::from(true))]);
+            let args = (
+                "Sotto",
+                0u32,
+                "",
+                summary,
+                "",
+                Vec::<String>::new(),
+                hints,
+                2000i32,
+            );
+            let _ = proxy.call::<_, _, u32>("Notify", &args).await;
+        });
+    });
+}
+
 /// Worker-thread body of `OverlayOp::Conceal`.
 fn apply_hide(app: &AppHandle) -> Result<(), String> {
     log::debug!("apply_hide()");
+    #[cfg(target_os = "linux")]
+    if crate::linux_input::wayland() && current_state().as_deref() == Some("recording") {
+        wayland_recording_notice(app, false);
+    }
     set_last_state(None);
     *crate::mutex_recover::lock(&PRESENTATION) = (false, false);
     // Issue #24: the cancel path is where the flash is reported. If Windows

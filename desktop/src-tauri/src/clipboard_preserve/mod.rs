@@ -88,9 +88,8 @@ trait Session {
 /// it; one that cannot hold it (macOS) narrows the window to that moment.
 #[derive(Debug)]
 enum WriteError<T> {
-    /// Someone else wrote since `expected`; nothing was changed. Only the
-    /// macOS backend produces it: Windows holds the clipboard instead, and
-    /// the portable backend cannot see a change.
+    /// Someone else wrote since `expected`. Windows holds
+    /// the clipboard instead. Linux compares text before replacing it.
     #[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
     Changed,
     Failed {

@@ -1,7 +1,7 @@
 //! Long recordings through the Sherpa models outside the GigaAM path: offline
 //! ones in fragments, streaming ones in a single stream. The model directory is
 //! only read; speech comes from public fixtures, never from application data.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 
