@@ -195,15 +195,17 @@ mod native {
 
     pub(super) fn cache_role(entry: &Entry) -> Option<ArtifactRole> {
         match entry.engine {
-            ModelEngine::SherpaNemoCtc => Some(ArtifactRole::Model),
-            ModelEngine::SherpaNemoTransducer => Some(ArtifactRole::Encoder),
+            ModelEngine::SherpaNemoCtc
+            | ModelEngine::SherpaOmnilingualCtc
+            | ModelEngine::SherpaSenseVoice => Some(ArtifactRole::Model),
+            ModelEngine::SherpaNemoTransducer
+            | ModelEngine::SherpaTransducer
+            | ModelEngine::SherpaStreamingTransducer
+            | ModelEngine::SherpaGigaamRnnt
+            | ModelEngine::SherpaCanary => Some(ArtifactRole::Encoder),
             ModelEngine::SherpaQwen3Asr => Some(ArtifactRole::Decoder),
-            ModelEngine::SherpaStreamingTransducer
-                if entry.public_id == "parakeet-streaming-en" =>
-            {
-                Some(ArtifactRole::Encoder)
-            }
-            _ => None,
+            ModelEngine::SherpaMoonshine => Some(ArtifactRole::UncachedDecoder),
+            ModelEngine::Whisper => None,
         }
     }
 
@@ -330,6 +332,16 @@ mod native {
             Ok(())
         }
 
+        fn recognizer(
+            &self,
+            graph: &Path,
+            files: &BundleFiles,
+            threads: i32,
+        ) -> Result<SherpaRecognizer, String> {
+            let files = files.with_cached_graph(self.source.role, graph)?;
+            SherpaRecognizer::cached(&files, threads, self.entry.engine)
+        }
+
         fn prepare(&self, job: &Reservation) -> Result<(), String> {
             job.check_cancelled()?;
             self.reclaim_interrupted();
@@ -356,7 +368,8 @@ mod native {
             sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
                 .map_err(|_| "CACHE_EXPORT")?;
             job.check_cancelled()?;
-            let mut probe = SherpaRecognizer::cached(&staged, &files, threads, self.entry.engine)
+            let mut probe = self
+                .recognizer(&staged, &files, threads)
                 .map_err(|_| "CACHE_PROBE")?;
             probe
                 .transcribe(16000, &vec![0.0; 16000])
@@ -471,9 +484,7 @@ mod native {
         };
         if valid {
             let started = std::time::Instant::now();
-            if let Ok(recognizer) =
-                SherpaRecognizer::cached(&cache.graph, files, threads, cache.entry.engine)
-            {
+            if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
                 crate::whisper::log_model_timing("cached_context", reason.label(), started, true);
                 return Ok(Some(recognizer));
             }
@@ -577,13 +588,19 @@ mod native {
         fn cache_actions_select_the_pinned_heavy_graph() {
             let root = tempfile::tempdir().unwrap();
             let cache = |id| Cache::at(entry(id), root.path(), root.path());
-            for id in [
-                "zipformer-ru",
-                "zipformer-ru-streaming",
-                "gigaam-multilingual-v2",
-                "nemotron-streaming",
+            for (id, role) in [
+                ("gigaam-multilingual-v2", ArtifactRole::Encoder),
+                ("zipformer-ru", ArtifactRole::Encoder),
+                ("zipformer-ru-streaming", ArtifactRole::Encoder),
+                ("nemotron-streaming", ArtifactRole::Encoder),
+                ("canary-180m-flash", ArtifactRole::Encoder),
+                ("moonshine-base-en", ArtifactRole::UncachedDecoder),
+                ("omnilingual-300m", ArtifactRole::Model),
+                ("sense-voice", ArtifactRole::Model),
             ] {
-                assert!(cache(id).is_err(), "{id}");
+                let graph = cache(id).unwrap();
+                assert_eq!(graph.source.role, role, "{id}");
+                assert_eq!(graph.info().unwrap().bytes, graph.source.expected_bytes);
             }
             assert_eq!(cache("gigaam-v4").unwrap().source.role, ArtifactRole::Model);
             assert_eq!(
@@ -678,6 +695,51 @@ mod native {
             assert!(!cache.index.exists() && !cache.graph.exists());
         }
 
+        // Alternate restore order with the same weights and audio. Hiding only
+        // the isolated index exercises the normal fallback and both hash checks.
+        fn compare_restores(cache: &Cache, files: &BundleFiles, threads: i32, audio: &Path) {
+            let samples = crate::audio_file::decode_to_pcm16k_mono(audio)
+                .unwrap()
+                .samples;
+            let id = cache.entry.public_id;
+            let index = fs::read(&cache.index).unwrap();
+            let mut reference = None;
+            for pair in 0..4 {
+                for enabled in [pair % 2 == 1, pair % 2 == 0] {
+                    if !enabled {
+                        fs::remove_file(&cache.index).unwrap();
+                    }
+                    let start = std::time::Instant::now();
+                    let cached = open(
+                        id,
+                        files,
+                        threads,
+                        crate::whisper::ModelLoadReason::Restore,
+                        || true,
+                    )
+                    .unwrap();
+                    assert_eq!(cached.is_some(), enabled);
+                    let mut recognizer = cached.unwrap_or_else(|| {
+                        SherpaRecognizer::open(cache.entry.engine, files, threads).unwrap()
+                    });
+                    let load = start.elapsed();
+                    let text = recognizer.transcribe(16000, &samples).unwrap();
+                    let total = start.elapsed();
+                    assert!(!text.trim().is_empty(), "empty transcript for {id}");
+                    assert_eq!(reference.get_or_insert_with(|| text.clone()), &text);
+                    println!(
+                        "RESTORE {id} {threads} {pair} {enabled} {} {} {}",
+                        load.as_micros(),
+                        total.as_micros(),
+                        cache.graph.metadata().unwrap().len()
+                    );
+                    if !enabled {
+                        fs::write(&cache.index, &index).unwrap();
+                    }
+                }
+            }
+        }
+
         #[test]
         #[ignore = "requires SOTTO_TEST_MODELS_DIR, SOTTO_TEST_SHERPA_MODEL and an isolated SOTTO_DATA_DIR"]
         fn round_trip_native_cache() {
@@ -708,6 +770,9 @@ mod native {
                 panic!()
             };
             let threads = crate::whisper::sherpa_threads();
+            if let Some(audio) = std::env::var_os("SOTTO_TEST_CACHE_WAV") {
+                compare_restores(&cache, &files, threads, Path::new(&audio));
+            }
             assert!(open(
                 &id,
                 &files,

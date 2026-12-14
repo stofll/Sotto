@@ -116,13 +116,17 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 ## Optional faster loading
 
-On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model. It is available for GigaAM v3, v4, Multilingual and Multilingual Large, Parakeet TDT v2, TDT v3, Ultra and Streaming EN, and Qwen3 ASR 0.6B.
+On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed Sherpa model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model.
+
+All 17 Sherpa bundles support this option, including GigaAM Multilingual v2, Nemotron and both Zipformer models. Whisper uses a different model format and has no ONNX graph to prepare.
 
 Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
 
 Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
 
-The cache needs roughly the size of the original graph for GigaAM, the encoder for Parakeet or the decoder for Qwen3. Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
+The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
+
+Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 
 Sotto checks the original bundle and the cached graph before use. A missing, incompatible or damaged cache falls back to the original. If the card says **Outdated cache**, remove it and prepare a new one. An app update or moving a portable installation to a different machine can require a new cache. Caching does not bypass a failed verification of the original model.
 

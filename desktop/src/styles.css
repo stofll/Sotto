@@ -1190,6 +1190,16 @@ button.card { appearance: none; font: inherit; color: inherit; }
   gap: 8px;
 }
 .behavior-row__paste-options .checkbox-row { white-space: nowrap; }
+.behavior-row__permission {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin-left: 24px;
+  font: 400 11.5px/1.35 var(--font-sans);
+  color: var(--ink-dim);
+}
+.behavior-row__paste-error { max-width: 32ch; overflow-wrap: anywhere; }
 /* Ducking: the caption, the test button and its status live on one line, so
    this cell is horizontal rather than a column like the rest. */
 .behavior-row__duck {

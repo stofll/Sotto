@@ -107,6 +107,10 @@ def test_delete_model_updates_catalog(app, page):
 @pytest.mark.parametrize(
     "model_id,cache_bytes",
     [
+        ("gigaam-multilingual-v2", 787823851),
+        ("nemotron-streaming", 657601403),
+        ("zipformer-ru", 70876638),
+        ("zipformer-ru-streaming", 26214060),
         ("parakeet-ultra", 612266760),
         ("parakeet-streaming-en", 654046391),
         ("qwen3-asr-0.6b", 755914231),

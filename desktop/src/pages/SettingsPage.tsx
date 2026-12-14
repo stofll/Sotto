@@ -108,6 +108,7 @@ export function SettingsPage({ config, microphones, microphonesLoading = false, 
         <AdvancedSection
           config={config}
           portable={portable}
+          waylandPasteGranted={linuxInput?.wayland && linuxInput.paste_granted}
           cpuOnly={selectedModelInfo?.cpu_only}
           onConfigChanged={onConfigChanged}
         />

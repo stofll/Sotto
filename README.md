@@ -12,6 +12,7 @@ Sotto turns speech into text and inserts it into your active app. Dictate messag
 [![Downloads](https://img.shields.io/github/downloads/stofll/Sotto/total?style=flat-square&label=downloads&color=0b7285)](https://github.com/stofll/Sotto/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64-0b7285?style=flat-square)](docs/platforms.md)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-0b7285?style=flat-square)](docs/platforms.md)
+[![Linux](https://img.shields.io/badge/Linux-x86__64-0b7285?style=flat-square)](docs/platforms.md#linux-packages)
 [![License](https://img.shields.io/github/license/stofll/Sotto?style=flat-square&color=0b7285)](LICENSE)
 
 **[Download Sotto](https://github.com/stofll/Sotto/releases/latest)** · [Website](https://sotto.today/) · [Features](#features) · [Overlay constructor](#build-your-own-overlay) · [Get started](#get-started) · [Documentation](docs/README.md)
@@ -29,6 +30,7 @@ English · [Русский](README.ru.md)
 | **Windows x64 · installer** | `Sotto-vX.Y.Z-windows-x64-setup.exe` |
 | **Windows x64 · portable** | `Sotto-vX.Y.Z-windows-x64-portable.zip` — [portable instructions](docs/portable.md) |
 | **macOS · Apple Silicon** | `Sotto_X.Y.Z_aarch64.dmg` |
+| **Linux x86_64 · glibc** | Debian package (`.deb`) or AppImage (`.AppImage`) |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-en-dark.png" />
@@ -120,6 +122,7 @@ Get the latest version from [Releases](https://github.com/stofll/Sotto/releases/
 | --- | --- |
 | **Windows x64** | Run the `.exe` installer, or unpack the [portable ZIP](docs/portable.md) and launch `Sotto.exe`. |
 | **macOS · Apple Silicon** | Open the `.dmg` and drag Sotto into Applications. Grant microphone and Accessibility permissions when prompted. |
+| **Linux x86_64 · glibc** | Install the `.deb` or make the AppImage executable and run it. See [Linux installation](docs/platforms.md#linux-packages). |
 
 Sotto supports Windows, macOS and Linux x86_64. On Wayland, global shortcuts and automatic paste depend on desktop permissions. See [platform support](docs/platforms.md) for architecture details and limitations.
 

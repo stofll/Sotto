@@ -201,6 +201,16 @@ Use the catalog pilot command above for a bounded CPU model comparison with exis
 
 If a supported native environment or verified model is unavailable, leave those observations unmeasured and state the missing prerequisite. Component benchmark improvements cannot supply those numbers.
 
+### Compare Sherpa restores with and without a prepared cache
+
+Follow [native preparation](development.md#prepare-native-dependencies-for-direct-cargo-checks) for the release profile. On Windows, use `cargo build --release --locked -p sherpa-onnx-sys`, check the DLL under `target/release` and stage the runtime with `./prepare-native-libs.ps1 -BuildProfile release`.
+
+Set `SOTTO_TEST_MODELS_DIR` to an isolated catalog directory, `SOTTO_TEST_SHERPA_MODEL` to one installed model ID and `SOTTO_DATA_DIR` to a new temporary directory. Set `SOTTO_TEST_CACHE_WAV` to the absolute path of a verified public speech fixture supported by the model. The fixture URLs and SHA-256 values are in [model_benchmark.rs](../desktop/src-tauri/examples/model_benchmark.rs).
+
+Run `cargo test --release --locked --lib round_trip_native_cache -- --ignored --nocapture` from `desktop/src-tauri`. The test copies the original files, verifies them, prepares the cache once, and alternates the order of four pairs of restores. It requires identical nonempty transcripts and also checks rejection of a damaged graph.
+
+Each `RESTORE` line gives the model ID, thread count, pair number, cache flag, restore time in microseconds, cumulative time through the first decode in microseconds and graph size in bytes. Compare the medians for each flag. Both timings include verification and exclude preparation, microphone capture, formatting and paste. The process and filesystem caches stay warm.
+
 ## Adding new benchmarks
 
 1. Add a new `fn my_bench(c: &mut Criterion)` in `desktop/src-tauri/benches/engine_bench.rs`.

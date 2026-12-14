@@ -1,5 +1,34 @@
+# The pinned RNN-T loader requires a literal "cpu" provider and shares its
+# options with the original advance graph. Only the exported encoder is ORT.
+function(sotto_cache_gigaam_encoder)
+  get_target_property(dir sherpa-onnx-core SOURCE_DIR)
+  get_target_property(sources sherpa-onnx-core SOURCES)
+  set(original "${dir}/offline-recognizer-gigaam-impl.cc")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+  file(READ "${original}" source)
+  string(REPLACE "\r\n" "\n" source "${source}")
+  string(SHA256 digest "${source}")
+  if(NOT digest STREQUAL "99dce0fe2c2a72919e80bdf5712d3a995fdc78bba012dda136d18a72c1a7b385")
+    message(WARNING "Unknown GigaAM source. Keeping upstream session options.")
+    return()
+  endif()
+  string(REPLACE "    encoder_ = std::make_unique<Ort::Session>(" [=[    auto encoder_opts = opts.Clone();
+    if (EndsWith(model.encoder, ".ort")) {
+      encoder_opts.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+      encoder_opts.AddConfigEntry("session.use_memory_mapped_ort_model", "1");
+      encoder_opts.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
+    }
+    encoder_ = std::make_unique<Ort::Session>(]=] source "${source}")
+  string(REPLACE "PATH(model.encoder), opts);" "PATH(model.encoder), encoder_opts);" source "${source}")
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/sotto-gigaam-encoder.cc")
+  file(CONFIGURE OUTPUT "${output}" CONTENT "@source@" @ONLY)
+  list(TRANSFORM sources REPLACE "^offline-recognizer-gigaam-impl[.]cc$" "${output}")
+  set_property(TARGET sherpa-onnx-core PROPERTY SOURCES "${sources}")
+endfunction()
+
 # Register the adapter after the pinned fork has configured sherpa-onnx-core.
 function(sotto_add_gigaam_runtime bridge_source)
+  sotto_cache_gigaam_encoder()
   add_library(sotto-gigaam-runtime SHARED "${bridge_source}")
   target_include_directories(sotto-gigaam-runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(sotto-gigaam-runtime PRIVATE sherpa-onnx-core)

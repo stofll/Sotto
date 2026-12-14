@@ -302,6 +302,13 @@ export function MainWindow() {
           setError((shown) => (shown === stale ? null : shown));
         }
         configRef.current = result;
+        // Rust closes the Wayland session before returning. A quick re-enable
+        // can beat the runtime refresh triggered by linux-input-changed.
+        if (partial.auto_paste === false && result.auto_paste === false) {
+          setRuntime((status) => status?.linux_input?.wayland && status.linux_input.paste_granted
+            ? { ...status, linux_input: { ...status.linux_input, paste_granted: false } }
+            : status);
+        }
         setConfig(result);
         setTheme(pendingTheme.current ?? result.theme ?? "dark");
         applyLocaleFromConfig(result.ui_language);
