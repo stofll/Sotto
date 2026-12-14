@@ -194,8 +194,45 @@ pub enum EngineEvent {
     },
 }
 
+/// Publish the model and its current backend together, independently of the
+/// preference used for the next load.
+#[derive(Debug, Clone)]
+pub struct LoadedModel {
+    pub id: String,
+    pub compute: Compute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compute {
+    Cpu,
+    Gpu,
+}
+
+impl Compute {
+    fn for_spec(spec: &crate::model::ModelLoadSpec) -> Self {
+        match spec {
+            crate::model::ModelLoadSpec::Whisper { use_gpu, .. }
+                if crate::hardware_profile::compute(false, *use_gpu) != "cpu" =>
+            {
+                Self::Gpu
+            }
+            _ => Self::Cpu,
+        }
+    }
+
+    pub(crate) fn device(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InferenceResult {
+    /// Captured after decoding, since a failed GPU graph can retry on CPU.
+    #[serde(skip)]
+    pub compute: Option<Compute>,
     #[serde(skip)]
     pub cloud_stt: Option<crate::cloud_stt::CloudSttRoute>,
     pub session_id: u64,
@@ -266,7 +303,7 @@ pub fn engine_thread_main(
     mut cmd_rx: tokio::sync::mpsc::Receiver<EngineCommand>,
     event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
     app_handle: AppHandle,
-    engine_current_model: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    engine_current_model: Arc<std::sync::Mutex<Option<LoadedModel>>>,
 ) {
     let mut engine = Engine {
         whisper_state: None,
@@ -300,7 +337,11 @@ pub fn engine_thread_main(
         }
         match cmd {
             EngineCommand::PrepareFragment { session_id, trim } => {
-                engine.prepare_fragment(session_id, trim)
+                let fragments = engine.prepare_fragment(session_id, trim);
+                engine
+                    .app
+                    .state::<crate::state::AppState>()
+                    .finish_fragment(session_id, fragments);
             }
             EngineCommand::Transcribe {
                 session_id,
@@ -459,7 +500,7 @@ struct Engine {
     last_activity: std::time::Instant,
     events: EngineEventTx,
     app: AppHandle,
-    current_model: Arc<std::sync::Mutex<Option<String>>>,
+    current_model: Arc<std::sync::Mutex<Option<LoadedModel>>>,
 }
 
 /// Require every sample to be below half a 16-bit PCM quantization step.
@@ -468,7 +509,25 @@ pub(crate) fn silent_pcm(audio: &[f32]) -> bool {
 }
 
 impl Engine {
-    fn prepare_fragment(&mut self, session_id: u64, trim: bool) {
+    fn loaded_id(&self) -> Option<String> {
+        crate::mutex_recover::lock(&self.current_model)
+            .as_ref()
+            .map(|m| m.id.clone())
+    }
+
+    fn publish_model(&self, name: &str) {
+        *crate::mutex_recover::lock(&self.current_model) =
+            self.loaded_spec.as_ref().map(|spec| LoadedModel {
+                id: name.to_owned(),
+                compute: Compute::for_spec(spec),
+            });
+    }
+
+    fn prepare_fragment(
+        &mut self,
+        session_id: u64,
+        trim: bool,
+    ) -> Option<Box<crate::sherpa::EarlyFragments>> {
         let state = self.app.state::<crate::state::AppState>();
         let stopped = || {
             state
@@ -477,18 +536,14 @@ impl Engine {
                 != session_id
         };
         if stopped() || !state.owns_dictation(session_id) {
-            return;
+            return None;
         }
-        let Some(model) = crate::mutex_recover::lock(&self.current_model).clone() else {
-            return;
-        };
+        let model = self.loaded_id()?;
         if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
         {
-            return;
+            return None;
         }
-        let Some(recognizer) = self.sherpa.as_mut() else {
-            return;
-        };
+        let recognizer = self.sherpa.as_mut()?;
         let mut fragments = state
             .take_fragments(session_id)
             .unwrap_or_else(|| Box::new(crate::sherpa::EarlyFragments::new(model.clone())));
@@ -502,7 +557,7 @@ impl Engine {
                 });
             }
         }
-        state.store_fragments(session_id, fragments);
+        Some(fragments)
     }
 
     fn transcribe(
@@ -544,7 +599,7 @@ impl Engine {
             .blocking_send(EngineEvent::InferenceStarted { session_id });
         let started = std::time::Instant::now();
         let audio_seconds = audio.len() as f64 / 16000.0;
-        let model_id = crate::mutex_recover::lock(&self.current_model).clone();
+        let model_id = self.loaded_id();
         log::info!(
             "session {session_id}: transcribe start — {} samples ({:.2}s @16k), lang={:?}",
             audio.len(),
@@ -576,6 +631,7 @@ impl Engine {
             ..
         } = job;
         let result = decoded.map(|(text, language)| InferenceResult {
+            compute: self.loaded_spec.as_ref().map(Compute::for_spec),
             session_id,
             text,
             language,
@@ -666,6 +722,13 @@ impl Engine {
                     self.whisper_ctx = Some(cpu);
                     // The CPU spec prevents a second retry and leaves settings intact.
                     self.loaded_spec = Some(spec);
+                    if let Some(name) = self.loaded_id() {
+                        self.publish_model(&name);
+                        // Refresh runtime status without changing the recording state.
+                        let _ = self
+                            .events
+                            .blocking_send(EngineEvent::ModelRestored { name });
+                    }
                     if job.cancelled() {
                         return Err("whisper transcribe cancelled".into());
                     }
@@ -714,6 +777,7 @@ impl Engine {
             ..
         } = job;
         let result = outcome.map(|cloud| InferenceResult {
+            compute: None,
             session_id,
             text: cloud.text,
             language: None,
@@ -774,8 +838,9 @@ impl Engine {
         // A request for the model as it is already loaded is the same race the
         // other way round: startup's auto-load hashes the bundle before it
         // queues, and a first dictation in the meantime restores the model.
-        let loaded =
-            crate::mutex_recover::lock(&self.current_model).as_deref() == Some(name.as_str());
+        let loaded = crate::mutex_recover::lock(&self.current_model)
+            .as_ref()
+            .is_some_and(|m| m.id == name);
         if already_loaded(loaded, reason, self.loaded_spec.as_ref(), &spec) {
             log::debug!("model {name} is already in memory, skipping {reason:?} load");
             let _ = reply.send(Ok(()));
@@ -791,8 +856,7 @@ impl Engine {
         }
         log::info!("loading model {name} ({spec:?}, {reason:?})");
         let result = self.load(&name, spec, reason, can_open);
-        *crate::mutex_recover::lock(&self.current_model) =
-            result.as_ref().ok().map(|()| name.clone());
+        self.publish_model(&name);
         match result {
             Ok(()) => {
                 let _ = reply.send(Ok(()));
@@ -908,7 +972,7 @@ impl Engine {
         let Some(_claim) = claim else {
             return;
         };
-        let Some(name) = crate::mutex_recover::lock(&self.current_model).clone() else {
+        let Some(name) = self.loaded_id() else {
             return;
         };
         self.unload("cloud");
@@ -918,7 +982,7 @@ impl Engine {
     }
 
     fn unload_idle(&mut self, after: std::time::Duration) {
-        let Some(name) = crate::mutex_recover::lock(&self.current_model).clone() else {
+        let Some(name) = self.loaded_id() else {
             return;
         };
         let idle = self.last_activity.elapsed();
@@ -1278,6 +1342,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cpu_retry_reports_the_reopened_context_without_changing_the_request() {
+        use crate::model::ModelLoadSpec;
+        let requested = ModelLoadSpec::Whisper {
+            path: "tiny.bin".into(),
+            use_gpu: true,
+        };
+        let path = cpu_retry_path(
+            Some(&requested),
+            &whisper_rs::WhisperError::GenericError(-6),
+            false,
+        )
+        .unwrap();
+        let retry = ModelLoadSpec::Whisper {
+            path: path.into(),
+            use_gpu: false,
+        };
+        assert_eq!(Compute::for_spec(&retry).device(), "cpu");
+        assert!(!already_loaded(
+            true,
+            ModelLoadReason::Requested,
+            Some(&retry),
+            &requested
+        ));
+        if crate::hardware_profile::gpu_backend() != "none" {
+            assert_eq!(Compute::for_spec(&requested).device(), "gpu");
+        } else {
+            assert_eq!(Compute::for_spec(&requested).device(), "cpu");
+        }
+    }
+
+    #[test]
     fn only_a_live_gpu_graph_error_can_retry_on_cpu() {
         use whisper_rs::WhisperError::GenericError;
         let path = std::path::PathBuf::from("tiny.bin");
@@ -1333,6 +1428,7 @@ mod tests {
                 text: String::new(),
                 language: None,
                 model_id: Some("tiny".into()),
+                compute: Some(crate::whisper::Compute::Cpu),
                 cloud_stt: None,
                 inference_time_ms: 7,
                 audio_seconds: 0.1,
@@ -1491,6 +1587,7 @@ mod tests {
             text: String::new(),
             language: None,
             model_id: None,
+            compute: Some(crate::whisper::Compute::Cpu),
             cloud_stt: None,
             inference_time_ms: 0,
             audio_seconds: 0.0,

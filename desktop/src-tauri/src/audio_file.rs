@@ -549,8 +549,7 @@ fn file_transcription_outcome<'a>(
         stt_millis: inference.inference_time_ms,
         chars: final_text.chars().count(),
         ai_status,
-        compute: config
-            .map(|config| crate::telemetry_compute(config, inference.model_id.as_deref())),
+        compute: inference.compute,
         formatting_enabled,
         replacements_applied: format_counts.replacements_applied,
         dictionary_corrections: format_counts.dictionary_corrections,
@@ -825,21 +824,27 @@ mod tests {
             text: "готовый текст".to_string(),
             language: Some("ru".to_string()),
             model_id: Some("turbo".to_string()),
+            compute: Some(crate::whisper::Compute::Cpu),
             cloud_stt: None,
             inference_time_ms: 500,
             audio_seconds: 4.0,
             speech_seconds: None,
             silent_pcm: false,
         };
+        let config = crate::config::Config::from_json(serde_json::json!({"device":"gpu"}));
         let outcome = file_transcription_outcome(
             "local",
-            None,
+            Some(&config),
             &inference,
             "готовый текст",
             None,
             Default::default(),
         );
         assert_eq!(outcome.source, crate::telemetry::Source::File);
+        assert!(matches!(
+            outcome.compute,
+            Some(crate::telemetry::Compute::Cpu)
+        ));
         assert!(matches!(
             outcome.recording_mode,
             crate::telemetry::RecordingMode::NotApplicable

@@ -94,7 +94,7 @@ function pageFor(tab: TabId, data: {
   onConfigChanged: SaveConfigChange;
   onNavigate: (tab: TabId) => void;
   onApiKeysChanged: (next: ApiKeyStatus) => void;
-  onModelsChanged: (models: ModelInfo[]) => void;
+  onRefreshModels: (finishedPreparation?: string) => Promise<void>;
   onStatsRefresh: () => Promise<void>;
   onStartOnboarding: () => void;
   updateInstallRequested: boolean;
@@ -108,7 +108,7 @@ function pageFor(tab: TabId, data: {
   }
   switch (tab) {
     case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} linuxInput={data.runtime?.linux_input} onConfigChanged={data.onConfigChanged}/>;
-    case "models": return <ModelsPage models={data.models} config={data.config} onConfigChanged={data.onConfigChanged} onModelsChanged={data.onModelsChanged}/>;
+    case "models": return <ModelsPage models={data.models} config={data.config} onConfigChanged={data.onConfigChanged} onRefreshModels={data.onRefreshModels}/>;
     case "text": return <TextPageLoader config={data.config} onConfigChanged={data.onConfigChanged} previewDraft={data.textPreviewDraft} onPreviewDraftChange={data.onTextPreviewDraftChange}/>;
     case "ai": return <AiPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onNavigate={(t) => data.onNavigate(t)}/>;
     case "integrations": return <IntegrationsPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onApiKeysChanged={data.onApiKeysChanged}/>;
@@ -333,6 +333,15 @@ export function MainWindow() {
     return result;
   };
 
+  const refreshModelList = useCallback(async (finishedPreparation?: string) => {
+    if (finishedPreparation) {
+      // A failed refresh must not leave a completed export cancellable.
+      setModels((current) => current.map((item) => item.id === finishedPreparation && item.load_cache?.state === "preparing"
+        ? { ...item, load_cache: undefined } : item));
+    }
+    await startupLoaders.current.models?.();
+  }, []);
+
   async function refreshStats() {
     await startupLoaders.current.stats?.();
   }
@@ -408,6 +417,8 @@ export function MainWindow() {
     // Only offer cancellation once the engine has registered this export.
     unlisteners.push(subscribe<{ model: string; preparation_id: number }>("model-cache-preparing", ({ model, preparation_id }) => {
       if (!mounted) return;
+      // A snapshot taken before registration cannot know the cancellation ID.
+      requests.set("list_models", (requests.get("list_models") ?? 0) + 1);
       setModels((current) => current.map((item) => item.id === model && item.load_cache
         ? { ...item, load_cache: { ...item.load_cache, state: "preparing", preparation_id } } : item));
     }));
@@ -585,8 +596,13 @@ export function MainWindow() {
   const onboardingActive = config?.onboarding_completed === false;
   const askTelemetry = !loading && !onboardingCard && !telemetryQuestionHidden
     && shouldOfferTelemetryConsent(config, stats?.total_transcriptions ?? 0);
-  const startupFailure = Object.entries(startupErrors).map(([name, reason]) => `${name}: ${reason}`).join("; ");
-  const visibleError = [error, startupFailure && t("Не загрузилось при старте — {p0}", { p0: startupFailure })].filter(Boolean).join("\n");
+  const { list_models: modelListError, ...otherErrors } = startupErrors;
+  const startupFailure = Object.entries(otherErrors).map(([name, reason]) => `${name}: ${reason}`).join("; ");
+  const visibleError = [
+    error,
+    modelListError && `${t("Не удалось обновить список моделей.")} ${modelListError}`,
+    startupFailure && t("Не загрузилось при старте — {p0}", { p0: startupFailure }),
+  ].filter(Boolean).join("\n");
 
   return (
     <div className="app-frame" style={{ width: "100%", height: "100%", padding: 0 }}>
@@ -650,11 +666,11 @@ export function MainWindow() {
               <Onboarding toolbarTarget={onboardingToolbar} active={onboardingActive} isReplay={onboardingReplay} config={config} models={models}
                 modelsLoading={startup.models === "loading"} onRetryModels={() => { void startupLoaders.current.models?.(); }}
                 microphones={microphones} microphonesLoading={startup.microphones === "loading"} runtime={runtime} progress={downloadProgress}
-                onConfigChanged={onConfigChanged} onModelsChanged={setModels} onNavigate={setTab} onToggleTheme={() => void toggleTheme()} onCardShown={setOnboardingCard} onEnd={endOnboarding}/>
+                onConfigChanged={onConfigChanged} onRefreshModels={refreshModelList} onNavigate={setTab} onToggleTheme={() => void toggleTheme()} onCardShown={setOnboardingCard} onEnd={endOnboarding}/>
             </Suspense>}
             {loading ? <LoadingState/> : !onboardingActive && (
               <div data-testid={`page-${tab}`} style={{ position: "relative", flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-                {pageFor(tab, { config, historyFocus, version, stats, microphones, models, runtime, apiKeys, startup, onRetryStartup: (resource) => startupLoaders.current[resource]?.(), onConfigChanged, textPreviewDraft, onTextPreviewDraftChange: setTextPreviewDraft, onNavigate: setTab, onApiKeysChanged: setApiKeys, onModelsChanged: setModels, onStatsRefresh: refreshStats, onStartOnboarding: () => void startOnboarding(), updateInstallRequested, onUpdateInstallRequestHandled: () => setUpdateInstallRequested(false) })}
+                {pageFor(tab, { config, historyFocus, version, stats, microphones, models, runtime, apiKeys, startup, onRetryStartup: (resource) => startupLoaders.current[resource]?.(), onConfigChanged, textPreviewDraft, onTextPreviewDraftChange: setTextPreviewDraft, onNavigate: setTab, onApiKeysChanged: setApiKeys, onRefreshModels: refreshModelList, onStatsRefresh: refreshStats, onStartOnboarding: () => void startOnboarding(), updateInstallRequested, onUpdateInstallRequestHandled: () => setUpdateInstallRequested(false) })}
               </div>
             )}
           </main>

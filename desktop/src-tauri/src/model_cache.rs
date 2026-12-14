@@ -72,7 +72,7 @@ mod native {
     use crate::model_performance::Profile;
     use crate::sherpa::{self, SherpaRecognizer};
     use sha2::{Digest, Sha256};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -103,6 +103,9 @@ mod native {
     // Reserve the model before queuing work. Never hold a mutex across a native
     // call or an await, including the engine's reply to an unload request.
     static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    // A readable index can survive a failed unlink. Scope rejections to the
+    // profile and model root, just like the index itself.
+    static REJECTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     const GRAPH_NAME: &str = ".sotto-cache.ort";
     const STAGING_NAME: &str = ".sotto-cache.pending.ort";
 
@@ -240,6 +243,9 @@ mod native {
         }
 
         fn read_index(&self) -> Option<Index> {
+            if crate::mutex_recover::lock(&REJECTED).contains(&self.index) {
+                return None;
+            }
             let meta = self.index.symlink_metadata().ok()?;
             if !meta.is_file() || meta.len() > 4096 {
                 return None;
@@ -289,7 +295,20 @@ mod native {
         }
 
         fn invalidate(&self) {
-            let _ = fs::remove_file(&self.index);
+            match fs::remove_file(&self.index) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    crate::mutex_recover::lock(&REJECTED).insert(self.index.clone());
+                }
+                _ => {
+                    crate::mutex_recover::lock(&REJECTED).remove(&self.index);
+                }
+            }
+        }
+
+        fn publish_index(&self, index: tempfile::NamedTempFile) -> Result<(), String> {
+            index.persist(&self.index).map_err(|_| "CACHE_IO")?;
+            crate::mutex_recover::lock(&REJECTED).remove(&self.index);
+            Ok(())
         }
 
         // A direct process exit skips TempPath::drop. Reclaim only our
@@ -360,9 +379,9 @@ mod native {
             staged
                 .persist_noclobber(&self.graph)
                 .map_err(|_| "CACHE_IO")?;
-            if index.persist(&self.index).is_err() {
+            if let Err(error) = self.publish_index(index) {
                 let _ = fs::remove_file(&self.graph);
-                return Err("CACHE_IO".into());
+                return Err(error);
             }
             Ok(())
         }
@@ -579,6 +598,44 @@ mod native {
                 cache("parakeet-ultra").unwrap().source.role,
                 ArtifactRole::Encoder
             );
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn locked_index_stays_rejected_until_replacement_is_published() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
+            let dir = cache.index.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&cache.graph, b"graph").unwrap();
+            let index = Index {
+                profile: Profile::new("gigaam-v4", "cpu"),
+                version: Cache::version().into(),
+                bytes: 5,
+                sha256: model::file_digest(&cache.graph).unwrap(),
+            };
+            let bytes = serde_json::to_vec(&index).unwrap();
+            fs::write(&cache.index, &bytes).unwrap();
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&cache.index)
+                .unwrap();
+            fs::write(&cache.graph, b"other").unwrap();
+            assert!(!cache.verify(&index, false).unwrap());
+            cache.invalidate();
+            assert_eq!(fs::read(&cache.index).unwrap(), bytes);
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            drop(lock);
+            let replacement = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            assert!(replacement.read_index().is_none());
+            fs::write(&replacement.graph, b"graph").unwrap();
+            let mut file = tempfile::NamedTempFile::new_in(dir).unwrap();
+            file.write_all(&bytes).unwrap();
+            replacement.publish_index(file).unwrap();
+            assert_eq!(replacement.info().unwrap().state, "ready");
         }
 
         #[test]

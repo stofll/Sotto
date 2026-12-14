@@ -144,7 +144,7 @@ pub struct AppState {
     /// `SetModel` succeeds or `UnloadModel` is called. Read by
     /// `list_models` and `get_runtime_status` so the UI can show an
     /// accurate indicator separate from `downloaded` (file on disk).
-    pub engine_current_model: Arc<Mutex<Option<String>>>,
+    pub engine_current_model: Arc<Mutex<Option<crate::whisper::LoadedModel>>>,
 
     /// A transition to cloud mode releases local weights after the current
     /// dictation/file claim ends. It stays armed for loads already queued;
@@ -169,7 +169,7 @@ impl AppState {
         recorder: Arc<crate::audio::AudioRecorder>,
         db: Arc<Mutex<rusqlite::Connection>>,
         microphone_test: crate::mic_test::MicrophoneTest,
-        engine_current_model: Arc<Mutex<Option<String>>>,
+        engine_current_model: Arc<Mutex<Option<crate::whisper::LoadedModel>>>,
     ) -> Self {
         Self {
             app_fsm: Arc::new(Mutex::new(AppFsm::Idle)),
@@ -368,13 +368,19 @@ impl AppState {
             .and_then(|session| session.stop)
     }
 
+    pub(crate) fn loaded_model_id(&self) -> Option<String> {
+        crate::mutex_recover::lock(&self.engine_current_model)
+            .as_ref()
+            .map(|m| m.id.clone())
+    }
+
     pub(crate) fn queue_completed_fragment(&self, session_id: u64, seconds: f64, trim: bool) {
         if !self.owns_dictation(session_id)
             || !crate::preview_has_room(self.engine_cmd_tx.capacity())
         {
             return;
         }
-        let Some(model) = crate::mutex_recover::lock(&self.engine_current_model).clone() else {
+        let Some(model) = self.loaded_model_id() else {
             return;
         };
         if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
@@ -409,9 +415,17 @@ impl AppState {
             .take()
     }
 
-    pub(crate) fn store_fragments(&self, id: u64, fragments: Box<crate::sherpa::EarlyFragments>) {
+    pub(crate) fn finish_fragment(
+        &self,
+        id: u64,
+        fragments: Option<Box<crate::sherpa::EarlyFragments>>,
+    ) {
         if let Some(session) = crate::mutex_recover::lock(&self.active_sessions).get_mut(&id) {
-            session.fragments = Some(fragments);
+            // A queued command can find a different model after a switch.
+            // Release its slot without discarding earlier completed fragments.
+            if fragments.is_some() {
+                session.fragments = fragments;
+            }
             session.fragment_pending = false;
         }
     }
@@ -927,7 +941,10 @@ mod tests {
         for config in [serde_json::json!({"model":"tiny"}), cloud.clone()] {
             assert!(crate::begin_capture_restore(&state, id, &config).is_none());
         }
-        *state.engine_current_model.lock().unwrap() = Some("parakeet-ultra".into());
+        *state.engine_current_model.lock().unwrap() = Some(crate::whisper::LoadedModel {
+            id: "parakeet-ultra".into(),
+            compute: crate::telemetry::Compute::Cpu,
+        });
         assert!(crate::begin_capture_restore(&state, id, &local).is_none());
         *state.engine_current_model.lock().unwrap() = None;
         assert!(rx.try_recv().is_err());
@@ -992,17 +1009,23 @@ mod tests {
         assert!(pending.confirm(&local).is_none());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn offline_work_is_bounded_and_late_results_expire_with_the_recording() {
         let mut state = test_state();
         let (tx, mut rx) = tokio::sync::mpsc::channel(crate::PREVIEW_QUEUE_RESERVE + 1);
         state.engine_cmd_tx = tx;
         let id = state.try_begin_dictation().unwrap();
-        *state.engine_current_model.lock().unwrap() = Some("parakeet-ultra".into());
+        *state.engine_current_model.lock().unwrap() = Some(crate::whisper::LoadedModel {
+            id: "parakeet-ultra".into(),
+            compute: crate::telemetry::Compute::Cpu,
+        });
         state.queue_completed_fragment(id, 32.0, true);
         assert!(rx.try_recv().is_err());
-        *state.engine_current_model.lock().unwrap() = Some("gigaam-v4".into());
+        *state.engine_current_model.lock().unwrap() = Some(crate::whisper::LoadedModel {
+            id: "gigaam-v4".into(),
+            compute: crate::telemetry::Compute::Cpu,
+        });
         state.queue_completed_fragment(id, 25.0, true);
         assert!(rx.try_recv().is_err());
         state.queue_completed_fragment(id, 26.0, true);
@@ -1011,11 +1034,19 @@ mod tests {
         );
         state.queue_completed_fragment(id, 27.0, true);
         assert!(rx.try_recv().is_err());
+        // A model switch overtakes the queued command. It produces no result.
+        state.finish_fragment(id, None);
+        state.queue_completed_fragment(id, 28.0, true);
+        assert!(
+            matches!(rx.try_recv(), Ok(crate::whisper::EngineCommand::PrepareFragment { session_id, .. }) if session_id == id)
+        );
         state.finish_session(id);
         let next = state.try_begin_dictation().unwrap();
-        state.store_fragments(
+        state.finish_fragment(
             id,
-            Box::new(crate::sherpa::EarlyFragments::new("gigaam-v4".into())),
+            Some(Box::new(crate::sherpa::EarlyFragments::new(
+                "gigaam-v4".into(),
+            ))),
         );
         assert!(state.take_fragments(id).is_none());
         assert!(state.take_fragments(next).is_none());

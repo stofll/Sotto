@@ -227,12 +227,6 @@ async fn get_runtime_status(
 fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
     let config = crate::config::Config::load(app).ok();
     let model = config.as_ref().and_then(|c| c.get_string("model"));
-    // Normalised, not the raw string: the UI shows this verbatim and the
-    // stored value may still be the legacy `"cuda"`.
-    let device = config
-        .as_ref()
-        .map(|c| crate::config::resolve_device(c.as_value()));
-
     let fsm = *crate::mutex_recover::lock(&state.app_fsm);
     let state_str = match fsm {
         AppFsm::Idle => "idle",
@@ -240,16 +234,10 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
         AppFsm::Processing => "processing",
     };
 
-    let loaded_model = crate::mutex_recover::lock(&state.engine_current_model).clone();
-    let loaded_engine = loaded_model
-        .as_deref()
-        .and_then(|id| crate::model::model_engine(id).ok());
-    let actual_device = match loaded_engine {
-        Some(crate::model::ModelEngine::Whisper) => device,
-        // Every sherpa family runs on ONNX Runtime's CPU provider.
-        Some(_) => Some("cpu"),
-        None => None,
-    };
+    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded_model = loaded.as_ref().map(|m| m.id.as_str());
+    let loaded_engine = loaded_model.and_then(|id| crate::model::model_engine(id).ok());
+    let actual_device = loaded.as_ref().map(|m| m.compute.device());
 
     let ai = config
         .as_ref()
@@ -261,7 +249,7 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
     let active_runtime = effective_active_transcription(
         pipeline_mode,
         ai,
-        loaded_model.as_deref(),
+        loaded_model,
         loaded_engine,
         actual_device,
     );
@@ -530,7 +518,7 @@ pub(crate) fn restore_unloaded_model(app: &AppHandle, state: &AppState) -> Optio
 /// File operations retain their configuration snapshot while decoding; a mode
 /// change must not prevent a local job already holding the engine from restoring.
 pub(crate) fn restore_model_for_config(state: &AppState, config: &Value) -> Option<String> {
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded = state.loaded_model_id();
     let model = recording_model(loaded.as_deref(), config)?;
     if loaded.is_some() {
         return Some(model);
@@ -1014,7 +1002,7 @@ pub(crate) fn transcription_route_available(app: &AppHandle, state: &AppState) -
         .and_then(Value::as_str)
         .unwrap_or("local")
         .to_string();
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded = state.loaded_model_id();
     let selected_downloaded = config
         .get_string("model")
         .is_some_and(|model| crate::model::is_downloaded(&model));
@@ -1558,7 +1546,7 @@ pub(crate) fn model_load_is_current(
         return false;
     };
     let state = app.state::<AppState>();
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model);
+    let loaded = state.loaded_model_id();
     automatic_model_load_matches(config.as_value(), loaded.as_deref(), model, reason, spec)
 }
 
@@ -1724,8 +1712,7 @@ pub fn run() {
             // whisper engine. Created here so we can hand a clone to the
             // engine thread (which writes to it) and keep one for AppState
             // (which Tauri commands read).
-            let engine_current_model: std::sync::Arc<std::sync::Mutex<Option<String>>> =
-                std::sync::Arc::new(std::sync::Mutex::new(None));
+            let engine_current_model = std::sync::Arc::new(std::sync::Mutex::new(None));
             let engine_current_model_for_engine = std::sync::Arc::clone(&engine_current_model);
 
             // Spawn whisper engine thread.
@@ -2645,6 +2632,7 @@ mod completion_tests {
             text: text.to_string(),
             language: Some("ru".to_string()),
             model_id: Some("turbo".to_string()),
+            compute: Some(crate::whisper::Compute::Cpu),
             cloud_stt: None,
             inference_time_ms: 500,
             audio_seconds: 4.0,

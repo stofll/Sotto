@@ -2135,7 +2135,7 @@ pub(crate) async fn list_models(
     app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<Vec<ModelInfo>, String> {
-    let current = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let current = state.loaded_model_id();
     // A file check for every catalog model: off the main thread, which also
     // runs the global hotkey.
     tauri::async_runtime::spawn_blocking(move || {
@@ -2199,7 +2199,7 @@ pub(crate) async fn delete_model(
         .unwrap_or_else(|_| model.clone());
     // Fail on a conflicting export before unloading a usable recognizer.
     let deletion = reserve_model_deletion(&model)?;
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded = state.loaded_model_id();
     let mut checked = None;
     if loaded.as_deref() == Some(normalized.as_str()) {
         // Reject conflicts before evicting a working model. Hold the

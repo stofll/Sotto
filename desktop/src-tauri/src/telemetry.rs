@@ -267,14 +267,7 @@ enum TerminalKind {
     Cancelled,
 }
 
-/// Where the speech model actually ran. Cloud mode overrides whatever the
-/// local device setting says, so the caller reports what it configured and
-/// the pipeline mode has the last word.
-#[derive(Debug, Clone, Copy)]
-pub enum Compute {
-    Cpu,
-    Gpu,
-}
+pub use crate::whisper::Compute;
 
 #[derive(Debug, Clone, Copy)]
 pub enum RecordingMode {
@@ -1301,11 +1294,7 @@ fn compute_wire(mode: &'static str, compute: Option<Compute>) -> &'static str {
     if mode == "cloud" {
         return "cloud";
     }
-    match compute {
-        Some(Compute::Cpu) => "cpu",
-        Some(Compute::Gpu) => "gpu",
-        None => "other",
-    }
+    compute.map_or("other", Compute::device)
 }
 
 fn outcome_payload(

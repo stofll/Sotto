@@ -12,7 +12,7 @@ Local recognition runs on two engines, and the difference between them is visibl
 
   On Vulkan builds with the pinned backend, Sotto creates compute pipelines when a model first needs them. Opening Whisper no longer waits for unused pipelines. The first transcription and switching to a different model can still involve shader compilation. Sotto keeps no additional shader cache on disk.
 
-  If a Vulkan graph fails during language detection, encoding or decoding, Sotto tries the same recording once on CPU unless the request was cancelled. When the CPU model opens successfully, subsequent requests use it until the model is reloaded. Your saved device preference stays unchanged.
+  If a Vulkan graph fails during language detection, encoding or decoding, Sotto tries the same recording once on CPU unless the request was cancelled. When the CPU model opens successfully, runtime status reports CPU and subsequent requests use it until the model is reloaded. Your saved device preference stays unchanged.
 
 * **sherpa-onnx** runs a closed set of bundles on Windows x64, macOS arm64 and Linux x86_64 (glibc), each with its own family and its own language list. Arbitrary ONNX files are deliberately not picked up: an incompatible graph can throw inside the C++ FFI and crash the process.
 

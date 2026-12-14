@@ -14,7 +14,7 @@ use crate::state::AppState;
 use crate::telemetry::{self, Telemetry};
 use crate::whisper::{EngineEvent, EngineEventRx, InferenceResult};
 use crate::{
-    dictation, dictation_delivery, is_deliverable, post_process_transcription, telemetry_compute,
+    dictation, dictation_delivery, is_deliverable, post_process_transcription,
     telemetry_formatting_enabled, telemetry_pipeline_mode, telemetry_post_engine_failure_context,
     telemetry_recording_mode, DictationDelivery, ProcessedTranscription,
 };
@@ -255,11 +255,8 @@ impl Dispatcher {
             telemetry: DictationTelemetry::capture(
                 config.as_ref(),
                 &telemetry_pipeline_mode(config.as_ref()),
-                inference.model_id.clone(),
-                inference.audio_seconds,
-                inference.inference_time_ms,
+                &inference,
                 processed.ai_status.clone(),
-                inference.cloud_stt,
                 processed.format_counts,
             ),
         };
@@ -591,28 +588,24 @@ struct DictationTelemetry {
 }
 
 impl DictationTelemetry {
-    #[allow(clippy::too_many_arguments)]
     fn capture(
         config: Option<&crate::config::Config>,
         pipeline_mode: &str,
-        stt_model: Option<String>,
-        audio_seconds: f64,
-        stt_millis: u64,
+        inference: &InferenceResult,
         ai_status: Option<crate::ai::step::AiStatus>,
-        cloud_stt: Option<crate::cloud_stt::CloudSttRoute>,
         format_counts: crate::formatter::FormatCountsSnapshot,
     ) -> Self {
         let formatting_enabled = config.is_some_and(telemetry_formatting_enabled);
         Self {
-            cloud_stt,
+            cloud_stt: inference.cloud_stt,
             pipeline_mode: pipeline_mode.to_string(),
             recording_mode: config
                 .map(telemetry_recording_mode)
                 .unwrap_or(telemetry::RecordingMode::NotApplicable),
-            compute: config.map(|config| telemetry_compute(config, stt_model.as_deref())),
-            stt_model,
-            audio_seconds,
-            stt_millis,
+            compute: inference.compute,
+            stt_model: inference.model_id.clone(),
+            audio_seconds: inference.audio_seconds,
+            stt_millis: inference.inference_time_ms,
             ai_status,
             formatting_enabled,
             format_counts,
@@ -723,6 +716,32 @@ fn persist_dictation(
 mod persist_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn dictation_timing_keeps_the_retry_backend_despite_the_gpu_preference() {
+        let config = crate::config::Config::from_json(serde_json::json!({"device":"gpu"}));
+        let inference = InferenceResult {
+            session_id: 1,
+            text: "test".into(),
+            language: None,
+            model_id: Some("tiny".into()),
+            compute: Some(telemetry::Compute::Cpu),
+            cloud_stt: None,
+            inference_time_ms: 500,
+            audio_seconds: 4.0,
+            speech_seconds: None,
+            silent_pcm: false,
+        };
+        let event = DictationTelemetry::capture(
+            Some(&config),
+            "local",
+            &inference,
+            None,
+            Default::default(),
+        );
+        assert!(matches!(event.compute, Some(telemetry::Compute::Cpu)));
+        assert_eq!(event.stt_millis, 500);
+    }
 
     #[test]
     fn completion_reports_where_the_transcript_went() {

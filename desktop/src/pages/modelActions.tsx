@@ -40,7 +40,7 @@ type Params = {
   value: string;
   language?: string;
   onConfigChanged: (partial: Partial<ConfigResult>) => Promise<ConfigResult | null>;
-  onModelsChanged: (models: ModelInfo[]) => void;
+  onRefreshModels: (finishedPreparation?: string) => Promise<void>;
   /** Close the menu before showing the modal; on the catalog page there is
    *  nothing to close. */
   onBeforeDialog?: () => void;
@@ -48,7 +48,7 @@ type Params = {
 };
 
 /** Model catalog operations and their confirmation/progress state. */
-export function useModelActions({ models, value, language, onConfigChanged, onModelsChanged, onBeforeDialog, trackOwnDownloadsOnly = false }: Params) {
+export function useModelActions({ models, value, language, onConfigChanged, onRefreshModels, onBeforeDialog, trackOwnDownloadsOnly = false }: Params) {
   // Lists rather than a single id: several downloads may be running, and
   // finishing the first cleared the "busy" mark from all the rest — the second
   // one's card offered «Скачать» again in the middle of its own download.
@@ -232,11 +232,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
         : t("Не удалось подготовить кэш. Попробуйте ещё раз.");
       showStatus({ kind: code === "CACHE_CANCELLED" ? "info" : "error", text, detail: model.label }, 8000);
     } finally {
-      try {
-        onModelsChanged(await invoke<ModelInfo[]>("list_models"));
-      } catch {
-        showStatus({ kind: "error", text: t("Не удалось обновить список моделей.") }, 8000);
-      }
+      await onRefreshModels(action === "prepare" ? model.id : undefined);
     }
   }
 
@@ -245,8 +241,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
     setDeleting((current) => (current.includes(model.id) ? current : [...current, model.id]));
     try {
       await invoke("delete_model", { model: model.id });
-      const next = await invoke<ModelInfo[]>("list_models");
-      onModelsChanged(next);
+      await onRefreshModels();
       showStatus({ kind: "ok", text: t("Модель удалена: {p0}", { p0: model.label }) }, 7000);
     } catch (error) {
       showStatus({ kind: "error", text: t("Не удалось удалить модель: {p0}", { p0: error instanceof Error ? error.message : String(error) }) }, 9000);
@@ -290,8 +285,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onMo
         showStatus({ kind: "info", text: t("Загрузка отменена"), detail: model.label }, 5000);
         return;
       }
-      const next = await invoke<ModelInfo[]>("list_models");
-      onModelsChanged(next);
+      await onRefreshModels();
       // Downloaded means they wanted to use it: we switch to it right away.
       try {
         await loadThenPersistModel(

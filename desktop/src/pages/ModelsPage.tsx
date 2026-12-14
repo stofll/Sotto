@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "../bridge";
 import { PageHeader } from "../components/Shell";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
@@ -30,10 +29,10 @@ type Props = {
   models: ModelInfo[];
   config: ConfigResult | null;
   onConfigChanged: (partial: Partial<ConfigResult>) => Promise<ConfigResult | null>;
-  onModelsChanged: (models: ModelInfo[]) => void;
+  onRefreshModels: (finishedPreparation?: string) => Promise<void>;
 };
 
-export function ModelsPage({ models, config, onConfigChanged, onModelsChanged }: Props) {
+export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }: Props) {
   const assessmentContext = useMemo(() => ({ models, config }), [models, config]);
   const assessments = useModelAssessments(assessmentContext);
   const [filters, setFilters] = useState<CatalogFilters>(EMPTY_FILTERS);
@@ -48,14 +47,14 @@ export function ModelsPage({ models, config, onConfigChanged, onModelsChanged }:
     value: selectedId,
     language: config?.language,
     onConfigChanged,
-    onModelsChanged,
+    onRefreshModels,
   });
 
   // The catalog includes files found in the models folder: they may have
   // appeared or disappeared while the app sat on another tab.
   useEffect(() => {
-    invoke<ModelInfo[]>("list_models").then(onModelsChanged).catch(() => {});
-  }, [onModelsChanged]);
+    void onRefreshModels();
+  }, [onRefreshModels]);
 
   // The language list is built from the catalog itself: the filter must cover
   // what the models cover, not what somebody once typed in by hand. The filter
