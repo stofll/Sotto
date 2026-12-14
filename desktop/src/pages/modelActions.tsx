@@ -208,6 +208,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onRe
 
   async function changeCache(model: ModelInfo, action: "prepare" | "remove" | "cancel") {
     setPendingCache(null);
+    let finishedPreparation = action === "prepare" ? model.id : undefined;
     showStatus({ kind: "loading", detail: model.label, text: action === "prepare"
       ? t("Подготавливаю кэш…") : action === "cancel" ? t("Отменяю…") : t("Удаляю кэш…") });
     try {
@@ -224,6 +225,8 @@ export function useModelActions({ models, value, language, onConfigChanged, onRe
       }
     } catch (error) {
       const code = error instanceof Error ? error.message : String(error);
+      // A stale confirmation can be rejected while another export still owns the model.
+      if (code === "CACHE_BUSY") finishedPreparation = undefined;
       const text = code === "CACHE_CANCELLED" ? t("Подготовка отменена")
         : code === "CACHE_SPACE" ? t("Не хватает места")
         : code === "CACHE_BUSY" ? t("Дождитесь завершения другой операции и повторите попытку.")
@@ -232,7 +235,7 @@ export function useModelActions({ models, value, language, onConfigChanged, onRe
         : t("Не удалось подготовить кэш. Попробуйте ещё раз.");
       showStatus({ kind: code === "CACHE_CANCELLED" ? "info" : "error", text, detail: model.label }, 8000);
     } finally {
-      await onRefreshModels(action === "prepare" ? model.id : undefined);
+      await onRefreshModels(finishedPreparation);
     }
   }
 

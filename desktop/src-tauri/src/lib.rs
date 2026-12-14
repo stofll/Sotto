@@ -203,8 +203,8 @@ fn app_version(app: AppHandle) -> Result<serde_json::Value, String> {
 ///   route for a new recording. In cloud mode this is the configured remote
 ///   model and `cloud-stt`; the local engine fields remain available for
 ///   diagnostics but are not the model that will transcribe the recording.
-/// - `device`: compute device actually used by the loaded engine ("cpu" /
-///   "gpu"), or null when no engine is loaded
+/// - `device`: device requested for the loaded context ("cpu" / "gpu"),
+///   or null when unloaded. Whisper may also fall back internally.
 /// - `model_loads_on_demand`: the model is not in memory, but it is selected
 ///   and downloaded — so it will be brought back at the next dictation. Tells a
 ///   model unloaded on idle apart from a missing one: there is something to

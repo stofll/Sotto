@@ -172,7 +172,7 @@ def test_cache_insufficient_space_and_unsupported_model(app, page):
     assert not ui.calls("model_cache_action")
 
 
-def test_cache_error_cancel_and_retry(app, page):
+def cache_preparation_page(app, page):
     models, _ = catalog()
     model = next(m for m in models if m["id"] == "parakeet-ultra")
     model.update(
@@ -184,18 +184,43 @@ def test_cache_error_cancel_and_retry(app, page):
     card = page.get_by_test_id("model-parakeet-ultra")
     menu = card.locator(".model-card2__more")
 
-    def prepare():
+    def open_confirmation():
         menu.click()
         page.get_by_role("menuitem", name="Подготовить кэш").click()
-        page.get_by_role("dialog").get_by_role("button", name="Подготовить кэш").click()
+        return page.get_by_role("dialog").get_by_role("button", name="Подготовить кэш")
 
+    return ui, card, open_confirmation
+
+
+def test_busy_cache_request_preserves_the_active_export_if_refresh_fails(app, page):
+    ui, card, open_confirmation = cache_preparation_page(app, page)
+    ui.queue("model_cache_action", {"hold": True}, {"error": "CACHE_BUSY"})
+    open_confirmation().click()
+    page.wait_for_function("window.__sottoTest.pending('model_cache_action')")
+    stale = open_confirmation()
+    ui.emit("model-cache-preparing", {"model": "parakeet-ultra", "preparation_id": 41})
+    expect(card).to_contain_text("Подготовка…")
+    ui.queue("list_models", {"error": "Synthetic refresh failure"})
+    stale.click()
+    expect(page.get_by_text("Synthetic refresh failure", exact=False)).to_be_visible()
+    card.locator(".model-card2__more").click()
+    page.get_by_role("menuitem", name="Отменить подготовку").click()
+    assert ui.calls("model_cache_action")[-1]["args"]["preparationId"] == 41
+    ui.settle("model_cache_action", error="CACHE_CANCELLED")
+    expect(card).not_to_contain_text("Подготовка…")
+
+
+def test_cache_error_cancel_and_retry(app, page):
+    ui, card, open_confirmation = cache_preparation_page(app, page)
+    models = ui.state()["models"]
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
     ui.queue("model_cache_action", {"error": "CACHE_EXPORT"}, {"hold": True})
-    prepare()
+    open_confirmation().click()
     expect(page.get_by_role("alert")).to_contain_text("Не удалось подготовить кэш")
     ui.queue("list_models", {"hold": True})
     ui.emit("model-ready")
     page.wait_for_function("window.__sottoTest.pending('list_models')")
-    prepare()
+    open_confirmation().click()
     # The IPC request is still queued. Cancellation becomes available only
     # after the native side reserves this model.
     assert len(ui.calls("model_cache_action")) == 2
@@ -203,7 +228,7 @@ def test_cache_error_cancel_and_retry(app, page):
     ui.emit("model-cache-preparing", {"model": model["id"], "preparation_id": 41})
     expect(card).to_contain_text("Подготовка…")
     ui.settle("list_models", result=models)
-    menu.click()
+    card.locator(".model-card2__more").click()
     expect(page.get_by_role("menuitem", name="Удалить", exact=True)).to_be_disabled()
     page.get_by_role("menuitem", name="Отменить подготовку").click()
     assert ui.calls("model_cache_action")[-1]["args"]["preparationId"] == 41
@@ -215,7 +240,7 @@ def test_cache_error_cancel_and_retry(app, page):
     # A reply taken during export must not revive the finished operation.
     model["load_cache"].update(state="preparing", preparation_id=41)
     ui.settle("list_models", result=models)
-    prepare()
+    open_confirmation().click()
     expect(card).to_contain_text("Кэш")
     assert [call["args"]["action"] for call in ui.calls("model_cache_action")] == [
         "prepare",
