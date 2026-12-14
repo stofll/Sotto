@@ -12,6 +12,7 @@ Sotto превращает речь в текст и вставляет его �
 [![Downloads](https://img.shields.io/github/downloads/stofll/Sotto/total?style=flat-square&label=downloads&color=0b7285)](https://github.com/stofll/Sotto/releases)
 [![Windows](https://img.shields.io/badge/Windows-x64-0b7285?style=flat-square)](docs/platforms.md)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-0b7285?style=flat-square)](docs/platforms.md)
+[![Linux](https://img.shields.io/badge/Linux-x86__64-0b7285?style=flat-square)](docs/platforms.md#linux-packages)
 [![License](https://img.shields.io/github/license/stofll/Sotto?style=flat-square&color=0b7285)](LICENSE)
 
 **[Скачать Sotto](https://github.com/stofll/Sotto/releases/latest)** · [Сайт](https://sotto.today/ru/) · [Возможности](#возможности) · [Конструктор оверлея](#соберите-свой-оверлей) · [Начало работы](#начало-работы) · [Документация](docs/README.md)
@@ -29,6 +30,7 @@ Sotto превращает речь в текст и вставляет его �
 | **Windows x64 · установщик** | `Sotto-vX.Y.Z-windows-x64-setup.exe` |
 | **Windows x64 · portable** | `Sotto-vX.Y.Z-windows-x64-portable.zip` — [инструкция](docs/portable.md) |
 | **macOS · Apple Silicon** | `Sotto_X.Y.Z_aarch64.dmg` |
+| **Linux x86_64 · glibc** | Пакет Debian (`.deb`) или AppImage (`.AppImage`) |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-ru-dark.png" />
@@ -120,6 +122,7 @@ Sotto превращает речь в текст и вставляет его �
 | --- | --- |
 | **Windows x64** | Запустите установщик `.exe` или распакуйте [портативный ZIP](docs/portable.md) и откройте `Sotto.exe`. |
 | **macOS · Apple Silicon** | Откройте `.dmg` и перетащите Sotto в «Программы». Разрешите доступ к микрофону и функции «Универсальный доступ» по запросу. |
+| **Linux x86_64 · glibc** | Установите пакет `.deb` или разрешите выполнение AppImage и запустите его. См. [инструкцию для Linux](docs/platforms.md#linux-packages). |
 
 Sotto поддерживает Windows, macOS и Linux x86_64. В Wayland глобальные сочетания клавиш и автоматическая вставка зависят от разрешений рабочего стола. Подробности об архитектурах и ограничениях — в [описании поддержки платформ](docs/platforms.md).
 
