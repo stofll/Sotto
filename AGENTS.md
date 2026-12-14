@@ -48,11 +48,11 @@ If a subtree needs different rules, place an `AGENTS.md` there and keep those ru
 
 ## Setup and verification
 
-- Take Node and Rust versions from `.node-version` and `rust-toolchain.toml`, and pnpm from `desktop/package.json`'s `packageManager`. Use pnpm and preserve the checked-in lockfiles; update them when intentionally changing dependencies.
-- Run frontend commands in `desktop/`: `pnpm install --frozen-lockfile` for setup, `pnpm tauri dev` for the full app, or `pnpm dev` for frontend-only work. Native prerequisites are in the development guide.
+- Take Bun and Rust versions from `.bun-version` and `rust-toolchain.toml`. Use Bun (`bun.lock`) and preserve the checked-in lockfiles; update them when intentionally changing dependencies.
+- Run frontend commands in `desktop/`: `bun install --frozen-lockfile` for setup, `bun run tauri dev` (or `cargo xtask dev`) for the full app, or `bun run dev` for frontend-only work. From the repo root, `cargo xtask check` runs `tsgo` (including `tests/ui/tsconfig.json`), `vite build`, bundle budgets, `i18n`, `oxlint`, and `vitest` in parallel (`cargo xtask check --all` adds `setup`, `site`, and `scripts` tests). Native prerequisites are in the development guide.
 - Use [docs/testing.md](docs/testing.md) as the checklist rather than maintaining another full copy here. [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml) defines the actual CI jobs, platform matrix, and preparation steps.
-- For UI text/i18n changes, also run `pnpm i18n:check` from `desktop/`.
-- Before native checks on a clean checkout, build the frontend with `pnpm build` from `desktop/`. On Windows, follow CI's Sherpa runtime preparation before direct Cargo builds/tests; plain Cargo does not run Tauri's bundling hook. Run Cargo commands in `desktop/src-tauri/`, using `--locked` where CI does.
+- For UI text/i18n changes, also run `bun run i18n:check` from `desktop/` (or `cargo xtask i18n` from the repo root).
+- Before native checks on a clean checkout, build the frontend with `bun run build` from `desktop/`. On Windows, follow CI's Sherpa runtime preparation before direct Cargo builds/tests; plain Cargo does not run Tauri's bundling hook. Run Cargo commands in `desktop/src-tauri/`, using `--locked` where CI does.
 - Reuse the default Cargo target directory. Do not create a per-task `CARGO_TARGET_DIR` inside the repository: each full build costs several gigabytes and is never cleaned up. Keep logs, screenshots, and reports out of `target/`; put them in a temporary directory outside the repository.
 - Ordinary Rust checks use CPU defaults. Enable `gpu-vulkan` or `gpu-metal` only for the appropriate platform and task; do not use `--all-features` as a generic check because these GPU backends are platform-specific.
 - Add or update regression tests for behavior changes. During development, run checks relevant to the change; before a PR, follow the required checklist.

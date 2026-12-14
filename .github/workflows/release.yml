@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/check-version.sh "$RELEASE_TAG"
-          version=$(node -p "require('./desktop/package.json').version")
+          version=$(bun -p "require('./desktop/package.json').version")
           case "${version%%+*}" in
             *-*) echo 'prerelease=true' >> "$GITHUB_OUTPUT" ;;
             *) echo 'prerelease=false' >> "$GITHUB_OUTPUT" ;;
@@ -129,17 +129,10 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          version: 11.9.0
-
-      - name: Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: desktop/pnpm-lock.yaml
+          bun-version-file: .bun-version
 
       # The version comes from rust-toolchain.toml at the repo root; all that
       # is left here is the target triple, which that file does not carry.
@@ -178,6 +171,18 @@ jobs:
             workspace=$(cygpath -w "$workspace")
           fi
           echo "RUSTFLAGS=--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$workspace=/build" >> "$GITHUB_ENV"
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad  # v0.0.9
+
+      - name: Configure compiler cache and CMake parallelism
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
@@ -221,7 +226,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: desktop
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       # `sherpa-onnx-sys` downloads the native archive itself and does not
       # verify its hash. Download and check it here, then hand the build script
@@ -272,7 +277,7 @@ jobs:
         working-directory: desktop/src-tauri
         shell: bash
         run: |
-          pnpm --dir .. build
+          bun --cwd .. run build
           cargo build --release --locked --features gpu-metal
           sh ../../scripts/check-macos-native-libs.sh "$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/Sotto"
 
@@ -359,15 +364,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $version = node -p "require('./package.json').version"
+          $version = bun -p "require('./package.json').version"
           $payload = Join-Path $env:CARGO_TARGET_DIR "$env:CARGO_BUILD_TARGET/release/bundle/nsis/Sotto_${version}_x64-setup.exe"
           $setup = Join-Path $env:RUNNER_TEMP "Sotto-v${version}-windows-x64-setup.exe"
           $digest = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
-          pnpm setup:package --payload $payload --sha256 $digest --output $setup
+          bun run setup:package --payload $payload --sha256 $digest --output $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup build failed" }
-          pnpm setup:check
+          bun run setup:check
           if ($LASTEXITCODE -ne 0) { throw "Setup bundle budget failed" }
-          pnpm tauri signer sign --app-version $version $setup
+          bun run tauri signer sign --app-version $version $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup signing failed" }
           python ../scripts/check-build-paths.py $setup
           if ($LASTEXITCODE -ne 0) { throw "Setup contains build machine paths" }
@@ -390,7 +395,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dmg-bootstrap"
           "$RUNNER_TEMP/dmg-bootstrap/bin/pip" install uv==0.13.5
           export PATH="$RUNNER_TEMP/dmg-bootstrap/bin:$PATH"
-          version=$(node -p "require('./desktop/package.json').version")
+          version=$(bun -p "require('./desktop/package.json').version")
           image="$RUNNER_TEMP/Sotto_${version}_aarch64.dmg"
           app="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/bundle/macos/Sotto.app"
           sh scripts/check-macos-native-libs.sh "$app/Contents/Frameworks/libsotto-gigaam-runtime.dylib"
@@ -399,7 +404,7 @@ jobs:
 
       - name: Verify compiled Whisper CPU baseline
         shell: bash
-        run: node scripts/check-ggml-baseline.mjs "$CARGO_TARGET_DIR"
+        run: bun scripts/check-ggml-baseline.mjs "$CARGO_TARGET_DIR"
 
       - name: Package Windows portable ZIP
         if: runner.os == 'Windows'

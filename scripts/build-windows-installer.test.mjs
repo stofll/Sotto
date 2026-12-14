@@ -53,11 +53,11 @@ function cargo {
         }
     }
 }
-function pnpm {
+function bun {
     if (-not [Environment]::GetEnvironmentVariables().Contains('TAURI_SIGNING_PRIVATE_KEY_PASSWORD')) {
         throw 'The inherited empty signing password must remain present'
     }
-    Add-Content -LiteralPath $env:SOTTO_TEST_LOG -Value ('pnpm ' + ($args -join ' '))
+    Add-Content -LiteralPath $env:SOTTO_TEST_LOG -Value ('bun ' + ($args -join ' '))
     $global:LASTEXITCODE = 0
 }
 & (Join-Path $env:SOTTO_TEST_FIXTURE 'scripts/build-windows-installer.ps1')
@@ -78,7 +78,7 @@ function pnpm {
       expected.push('cargo clean --release -p sherpa-onnx-sys', 'cargo build --release --locked -p sherpa-onnx-sys');
     }
     if (scenario !== 'failed-build') {
-      expected.push('stage', 'pnpm --dir .. exec tauri build --features gpu-vulkan -- --locked');
+      expected.push('stage', 'bun --cwd .. x tauri build --features gpu-vulkan -- --locked');
       assert.equal(result.status, 0, result.stderr);
     } else assert.notEqual(result.status, 0);
     assert.deepEqual(calls, expected);

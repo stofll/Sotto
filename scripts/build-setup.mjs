@@ -45,9 +45,8 @@ function main() {
   if (payload === output || existsSync(output)) throw new Error("Output must be a new file, separate from the NSIS payload");
   const { version } = JSON.parse(readFileSync(join(root, "desktop/package.json"), "utf8"));
   validatePayload(payload, version, args["--sha256"]);
-  const pnpm = process.env.npm_execpath;
-  if (!pnpm) throw new Error("Run through pnpm setup:package");
-  execFileSync(process.execPath, [pnpm, "setup:build"], { cwd: join(root, "desktop"), stdio: "inherit" });
+  const runner = process.versions.bun ? process.execPath : "bun";
+  execFileSync(runner, ["run", "setup:build"], { cwd: join(root, "desktop"), stdio: "inherit" });
   const native = join(root, "desktop/setup/src-tauri");
   // Isolate setup artifacts from any caller's application/GPU target directory.
   const target = join(native, "target");

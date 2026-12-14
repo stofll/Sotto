@@ -12,7 +12,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "desktop/pnpm-lock.yaml"
+      - "desktop/bun.lock"
       - "desktop/package.json"
       - "desktop/src-tauri/Cargo.lock"
       - "desktop/src-tauri/Cargo.toml"
@@ -50,15 +50,10 @@ jobs:
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          version: 11.9.0
+          bun-version-file: .bun-version
 
       # The version comes from rust-toolchain.toml at the repo root.
       - name: Install Rust toolchain
@@ -73,7 +68,7 @@ jobs:
       - run: mkdir -p sbom
 
       - name: Native source and archive inventory
-        run: node scripts/generate-native-inventory.mjs sbom/native-components.json
+        run: bun scripts/generate-native-inventory.mjs sbom/native-components.json
 
       - name: Install cargo-cyclonedx
         run: cargo install cargo-cyclonedx --version 0.5.9 --locked
@@ -107,35 +102,63 @@ jobs:
 
       - name: Install frontend deps
         working-directory: desktop
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: SBOM — npm
         working-directory: desktop
         run: |
-          pnpm dlx @cyclonedx/cdxgen@12.8.4 \
-            -t pnpm \
+          bun x @cyclonedx/cdxgen@12.8.4 \
+            -t bun \
             --spec-version 1.6 \
             -o "$GITHUB_WORKSPACE/sbom/sbom-npm.cdx.json" \
             .
 
       # A readable slice on top of the SBOM: what arrived and under which
-      # license. `paths` is dropped from the pnpm output — those are absolute
-      # runner paths and have no business being in an artifact.
+      # license, without runner-specific absolute paths.
       - name: npm license report
         working-directory: desktop
         run: |
-          for scope in prod dev; do
-            if [ "$scope" = prod ]; then flag=--prod; else flag=--dev; fi
-            pnpm licenses list "$flag" --json > "/tmp/licenses-$scope.json"
-            node -e '
-              const fs = require("fs");
-              const src = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              for (const group of Object.values(src)) {
-                for (const pkg of group) delete pkg.paths;
+          bun -e '
+            const fs = require("fs");
+            const path = require("path");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const readPkg = (dir) => {
+              try { return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")); }
+              catch { return null; }
+            };
+            const collect = (roots) => {
+              const seen = new Map();
+              const queue = [...Object.keys(roots || {})];
+              while (queue.length) {
+                const name = queue.shift();
+                if (seen.has(name)) continue;
+                const meta = readPkg(path.join("node_modules", name));
+                if (!meta) continue;
+                seen.set(name, meta);
+                for (const dep of Object.keys(meta.dependencies || {})) {
+                  if (!seen.has(dep)) queue.push(dep);
+                }
               }
-              fs.writeFileSync(process.argv[2], JSON.stringify(src, null, 2) + "\n");
-            ' "/tmp/licenses-$scope.json" "$GITHUB_WORKSPACE/sbom/licenses-npm-$scope.json"
-          done
+              const grouped = {};
+              for (const meta of seen.values()) {
+                const license = typeof meta.license === "string"
+                  ? meta.license
+                  : (meta.license?.type || "UNKNOWN");
+                (grouped[license] ??= []).push({
+                  name: meta.name,
+                  versions: [meta.version],
+                  license,
+                });
+              }
+              for (const group of Object.values(grouped)) {
+                group.sort((a, b) => a.name.localeCompare(b.name));
+              }
+              return grouped;
+            };
+            const outDir = path.join(process.env.GITHUB_WORKSPACE, "sbom");
+            fs.writeFileSync(path.join(outDir, "licenses-npm-prod.json"), JSON.stringify(collect(pkg.dependencies), null, 2) + "\n");
+            fs.writeFileSync(path.join(outDir, "licenses-npm-dev.json"), JSON.stringify(collect(pkg.devDependencies), null, 2) + "\n");
+          '
 
       # Not a gate but a summary in the log: how many components made it into
       # the inventory and how many had no license. An empty license is not
@@ -144,7 +167,7 @@ jobs:
       # it is what a human looks at.
       - name: Summary
         run: |
-          node -e '
+          bun -e '
             const fs = require("fs");
             for (const f of ["sbom/sbom-rust.cdx.json", "sbom/sbom-rust-setup.cdx.json", "sbom/sbom-npm.cdx.json"]) {
               const bom = JSON.parse(fs.readFileSync(f, "utf8"));

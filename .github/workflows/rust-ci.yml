@@ -255,32 +255,37 @@ jobs:
           # it changed the lockfile and a prefix restore when it did.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup Node.js
-        if: needs.changes.outputs.app != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Install cargo-nextest
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          node-version-file: .node-version
+          tool: nextest
 
-      - name: Install pnpm
+      - name: Configure CMake parallelism
         if: needs.changes.outputs.app != 'false'
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        shell: bash
+        run: echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
+
+      - name: Setup Bun
+        if: needs.changes.outputs.app != 'false'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          version: 11.9.0
+          bun-version-file: .bun-version
 
       - name: Install frontend deps
         if: needs.changes.outputs.app != 'false'
         working-directory: desktop
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Build frontend (produces desktop/dist for Tauri macro)
         if: needs.changes.outputs.app != 'false'
         working-directory: desktop
-        run: pnpm build
+        run: bun run build
 
       - name: Build Windows setup frontend
         if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
         working-directory: desktop
-        run: pnpm setup:build
+        run: bun run setup:build
 
       - name: Check Windows setup
         if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
@@ -293,11 +298,11 @@ jobs:
 
       - name: Windows packaging regressions
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
-        run: node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
+        run: bun test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
 
       - name: Compile Windows installer and test native options
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
-        run: node scripts/test-nsis-bundle.mjs
+        run: bun scripts/test-nsis-bundle.mjs
 
       # The release builds its disk image with dmgbuild only on a tag, so
       # exercise the same script headlessly with a signed synthetic bundle.
@@ -400,21 +405,21 @@ jobs:
         working-directory: desktop
         shell: bash
         run: |
-          pnpm build:cli
+          bun run build:cli
           ./src-tauri/target/debug/bin/sotto --version
 
       - name: Verify the CLI in the macOS app
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         working-directory: desktop
         run: |
-          pnpm exec tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          bun x tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
           app=src-tauri/target/debug/bundle/macos/Sotto.app
           codesign --verify --deep --strict "$app"
           "$app/Contents/Helpers/sotto" --version
 
       - name: Verify compiled Whisper CPU baseline
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
-        run: node scripts/check-ggml-baseline.mjs desktop/src-tauri/target
+        run: bun scripts/check-ggml-baseline.mjs desktop/src-tauri/target
 
       - name: Test model benchmark arguments
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
@@ -424,7 +429,9 @@ jobs:
       - name: Test
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
-        run: cargo test --locked --workspace --verbose
+        run: |
+          cargo nextest run --locked --workspace
+          cargo test --locked --workspace --doc
 
       # Include dev-dependencies in the shared cache without running tests or
       # downloading speech models again after the PR has passed.
@@ -474,35 +481,22 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        with:
-          version: 11.9.0
-
-      - name: Cache pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.local/share/pnpm/store
-          key: ${{ runner.os }}-pnpm-${{ hashFiles('desktop/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-
+          bun-version-file: .bun-version
 
       - name: Install
         working-directory: desktop
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       - name: Typecheck
         working-directory: desktop
-        run: npx tsc --noEmit
+        run: bun x tsgo --noEmit
 
       - name: Lint (rules of hooks)
         working-directory: desktop
-        run: pnpm lint
+        run: bun run lint
 
       # The Playwright harness has its own tsconfig: it lives outside
       # desktop/src and the run above does not cover it. Without this step a
@@ -510,32 +504,32 @@ jobs:
       # only when a UI test fails and the cause is no longer visible.
       - name: Typecheck UI test harness
         working-directory: desktop
-        run: npx tsc --noEmit -p ../tests/ui/tsconfig.json
+        run: bun x tsgo --noEmit -p ../tests/ui/tsconfig.json
 
       - name: Translation coverage
         working-directory: desktop
-        run: pnpm i18n:check
+        run: bun run i18n:check
 
       - name: Unit tests (Vitest)
         working-directory: desktop
-        run: pnpm test
+        run: bun run test
 
       - name: Build
         working-directory: desktop
-        run: pnpm build
+        run: bun run build
 
       - name: Build and check setup frontend
         working-directory: desktop
         run: |
-          pnpm setup:build
-          pnpm setup:check
+          bun run setup:build
+          bun run setup:check
 
       # Initial window payload budget. Vite's 500 KB warning does not fail the
       # build, so the weight creeps up unnoticed; here it can only grow
       # together with a deliberately raised threshold.
       - name: Bundle size budget
         working-directory: desktop
-        run: pnpm bundle:check
+        run: bun run bundle:check
 
   # Static gate: no `sidecar_invoke` left in the frontend.
   # Catches regressions if a new caller reintroduces the legacy
