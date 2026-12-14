@@ -1,6 +1,6 @@
 // Inspect generated CMake caches, not just the requested toolchain settings.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 
 const root = process.argv[2];
 if (!root) throw new Error('Usage: node scripts/check-ggml-baseline.mjs <cargo-target-dir>');
@@ -30,7 +30,8 @@ function inspect(directory, depth = 0) {
     if (entry.name === 'build') {
       for (const build of readdirSync(path, { withFileTypes: true })) {
         if (!build.isDirectory() || !build.name.startsWith('whisper-rs-sys-')) continue;
-        const cache = join(path, build.name, 'out', 'build', 'CMakeCache.txt');
+        const buildDir = join(path, build.name, 'out', 'build');
+        const cache = join(buildDir, 'CMakeCache.txt');
         let text;
         try {
           text = readFileSync(cache, 'utf8');
@@ -53,6 +54,14 @@ function inspect(directory, depth = 0) {
             if (!/(^|\s)[-/]O2(\s|$)/.test(values.get(key) ?? '')) {
               throw new Error(`${cache}: expected /O2 in ${key}, got ${values.get(key) ?? '<missing>'}`);
             }
+          }
+        }
+        // Absolute includes can leak through __FILE__ even with Rust path remapping.
+        const generated = join(buildDir, 'sotto-whisper.cpp');
+        if (existsSync(generated)) {
+          const source = readFileSync(generated, 'utf8');
+          for (const [, header] of source.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)) {
+            if (win32.isAbsolute(header)) throw new Error(`${generated}: absolute include in Whisper source`);
           }
         }
         console.log(`Verified Whisper CPU baseline: ${cache}`);
