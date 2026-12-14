@@ -107,14 +107,14 @@ function pageFor(tab: TabId, data: {
     return <DataLoadingState failed={data.startup[resource] === "error"} onRetry={() => data.onRetryStartup(resource)}/>;
   }
   switch (tab) {
-    case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} onConfigChanged={data.onConfigChanged}/>;
+    case "settings": return <SettingsPage config={data.config} microphones={data.microphones} microphonesLoading={data.startup.microphones === "loading"} models={data.models} portable={data.runtime?.portable} linuxInput={data.runtime?.linux_input} onConfigChanged={data.onConfigChanged}/>;
     case "models": return <ModelsPage models={data.models} config={data.config} onConfigChanged={data.onConfigChanged} onModelsChanged={data.onModelsChanged}/>;
     case "text": return <TextPageLoader config={data.config} onConfigChanged={data.onConfigChanged} previewDraft={data.textPreviewDraft} onPreviewDraftChange={data.onTextPreviewDraftChange}/>;
     case "ai": return <AiPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onNavigate={(t) => data.onNavigate(t)}/>;
     case "integrations": return <IntegrationsPage config={data.config?.ai_processing ?? null} apiKeys={data.apiKeys} onConfigChanged={data.onConfigChanged} onApiKeysChanged={data.onApiKeysChanged}/>;
     case "history": return <HistoryPageLoader focus={data.historyFocus} config={data.config}/>;
     case "stats": return <StatsPage stats={data.stats} typingSpeedCpm={data.config?.typing_speed_cpm} onRefresh={data.onStatsRefresh}/>;
-    case "info": return <InfoPage version={data.version} config={data.config} onConfigChanged={data.onConfigChanged} onStartOnboarding={data.onStartOnboarding} installRequested={data.updateInstallRequested} onInstallRequestHandled={data.onUpdateInstallRequestHandled}/>;
+    case "info": return <InfoPage version={data.version} config={data.config} linuxInput={data.runtime?.linux_input} onConfigChanged={data.onConfigChanged} onStartOnboarding={data.onStartOnboarding} installRequested={data.updateInstallRequested} onInstallRequestHandled={data.onUpdateInstallRequestHandled}/>;
   }
 }
 
@@ -214,6 +214,8 @@ export function MainWindow() {
   const [telemetryQuestionHidden, setTelemetryQuestionHidden] = useState(false);
   // Release notes wait for the next launch once the introduction was shown.
   const [introductionShown, setIntroductionShown] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsavedDictations, setUnsavedDictations] = useState<UnsavedDictation[]>([]);
   const [recordingState, setRecordingState] = useState<RecordingState>("idle");
@@ -358,6 +360,15 @@ export function MainWindow() {
   useEffect(() => {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
+    unlisteners.push(subscribe<{ emergency_copy?: boolean; message?: string }>("paste-failed", (event) => {
+      if (mounted && event?.emergency_copy && event.message) setDeliveryNotice(event.message);
+      else if (mounted && event?.message) setSessionError(event.message);
+    }));
+    unlisteners.push(subscribe<{ start_failed?: boolean; message?: string }>("whisper-failed", (event) => {
+      if (mounted && event?.start_failed && event.message) setSessionError(event.message);
+    }));
+    unlisteners.push(subscribe<string>("submit-warning", (message) => { if (mounted) setSessionError(message); }));
+    unlisteners.push(subscribe("recording-started", () => { if (mounted) setSessionError(null); }));
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
     // Native `app-error` events with `kind === "permission"` carry
     // a TCC-denial hint (macOS Privacy panes). We surface them as a dedicated
@@ -393,6 +404,7 @@ export function MainWindow() {
     }));
     const refreshModels = () => { void loadModels(); };
     const refreshRuntime = () => { void loadRuntime(); };
+    unlisteners.push(subscribe<unknown>("linux-input-changed", refreshRuntime));
     // Only offer cancellation once the engine has registered this export.
     unlisteners.push(subscribe<{ model: string; preparation_id: number }>("model-cache-preparing", ({ model, preparation_id }) => {
       if (!mounted) return;
@@ -405,7 +417,7 @@ export function MainWindow() {
     }));
     unlisteners.push(subscribe<string>("whisper-loading", (name) => {
       if (!mounted) return;
-      setRecordingState("loading");
+      setRecordingState((current) => current === "recording" || current === "processing" ? current : "loading");
       setRuntime((current) => ({
         ...current,
         model_loaded: false,
@@ -430,7 +442,7 @@ export function MainWindow() {
       if (!mounted) return;
       setDownloadProgress(null);
       refreshRuntime();
-      setRecordingState("error");
+      setRecordingState((current) => current === "recording" || current === "processing" ? current : "error");
       if (payload?.message) setError(payload.message);
     }));
     // Unloading clears both the loaded model and its flag in the list — we
@@ -615,6 +627,12 @@ export function MainWindow() {
                 <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть")} onClick={() => setPermissions((cur) => cur.filter((q) => q.permission !== p.permission))}>
                   <Icon name="x" size={14}/>
                 </button>
+              </Card>
+            ))}
+            {([["delivery", deliveryNotice, setDeliveryNotice], ["session", sessionError, setSessionError]] as const).map(([key, notice, dismiss]) => notice && (
+              <Card key={key} pad="rows" className="window-banner window-banner--stacked">
+                <div role="alert" className="window-banner__copy">{notice}</div>
+                <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => dismiss(null)}>×</button>
               </Card>
             ))}
             {visibleError && <div role="alert" style={{ margin: "14px 32px 0", padding: "10px 12px", borderRadius: "var(--radius-sm)", background: "var(--err-soft)", border: "1px solid color-mix(in srgb, var(--err) 35%, transparent)", color: "var(--err)", font: "500 12px/1.35 var(--font-sans)" }}>{visibleError}</div>}

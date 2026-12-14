@@ -52,6 +52,75 @@ def first_run(app, step=0, **kwargs):
     )
 
 
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("failed", [True, False])
+def test_wayland_introduction_and_help_use_actual_grants(
+    app, page, locale, theme, failed
+):
+    page.set_viewport_size({"width": 1000, "height": 710})
+    ui = first_run(
+        app,
+        config={
+            "ui_language": locale,
+            "theme": theme,
+            "hotkey": "ctrl+shift+space",
+            "auto_paste": True,
+            "preserve_clipboard": failed,
+        },
+        runtime={
+            "os": "linux",
+            "model_loaded": True,
+            "loaded_model": "turbo",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": None if failed else "Portal F9",
+                "shortcut_failed": failed,
+                "paste_granted": False,
+            },
+        },
+        models=[{**MODELS[0], "downloaded": True}],
+    )
+    key = "Sotto --toggle-dictation" if failed else "Portal F9"
+    if failed:
+        hint = "Откройте «Историю»" if locale == "ru" else "Open History"
+    else:
+        hint = "Вставьте его вручную" if locale == "ru" else "Paste it manually"
+    region = page.get_by_test_id("onboarding")
+    expect(region).to_contain_text(key)
+    expect(region).not_to_contain_text("Space")
+    expect(region).to_contain_text(hint)
+    expect(region.get_by_role("heading", level=1)).to_be_focused()
+    assert region.evaluate("e => e.scrollWidth - e.clientWidth") <= 1
+    page.get_by_role(
+        "button",
+        name="Пропустить введение" if locale == "ru" else "Skip introduction",
+        exact=True,
+    ).click()
+    banner = page.locator(".window-banner__copy")
+    expect(banner).to_contain_text(key)
+    expect(banner).to_contain_text(hint)
+    ui.nav("info")
+    help_page = page.get_by_test_id("page-info")
+    expect(help_page).to_contain_text(key)
+    expect(help_page).to_contain_text(hint)
+    expect(help_page).not_to_contain_text("Space")
+    expect(help_page).to_contain_text("Sotto --cancel-dictation")
+    page.evaluate(
+        "Object.assign(window.__sottoTest.state.runtime.linux_input, "
+        "{shortcut:'Portal F8', shortcut_failed:false, paste_granted:true})"
+    )
+    ui.emit("linux-input-changed")
+    expect(help_page).to_contain_text("Portal F8")
+    expect(help_page).not_to_contain_text(hint)
+    expect(help_page).not_to_contain_text(key)
+    page.evaluate("window.__sottoTest.state.runtime.linux_input.paste_granted=false")
+    ui.emit("linux-input-changed")
+    expect(help_page).to_contain_text(
+        "Нужно разрешение Wayland" if locale == "ru" else "Wayland permission required"
+    )
+
+
 def telemetry_events(ui):
     return [call["args"]["event"] for call in ui.calls("track_ui_event")]
 
@@ -342,8 +411,14 @@ def test_downloaded_model_activation_failure_preserves_current_model_and_retries
     assert not ui.calls("download_model")
 
 
-def test_model_radios_keep_keyboard_focus_and_name_only_the_model(app, page):
-    ui = first_run(app, 1)
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_model_radios_keep_keyboard_focus_and_name_only_the_model(
+    app, page, locale, theme
+):
+    ui = first_run(
+        app, 1, runtime={"os": "linux"}, config={"ui_language": locale, "theme": theme}
+    )
     turbo = page.get_by_role("radio", name="Whisper turbo", exact=True)
     expect(turbo).to_be_checked()
     turbo.focus()

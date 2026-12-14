@@ -14,6 +14,26 @@
 // tPlural picks the right one by the array's length.
 
 export const en: Record<string, string | string[]> = {
+  "Wayland не назначил сочетание. Выберите другое или назначьте его в системных настройках для Sotto --toggle-dictation.": "Wayland did not assign a shortcut. Choose another or bind Sotto --toggle-dictation in system settings.",
+  "Не удалось назначить сочетание. Выберите другое или повторите попытку.": "Could not register the shortcut. Choose another or try again.",
+  "Ожидаем разрешения…": "Waiting for permission…",
+  "Отключить вставку Wayland": "Disconnect Wayland paste",
+  "Разрешить вставку Wayland": "Allow Wayland paste",
+  "Запись отправляется выбранному провайдеру распознавания речи.": "The recording goes to your chosen speech recognition provider.",
+  "Для AppImage замените Sotto в командах полным путём к файлу AppImage в кавычках.": "For AppImage, replace Sotto in commands with the full path to your AppImage in quotes.",
+  "Подтвердите сочетание в системном диалоге.": "Confirm the shortcut in the system dialog.",
+  "Проверьте назначение горячей клавиши.": "Check the shortcut assignment.",
+  "Откройте «Историю» и скопируйте текст оттуда.": "Open History and copy the text from there.",
+  "Текст попадёт в буфер обмена. Вставьте его вручную.": "Text goes to the clipboard. Paste it manually.",
+  "Для автовставки выберите «Разрешить вставку Wayland» в настройках Sotto.": "For automatic paste, select Allow Wayland paste in Sotto settings.",
+  "Запустить и остановить диктовку также можно из меню в трее.": "You can also start and stop dictation from the tray menu.",
+  "Во время диктовки оставьте курсор в нужном поле.": "Keep the cursor in the target field while dictating.",
+  "Во время записи появляется оверлей или системное уведомление.": "An overlay or system notification appears during recording.",
+  "Текст вставляется в активное поле и сохраняется в истории.": "Text is pasted into the active field and saved to History.",
+  "Ручная вставка": "Manual paste",
+  "Не назначено": "Unassigned",
+  "Нужно разрешение Wayland": "Wayland permission required",
+  "Для Ctrl+V разрешите управление клавиатурой до выхода из Sotto. Экран и мышь не запрашиваются. Без разрешения вставляйте текст вручную.": "Allow keyboard control for Ctrl+V until Sotto quits. Sotto does not request screen or pointer access. Without permission, paste manually.",
   "Доступна новая версия Sotto {p0}": "Sotto {p0} is available",
   "Обновитесь, когда будет удобно.": "Update whenever it suits you.",
   "Закрыть уведомление": "Dismiss notification",
@@ -582,7 +602,9 @@ export const en: Record<string, string | string[]> = {
   "Не удалось скачать модель: {p0}": "Could not download model: {p0}",
   "Подготавливаю локальную модель": "Preparing the local model",
   "Подключение к backend": "Connecting to the backend",
-  "Текст вставлен": "Text is ready",
+  "Текст вставлен": "Text inserted",
+  "Текст сохранён в истории": "Text saved to History",
+  "Текст скопирован в буфер": "Text copied to clipboard",
   "{p0} символов вставлено": "{p0} characters inserted",
   "Запись не была обработана": "The recording was not processed",
   "Отменить overlay": "Dismiss the overlay",
@@ -605,8 +627,6 @@ export const en: Record<string, string | string[]> = {
   "Модель распознавания не скачана.": "The speech model has not been downloaded.",
   "Не удалось распознать речь. Откройте раздел «Модели» и убедитесь, что модель скачана.":
     "Could not transcribe. Open Models and make sure a model is downloaded.",
-  "Не удалось загрузить модель. Откройте раздел «Модели» и попробуйте снова.":
-    "Could not load the model. Open Models and try again.",
   "Не удалось вставить текст в активное окно.": "Could not insert the text into the active window.",
   "Несохранённая диктовка": "Unsaved dictation",
   "Не удалось скопировать.": "Could not copy.",
@@ -837,10 +857,10 @@ export const en: Record<string, string | string[]> = {
   "LLM-этап": "LLM stage",
   "В текущем режиме LLM пропускается: итогом становится локально отформатированный текст.":
     "The current mode skips the LLM: the locally formatted text is the result.",
-  "Если запись не короче {p0} с, текст отправляется выбранному LLM-провайдеру. При таймауте вставляется локальный fallback.":
-    "If the recording is at least {p0} s long, the text goes to the selected LLM provider. On timeout the local fallback is pasted.",
-  "Текст отправляется выбранному LLM-провайдеру. При таймауте вставляется локальный fallback.":
-    "The text goes to the selected LLM provider. On timeout the local fallback is pasted.",
+  "Если запись не короче {p0} с, текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.":
+    "If the recording is at least {p0} s long, the text goes to the selected LLM provider. If the request times out, Sotto uses the local text.",
+  "Текст отправляется выбранному LLM-провайдеру. При таймауте используется локальный текст.":
+    "The text goes to the selected LLM provider. If the request times out, Sotto uses the local text.",
   "Вставка и история": "Pasting and history",
   "Готовый текст вставляется в исходное окно, а запись сохраняется в истории вместе с raw/formatted/final версиями и статистикой обработки.":
     "The finished text is pasted into the original window, and the entry is stored in history with its raw, formatted and final versions plus processing stats.",
@@ -1373,10 +1393,10 @@ export const en: Record<string, string | string[]> = {
   "Выключено": "Off",
   "выключено": "off",
   "{p0} копия": "{p0} copy",
-  "LLM не настроена, вставлен локальный текст": "LLM is not set up, local text pasted",
-  "LLM не ответила, вставлен локальный текст": "The LLM did not answer; local text was pasted",
-  "Лимит LLM, вставлен локальный текст": "LLM rate limit; local text was pasted",
-  "Ошибка LLM, вставлен локальный текст": "LLM error; local text was pasted",
+  "LLM не настроена, использован локальный текст": "LLM is not set up, using local text",
+  "LLM не ответила, использован локальный текст": "No LLM response, using local text",
+  "Лимит LLM, использован локальный текст": "LLM rate limit, using local text",
+  "Ошибка LLM, использован локальный текст": "LLM error, using local text",
   "день|дня|дней": ["day", "days"],
   "активный термин|активных термина|активных терминов": ["active term", "active terms"],
   "Удаляет из распознанного текста слова-паразиты, повторы и лишние пробелы, исправляет пунктуацию. Применяются только включённые правила.": "Removes filler words, repetitions and extra spaces from recognized text, and fixes punctuation. Only enabled rules are applied.",

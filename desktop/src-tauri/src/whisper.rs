@@ -848,9 +848,9 @@ impl Engine {
                 // here keeps slow disk I/O ahead of all audio commands without
                 // blocking capture or the UI.
                 let threads = sherpa_threads();
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(sotto_sherpa)]
                 let cached = crate::model_cache::open(name, &files, threads, reason, can_open)?;
-                #[cfg(not(any(windows, target_os = "macos")))]
+                #[cfg(not(sotto_sherpa))]
                 let cached = {
                     if reason == ModelLoadReason::Restore {
                         crate::model::verify_bundle_files(name)?;

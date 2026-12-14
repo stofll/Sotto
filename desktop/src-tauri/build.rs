@@ -1,5 +1,7 @@
 #[path = "build_support/engine_versions.rs"]
 mod engine_versions;
+#[path = "build_support/sherpa.rs"]
+mod sherpa;
 
 /// Every command in `generate_handler!`. Declaring them makes Tauri check each
 /// call against the window's capability, so a window reaches only the
@@ -63,6 +65,7 @@ const APP_COMMANDS: &[&str] = &[
     "export_dictionary_set",
     "check_accessibility",
     "test_paste",
+    "set_wayland_paste",
     "track_ui_event",
     "preview_sound_cue",
     "import_sound_cue",
@@ -97,11 +100,17 @@ fn main() {
     println!("cargo:rustc-env=SOTTO_WHISPER_VERSION={whisper}");
     println!("cargo:rustc-env=SOTTO_SHERPA_VERSION={sherpa}");
 
-    let _gigaam_build_lock = matches!(
-        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
-        Ok("windows" | "macos")
-    )
-    .then(|| {
+    if sherpa::linux() {
+        // Debian's private library directory, then Cargo's adjacent runtime.
+        // linuxdeploy rewrites the AppImage's runpath to its own usr/lib.
+        // The sys crate truncates its adjacent copies on rebuild. Keep
+        // mapped dev libraries private, ahead of Cargo's LD_LIBRARY_PATH.
+        println!("cargo:rerun-if-changed=../../scripts/linux-runtime.sha256");
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib/sotto:$ORIGIN/sotto-runtime:$ORIGIN/../sotto-runtime:$ORIGIN/../lib");
+        println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
+    }
+    sherpa::main();
+    let _gigaam_build_lock = sherpa::supported().then(|| {
         println!("cargo:rerun-if-changed=native/gigaam");
         println!("cargo:rerun-if-changed=../../scripts/build-gigaam-runtime.mjs");
         println!("cargo:rerun-if-changed=../../scripts/native-components.json");

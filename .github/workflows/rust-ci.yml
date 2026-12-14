@@ -216,6 +216,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             libglib2.0-dev \
+            xvfb xauth xdotool xclip x11-xkb-utils dbus-x11 python3-gi gir1.2-gtk-3.0 \
+            pulseaudio pulseaudio-utils libasound2-plugins \
+            libgtk-layer-shell-dev \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
@@ -319,6 +322,10 @@ jobs:
       - name: Download and verify the sherpa native runtime (macOS)
         if: needs.changes.outputs.app != 'false' && runner.os == 'macOS'
         run: sh scripts/fetch-sherpa-runtime.sh osx-arm64-static
+
+      - name: Download and verify the Sherpa native runtime (Linux)
+        if: needs.changes.outputs.app != 'false' && runner.os == 'Linux'
+        run: sh scripts/fetch-sherpa-runtime.sh linux-x64-shared
 
       # `tauri.windows.conf.json` declares `.tauri-native/windows/x64/*.dll`
       # as a resource, and the build script fails when that glob matches
@@ -426,6 +433,13 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --locked --workspace --no-run
 
+      - name: Exercise Linux capture and X11 paste in an isolated session
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Linux'
+        working-directory: desktop/src-tauri
+        run: |
+          binary=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.target.name == "sotto_lib" and .executable != null) | .executable')
+          bash ../../scripts/check-linux-input.sh "$binary"
+
       - name: Check embedded macOS native runtime
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         run: |
@@ -438,9 +452,16 @@ jobs:
         run: cargo test --locked --test test_whisper_engine -- --ignored --nocapture
 
       - name: Sherpa download and inference smoke test
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && (runner.os == 'macOS' || runner.os == 'Windows')
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
+
+      - name: Decode speech through the Linux GigaAM adapter
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Linux'
+        working-directory: desktop/src-tauri
+        env:
+          SOTTO_TEST_CATALOG_MODEL: gigaam-multilingual-v2
+        run: cargo test --locked --test test_catalog_expansion -- --ignored --nocapture
 
   frontend-test:
     name: TypeScript typecheck + build

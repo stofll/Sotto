@@ -11,7 +11,7 @@ Before proposing a release:
 
 The prepared version commit links to its successful source checks. After verifying that only the version changed, CI skips duplicate cache builds and UI tests; tags without verified preparation keep the release UI tests.
 
-Check the draft for the metadata ZIP, the experimental Linux packages and the other [required assets](RELEASE.md#draft-contents) before publishing.
+Check the draft for the metadata ZIP, the Linux packages and the other [required assets](RELEASE.md#draft-contents) before publishing.
 
 Track verification and publication with the [release checklist](../.github/ISSUE_TEMPLATE/release-checklist.md). Write the release description in the GitHub draft; it is also shown in Sotto's update dialog.
 

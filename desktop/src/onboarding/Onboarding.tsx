@@ -14,7 +14,7 @@ import { ModelActionOverlays, useModelActions } from "../pages/modelActions";
 import { downloadSpaceText } from "../pages/modelAssessment";
 import { useModelAssessments } from "../pages/useModelAssessments";
 import { presetLabel } from "../pages/dictionarySets";
-import { DEFAULT_HOTKEY, hotkeyParts } from "../hotkey";
+import { dictationControls } from "../pages/runtimePresentation";
 import { t, tPlural, useLocale } from "../i18n";
 import { onboardingExitTab, onboardingModels, onboardingStep } from "./modelChoices";
 import "./onboarding.css";
@@ -120,7 +120,7 @@ export default function Onboarding(props: OnboardingProps) {
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
   // A fresh installation has no speech language yet; the interface language is
   // the best guess of what the user will dictate.
-  const choices = onboardingModels(models, config.language?.trim() || locale, runtime?.os, config.model);
+  const choices = onboardingModels(models, config.language?.trim() || locale, config.model);
   // The choice shows and counts at once; its write may still be queued when
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);
@@ -285,6 +285,7 @@ export default function Onboarding(props: OnboardingProps) {
     await save({ onboarding_step: 2 });
   }
 
+  const { keys, shortcutNotice, manualHint } = dictationControls(config, runtime?.linux_input);
   if (!active) {
     if (!banner) return <ModelActionOverlays actions={actions}/>;
     const model = models.find((item) => item.id === (inFlight[0] ?? config.model));
@@ -293,11 +294,12 @@ export default function Onboarding(props: OnboardingProps) {
     const downloadFailed = actions.status?.kind === "error";
     return <Card pad="rows" className="window-banner">
       <div className="window-banner__copy" role={downloadFailed ? "alert" : "status"} ref={bannerCopy} tabIndex={-1}>
-        <strong>{downloading ? t("Скачивается {p0}", { p0: model?.label ?? "" }) : ready ? t("Можно диктовать") : t("Для диктовки нужна модель")}</strong>
-        <p>{downloadFailed ? actions.status?.text : downloading
-          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
-          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: hotkeyParts(config.hotkey || DEFAULT_HOTKEY).join(" + ") })
-          : t("Скачайте модель в разделе «Модели», затем нажмите горячую клавишу.")}</p>
+        <strong>{downloading ? t("Скачивается {p0}", { p0: model?.label ?? "" }) : !ready ? t("Для диктовки нужна модель") : shortcutNotice ? t("Горячая клавиша") : t("Можно диктовать")}</strong>
+        <p>{downloadFailed ? actions.status?.text : shortcutNotice ?? (downloading
+          ? t("Пока модель скачивается, поставьте курсор в любое текстовое поле. После загрузки нажмите {p0}.", { p0: keys.join(" + ") })
+          : ready ? t("Поставьте курсор в любое текстовое поле и нажмите {p0}.", { p0: keys.join(" + ") })
+          : t("Скачайте модель в разделе «Модели», затем нажмите горячую клавишу."))}</p>
+        {!downloadFailed && manualHint && <p>{manualHint}</p>}
         {downloading && <progress aria-label={t("Скачивание модели")} max={progress?.total ?? undefined} value={progress?.total && progress.model === model?.id ? progress.downloaded : undefined}/>}
       </div>
       {downloading ? <button className="btn btn--ghost" type="button" onClick={() => void actions.cancelDownload(inFlight[0])}>{t("Отменить скачивание")}</button>
@@ -306,12 +308,12 @@ export default function Onboarding(props: OnboardingProps) {
     </Card>;
   }
 
-  const titles = [t("Нажали. Сказали. Текст уже там."), t("Одна модель, чтобы начать"), t("Ваше сочетание"), t("Словари и запуск")];
+  const titles = [shortcutNotice || manualHint ? t("Как пользоваться") : t("Нажали. Сказали. Текст уже там."), t("Одна модель, чтобы начать"), t("Ваше сочетание"), t("Словари и запуск")];
   const cloudNote = t("У вас настроено облачное распознавание: запись отправляется выбранному сервису. Выбор локальной модели вернёт распознавание на этот компьютер.");
   const leads = [
     cloud ? cloudNote : null,
     t("Выберите модель для своего языка. Модель не того языка может распознать бессмыслицу. Остальные модели останутся в каталоге."),
-    t("Сочетание уже работает. Можно оставить его или выбрать своё."),
+    shortcutNotice ? t("Проверьте назначение горячей клавиши.") : t("Сочетание уже работает. Можно оставить его или выбрать своё."),
     t("Включите полезные наборы терминов и проверьте поведение при старте. Всё это можно поменять позже."),
   ];
   const disk = chosen ? assessments.values[chosen.id] : undefined;
@@ -322,7 +324,6 @@ export default function Onboarding(props: OnboardingProps) {
     : step !== 1 || chosenDownloading ? t("Дальше")
     : !chosen?.downloaded ? (cloud ? t("Скачать и перейти на локальную") : t("Скачать и продолжить"))
     : cloud ? t("Перейти на локальную модель") : t("Дальше");
-  const keys = hotkeyParts(config.hotkey);
 
   return <div className="onboarding" data-moving={moving} data-testid="onboarding">
     {toolbarTarget && createPortal(<div className="onboarding__toolbar">
@@ -342,9 +343,9 @@ export default function Onboarding(props: OnboardingProps) {
         {leads[step] && <p>{leads[step]}</p>}
       </header>
       {step === 0 && <div className="onboarding__grid">
-        <Card pad="rows"><Icon name="play" size={26}/><h2>{t("Сочетание")}</h2><div className="onboarding__keys">{keys.map((key, index) => <Fragment key={`${key}-${index}`}><kbd className="kbd">{key}</kbd>{index < keys.length - 1 && <span className="onboarding__plus" aria-hidden="true">+</span>}</Fragment>)}</div><p>{config.recording_mode === "push_to_talk" ? t("Говорите, удерживая сочетание. Отпустите, чтобы закончить.") : t("Одно нажатие начинает запись, второе заканчивает.")}</p></Card>
+        <Card pad="rows"><Icon name="play" size={26}/><h2>{t("Сочетание")}</h2><div className="onboarding__keys">{keys.map((key, index) => <Fragment key={`${key}-${index}`}><kbd className="kbd">{key}</kbd>{index < keys.length - 1 && <span className="onboarding__plus" aria-hidden="true">+</span>}</Fragment>)}</div><p>{shortcutNotice ?? (config.recording_mode === "push_to_talk" ? t("Говорите, удерживая сочетание. Отпустите, чтобы закончить.") : t("Одно нажатие начинает запись, второе заканчивает."))}</p></Card>
         <Card pad="rows"><div className="onboarding__speech" aria-hidden="true">{SPEECH_BARS.map((bar, index) => <i key={index} style={{ height: bar.height, opacity: bar.opacity, animationDelay: bar.delay, animationDuration: bar.duration }}/>)}</div><h2>{t("Речь")}</h2><p>{cloud ? t("Сейчас запись отправляется выбранному облачному сервису.") : t("Говорите как обычно. При локальном распознавании голос никуда не отправляется.")}</p></Card>
-        <Card pad="rows"><Icon name="text" size={26}/><h2>{t("Текст в поле")}</h2><p>{t("Готовый текст появляется там, где курсор.")}</p></Card>
+        <Card pad="rows"><Icon name="text" size={26}/><h2>{manualHint ? t("Ручная вставка") : t("Текст в поле")}</h2><p>{manualHint || t("Готовый текст появляется там, где курсор.")}</p></Card>
       </div>}
       {step === 1 && <>
         {modelsLoading ? <p role="status">{t("Загрузка…")}</p> : <div className="onboarding__grid" role="radiogroup" aria-label={t("Модель распознавания")}>
@@ -359,9 +360,10 @@ export default function Onboarding(props: OnboardingProps) {
         {insufficient && <p className="inline-error" role="alert">{downloadSpaceText(disk)}</p>}
       </>}
       {step === 2 && <div className="card-stack">
-        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay recordingMode={config.recording_mode} hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented hotkey={config.hotkey} value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
+        <Card pad="rows"><div className="capture-row"><div className="set-cell"><span className="set-label">{t("Горячая клавиша")}</span><HotkeyDisplay linuxInput={runtime?.linux_input} recordingMode={config.recording_mode} hotkey={config.hotkey} onConfigChanged={onConfigChanged}/></div><div className="vrule"/><div className="set-cell"><span className="set-label">{t("Режим записи")}</span><RecordingModeSegmented hotkey={config.hotkey} value={config.recording_mode ?? "toggle"} onConfigChanged={onConfigChanged}/></div></div></Card>
         <Card pad="rows"><span className="set-label">{t("Микрофон")}</span>{microphonesLoading ? <span role="status">{t("Загрузка…")}</span>
-          : <MicPicker microphone={config.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}<p>{t("Проверьте микрофон сейчас, чтобы получить системное разрешение до первой диктовки.")}</p></Card>
+          : <MicPicker linux={!!runtime?.linux_input} microphone={config.microphone} microphones={microphones} onConfigChanged={onConfigChanged}/>}<p>{t("Проверьте микрофон сейчас, чтобы получить системное разрешение до первой диктовки.")}</p></Card>
+        {manualHint && <p className="onboarding__note">{manualHint}</p>}
         {runtime?.os === "macos" && <AccessibilityNotice/>}
       </div>}
       {step === 3 && <div className="onboarding__final">

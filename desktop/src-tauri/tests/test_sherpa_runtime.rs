@@ -2,7 +2,7 @@
 //! into a temporary directory and verifies their pinned hashes before using FFI.
 //! Run: cargo test --locked --test test_sherpa_runtime -- --ignored
 //! Speech checks offline model selection and the streaming decoder's final word.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 use sotto_lib::model::{self, ArtifactRole as R, ModelLoadSpec};

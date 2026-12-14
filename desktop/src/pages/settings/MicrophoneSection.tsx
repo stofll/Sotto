@@ -63,7 +63,7 @@ function nextActive(prev: boolean, level: number): boolean {
   return prev;
 }
 
-export function MicPicker({ microphone, microphones, onConfigChanged }: { microphone?: string | number | null; microphones: MicrophoneResult[]; onConfigChanged: ConfigChanged }) {
+export function MicPicker({ microphone, microphones, onConfigChanged, linux }: { linux?: boolean; microphone?: string | number | null; microphones: MicrophoneResult[]; onConfigChanged: ConfigChanged }) {
   // The level check and echo are two different modes on one capture stream.
   // There used to be a single button turning both on at once: to look at the
   // meter you had to listen to yourself through the speakers and catch the
@@ -130,7 +130,7 @@ export function MicPicker({ microphone, microphones, onConfigChanged }: { microp
   }
   const options = [{ label: t("Системный микрофон по умолчанию"), value: null as string | number | null }, ...devices.map((mic) => ({ label: microphoneLabel(mic), value: mic.id ?? mic.index ?? null }))];
 
-  const selectedValue = typeof microphone === "number" || (typeof microphone === "string" && /^\d+$/.test(microphone))
+  const selectedValue = !linux && (typeof microphone === "number" || (typeof microphone === "string" && /^\d+$/.test(microphone)))
     ? devices.find((mic) => mic.index === Number(microphone))?.id ?? microphone
     : microphone ?? null;
   if (selectedValue !== null && !options.some((option) => option.value === selectedValue)) {
@@ -231,8 +231,10 @@ export function MicPicker({ microphone, microphones, onConfigChanged }: { microp
   // The capture is shared by both modes: start is idempotent, and stop happens
   // only when the second mode is off as well — otherwise leaving echo would kill
   // the meter.
-  async function startCapture(monitor: boolean) {
-    await invoke("start_microphone_test", { microphone: microphone ?? null, monitor });
+  async function startCapture(monitor: true | null) {
+    // A meter request leaves a live stream unchanged. A new stream
+    // starts with echo off even if the previous one was monitoring.
+    return invoke<{active: boolean; monitor: boolean}>("start_microphone_test", { microphone: microphone ?? null, monitor });
   }
 
   // Clear the echo status here and on external stops, including device changes.
@@ -258,8 +260,13 @@ export function MicPicker({ microphone, microphones, onConfigChanged }: { microp
         if (echo) resetMeter();
         else await stopCapture();
       } else {
-        await startCapture(echo);
-        setChecking(true);
+        const result = await startCapture(null);
+        if (!result.monitor) {
+          closePlayback();
+          setEcho(false);
+          setStatus((current) => current?.kind === "running" ? null : current);
+        }
+        setChecking(result.active);
       }
     } catch (e) {
       await stopCapture().catch(() => {});
@@ -284,7 +291,13 @@ export function MicPicker({ microphone, microphones, onConfigChanged }: { microp
         const context = new AudioContext();
         playback.current = context;
         await context.resume();
-        await startCapture(true);
+        const result = await startCapture(true);
+        if (!result.monitor || playback.current !== context) {
+          await invoke("set_microphone_test_monitor", { enabled: false });
+          closePlayback();
+          setEcho(false);
+          return;
+        }
         setEcho(true);
         setRunningStatus(t("Эхо включено"));
       }

@@ -1,4 +1,4 @@
-//! Native Whisper model catalogue and on-disk cache helpers.
+//! Local Whisper and Sherpa model catalogue and on-disk cache helpers.
 //!
 //! whisper.cpp/GGML files live in one platform-native cache directory.
 //! The public model id remains compatible with the existing frontend (`turbo`),
@@ -36,11 +36,6 @@ const WHISPER_LANGUAGES: &[&str] = &[
     "ha", "ba", "jw", "su", "yue",
 ];
 
-/// The twenty-five European languages of Parakeet TDT v3 — exactly the ones the
-/// model was trained on, not everything found in its token vocabulary.
-///
-/// Available on Windows/macOS, like the whole sherpa bundle catalog: on other
-/// platforms it is not built and the constant would be dead.
 /// The languages Nemotron 3.5 transcribes out of the box: its own
 /// "transcription-ready" and "broad-coverage" tiers, folded from locales to
 /// languages (the model separates `en-US` from `en-GB`, the catalog does not).
@@ -49,25 +44,25 @@ const WHISPER_LANGUAGES: &[&str] = &[
 /// deliberately absent: those are in the token table but the model card says
 /// they need fine-tuning before they transcribe, and a language that decodes
 /// into nonsense is exactly what this list exists to keep out.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const NEMOTRON_LANGUAGES: &[&str] = &[
     "ar", "bg", "cs", "da", "de", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko",
     "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PARAKEET_V3_LANGUAGES: &[&str] = &[
     "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
     "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_MULTILINGUAL_V2_LANGUAGES: &[&str] = &[
     "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az", "tg", "de",
     "it", "nl", "pl", "pt", "tt",
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const QWEN3_LANGUAGES: &[&str] = &[
     "zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja",
     "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "hu", "mk", "ro",
@@ -151,7 +146,7 @@ pub struct BundleModelManifestEntry {
 /// with `.`, `,`, `!`, `?` and capital letters instead of 61 lowercase ones.
 /// For dictation that is the whole point, and the plain export has nothing to
 /// offer over it, so only this one is in the catalog.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_V3_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -169,7 +164,7 @@ const GIGAAM_V3_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_V4_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -187,7 +182,7 @@ const GIGAAM_V4_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_MULTILINGUAL_V2_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -223,7 +218,7 @@ const GIGAAM_MULTILINGUAL_V2_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
 
 /// Omnilingual ASR (Meta), the 300M CTC export: one graph plus its token
 /// table, like GigaAM, but with its own config field in sherpa-onnx.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const OMNILINGUAL_300M_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -250,7 +245,7 @@ const OMNILINGUAL_300M_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
 /// Nemotron 3.5 ASR (NVIDIA), the multilingual streaming transducer.
 ///
 /// The catalog pins the 560 ms cache-aware streaming export.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const NEMOTRON_STREAMING_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -294,7 +289,7 @@ const NEMOTRON_STREAMING_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PARAKEET_TDT_V3_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -338,7 +333,7 @@ const PARAKEET_TDT_V3_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PARAKEET_TDT_V2_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -382,7 +377,7 @@ const PARAKEET_TDT_V2_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const CANARY_180M_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -407,7 +402,7 @@ const CANARY_180M_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const SENSE_VOICE_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -425,7 +420,7 @@ const SENSE_VOICE_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const MOONSHINE_BASE_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Preprocessor,
@@ -464,7 +459,7 @@ const MOONSHINE_BASE_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const ZIPFORMER_RU_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -496,7 +491,7 @@ const ZIPFORMER_RU_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const ZIPFORMER_RU_STREAMING_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -528,7 +523,7 @@ const ZIPFORMER_RU_STREAMING_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PARAKEET_STREAMING_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Encoder,
@@ -560,7 +555,7 @@ const PARAKEET_STREAMING_EN_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PARAKEET_ULTRA_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Decoder,
@@ -592,7 +587,7 @@ const PARAKEET_ULTRA_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_MULTILINGUAL_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -610,7 +605,7 @@ const GIGAAM_MULTILINGUAL_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const GIGAAM_MULTILINGUAL_LARGE_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::Model,
@@ -628,7 +623,7 @@ const GIGAAM_MULTILINGUAL_LARGE_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const QWEN3_ASR_0_6B_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     BundleArtifactManifestEntry {
         role: ArtifactRole::ConvFrontend,
@@ -674,7 +669,7 @@ const QWEN3_ASR_0_6B_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
     BundleModelManifestEntry {
         public_id: "parakeet-ultra",
@@ -894,9 +889,8 @@ pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
     },
 ];
 
-/// GigaAM is not exposed on targets where its downloaded Sherpa runtime is
-/// not packaged. Whisper remains available on those targets.
-#[cfg(not(any(windows, target_os = "macos")))]
+/// Targets without a packaged Sherpa runtime still offer Whisper.
+#[cfg(not(sotto_sherpa))]
 pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[];
 
 pub fn bundle_manifest() -> &'static [BundleModelManifestEntry] {
@@ -1160,7 +1154,7 @@ pub struct ModelInfo {
     pub local: bool,
     /// Inference engine family (`whisper.cpp` or `sherpa-onnx`).
     pub engine: String,
-    /// Actual backend used by the selected model. GigaAM is CPU-only;
+    /// Actual backend used by the selected model. Sherpa is CPU-only;
     /// Whisper follows the configured CPU/GPU setting at load time.
     pub compute_backend: String,
     pub cpu_only: bool,
@@ -1512,6 +1506,10 @@ fn artifact_named(
 /// ends up in `models_dir().join(...)`. Restricting it to a flat filename
 /// keeps a crafted id from naming a file outside the models directory.
 fn local_model_stem(model_id: &str) -> Result<&str, String> {
+    let model_id = match model_id.strip_prefix("local:") {
+        Some(stem) if bundle_manifest_entry(stem).is_ok() => stem,
+        _ => model_id,
+    };
     let acceptable = !model_id.is_empty()
         && model_id.len() <= 128
         && !model_id.starts_with('.')
@@ -1524,6 +1522,33 @@ fn local_model_stem(model_id: &str) -> Result<&str, String> {
     } else {
         Err(format!("UNKNOWN_MODEL: {model_id}"))
     }
+}
+
+// Older Linux builds had no bundle catalog, so a saved bare ID
+// could only designate a local GGML file. Never override an installed bundle.
+#[cfg(all(target_os = "linux", sotto_sherpa, desktop))]
+pub(crate) fn migrate_local_selection(data: &mut serde_json::Value) -> Result<(), String> {
+    let Some(id) = data.get("model").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    let Ok(entry) = bundle_manifest_entry(id) else {
+        return Ok(());
+    };
+    if local_model_stem(id).is_err() {
+        return Ok(());
+    }
+    let dir = models_dir()?;
+    match std::fs::symlink_metadata(dir.join(entry.directory_name)) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(format!("MODEL_BUNDLE_STAT_FAILED: {e}")),
+    }
+    if inspect_model_file(&dir.join(format!("{id}.bin")))
+        .map_err(|e| format!("MODEL_FILE_STAT_FAILED: {e}"))?
+    {
+        data["model"] = format!("local:{id}").into();
+    }
+    Ok(())
 }
 
 /// GGML files sitting in the models directory that the catalogue does not
@@ -1571,16 +1596,21 @@ fn discover_local_models_in(dir: &Path) -> Vec<(String, u64)> {
             let stem = path.file_stem()?.to_str()?;
             // Same validation as the inbound path, so a file the app cannot
             // later resolve by id never makes it into the list.
-            local_model_stem(stem).ok()?;
+            // The namespace separator is not part of any valid file stem.
+            if local_model_stem(stem).ok()? != stem {
+                return None;
+            }
             // Catalogue ids (including aliases such as `turbo`) win in
             // `model_path`. Publishing `turbo.bin` as a local model would
             // therefore create a duplicate UI id and selecting it would load
             // the catalogue's `ggml-large-v3-turbo-q8_0.bin` instead.
-            if normalize_model_id(stem).is_ok() {
-                return None;
-            }
+            let id = match catalog_model(stem) {
+                Some(model) if model.engine.is_sherpa() => format!("local:{stem}"),
+                Some(_) => return None,
+                None => stem.to_string(),
+            };
             let bytes = path.metadata().ok()?.len();
-            Some((stem.to_string(), bytes))
+            Some((id, bytes))
         })
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1605,12 +1635,17 @@ fn human_size(bytes: u64) -> String {
 }
 
 #[cfg(desktop)]
+fn inspect_model_file(path: &Path) -> std::io::Result<bool> {
+    match path.metadata() {
+        Ok(meta) => Ok(meta.is_file() && meta.len() >= MIN_VALID_MODEL_BYTES),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(desktop)]
 pub fn is_model_file_ready(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .metadata()
-            .map(|metadata| metadata.len() >= MIN_VALID_MODEL_BYTES)
-            .unwrap_or(false)
+    inspect_model_file(path).unwrap_or(false)
 }
 
 #[cfg(desktop)]
@@ -1684,8 +1719,14 @@ fn verify_bundle_files_at(model_id: &str, root: &Path) -> Result<(), String> {
 /// megabytes.
 #[cfg(desktop)]
 fn verify_artifact(path: &Path, expected_bytes: u64, sha256: &str) -> Result<(), String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("MODEL_MISSING: {}: {error}", path.display()))?;
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        let kind = if error.kind() == std::io::ErrorKind::NotFound {
+            "MODEL_MISSING"
+        } else {
+            "MODEL_STAT_FAILED"
+        };
+        format!("{kind}: {}: {error}", path.display())
+    })?;
     if metadata.len() != expected_bytes {
         return Err(format!(
             "MODEL_SIZE_MISMATCH: {} expected {} bytes, got {}",
@@ -1740,45 +1781,159 @@ pub fn recover_bundle_if_needed(model_id: &str) -> Result<bool, String> {
 fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, String> {
     let entry = bundle_manifest_entry(model_id)?;
     let final_dir = root.join(entry.directory_name);
-    let metadata = match std::fs::symlink_metadata(&final_dir) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!(
-                "MODEL_BUNDLE_STAT_FAILED: {}: {error}",
-                final_dir.display()
-            ));
-        }
+    let Some(files) = bundle_contents(&final_dir, entry)? else {
+        return Ok(false);
     };
-    if metadata.file_type().is_dir() && verify_bundle_files_at(model_id, root).is_ok() {
-        return Ok(true);
+    match verify_bundle_files_at(model_id, root) {
+        Ok(()) => return Ok(true),
+        Err(e)
+            if [
+                "MODEL_MISSING:",
+                "MODEL_SIZE_MISMATCH:",
+                "MODEL_SHA256_MISMATCH:",
+            ]
+            .iter()
+            .any(|prefix| e.starts_with(prefix)) => {}
+        Err(e) => return Err(e),
     }
-    remove_bundle_path(&final_dir)?;
+    remove_checked_bundle(&final_dir, files).map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
     Ok(false)
 }
 
-/// Remove one closed-registry bundle path without following a symlink.
-///
-/// The caller must have resolved the path from [`BundleModelManifestEntry`].
-/// Keeping this operation separate from verification lets the download command
-/// recover from an incomplete final directory (for example after a power
-/// loss) while still refusing to touch arbitrary user files.
 #[cfg(desktop)]
-pub fn remove_bundle_path(path: &Path) -> Result<bool, String> {
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(format!("MODEL_DELETE_FAILED: {}: {error}", path.display()));
+pub(crate) struct CheckedBundle {
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) directory: std::fs::File,
+}
+
+#[cfg(desktop)]
+impl CheckedBundle {
+    pub(crate) fn verify_location(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let original = self.directory.metadata()?;
+            let current = std::fs::symlink_metadata(path)?;
+            if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+                return Err(std::io::Error::other("model directory replaced"));
+            }
         }
-    };
-    if metadata.file_type().is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if self.directory.metadata()?.file_attributes() & 0x400 != 0 || !path.is_dir() {
+                return Err(std::io::Error::other("model directory replaced"));
+            }
+        }
+        Ok(())
     }
-    .map_err(|error| format!("MODEL_DELETE_FAILED: {}: {error}", path.display()))?;
-    Ok(true)
+}
+
+// A model root can be shared with other software. Never recurse into an
+// unrecognised directory, even when the expected model failed verification.
+#[cfg(desktop)]
+pub(crate) fn checked_bundle_files(
+    path: &Path,
+    allowed: impl Fn(&str) -> bool,
+) -> std::io::Result<CheckedBundle> {
+    use std::{fs, io};
+    fn check_type(path: &Path, dir: bool) -> io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        let mut valid = if dir { meta.is_dir() } else { meta.is_file() };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            valid &= dir || meta.nlink() == 1;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            valid &= meta.file_attributes() & 0x400 == 0;
+        }
+        if !valid {
+            return Err(io::Error::other(format!(
+                "unsafe model path: {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+    check_type(path, true)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold the directory without FILE_SHARE_DELETE until cleanup finishes.
+        options.share_mode(3).custom_flags(0x02000000 | 0x00200000);
+    }
+    let directory = options.open(path)?;
+    let files = fs::read_dir(path)?
+        .map(|entry| {
+            let entry = entry?;
+            let file = entry.path();
+            if !entry.file_name().to_str().is_some_and(&allowed) {
+                return Err(io::Error::other(format!(
+                    "unexpected file in model directory: {}",
+                    file.display()
+                )));
+            }
+            check_type(&file, false)?;
+            fs::File::open(&file)?;
+            Ok(file)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let checked = CheckedBundle { files, directory };
+    checked.verify_location(path)?;
+    Ok(checked)
+}
+
+#[cfg(desktop)]
+fn bundle_contents(
+    path: &Path,
+    entry: &BundleModelManifestEntry,
+) -> Result<Option<CheckedBundle>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("MODEL_BUNDLE_STAT_FAILED: {e}")),
+        Ok(_) => (),
+    }
+    checked_bundle_files(path, |name| {
+        #[cfg(sotto_sherpa)]
+        if crate::model_cache::is_cache_file(entry, name) {
+            return true;
+        }
+        entry.artifacts.iter().any(|a| name == a.file_name)
+    })
+    .map(Some)
+    .map_err(|e| format!("MODEL_BUNDLE_CONFLICT: {e}"))
+}
+
+#[cfg(desktop)]
+pub(crate) fn remove_checked_bundle(path: &Path, checked: CheckedBundle) -> std::io::Result<()> {
+    checked.verify_location(path)?;
+    for file in &checked.files {
+        #[cfg(unix)]
+        {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            let name = std::ffi::CString::new(file.file_name().unwrap().as_bytes())?;
+            // SAFETY: name is a single directory entry and the original
+            // directory descriptor is held through the call.
+            if unsafe { libc::unlinkat(checked.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(unix))]
+        std::fs::remove_file(file)?;
+    }
+    checked.verify_location(path)?;
+    drop(checked);
+    std::fs::remove_dir(path)
 }
 
 /// The catalogue plus whatever GGML files the user put in the models
@@ -1863,11 +2018,12 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             .find_map(|artifact| quantization_of(artifact.file_name))
             .map(str::to_string),
     });
-    let local = discover_local_models().into_iter().map(|(stem, bytes)| {
+    let local = discover_local_models().into_iter().map(|(id, bytes)| {
+        let stem = id.strip_prefix("local:").unwrap_or(&id);
         ModelInfo {
             load_cache: None,
-            id: stem.clone(),
-            label: local_model_label(&stem).to_string(),
+            id: id.clone(),
+            label: local_model_label(stem).to_string(),
             size: human_size(bytes),
             // Peak RAM depends on the architecture and quantisation baked
             // into the file, neither of which is readable from the outside.
@@ -1875,8 +2031,8 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             ram_bytes: None,
             recommended: false,
             downloaded: true,
-            selected: stem == selected,
-            loaded: loaded_model_id == Some(stem.as_str()),
+            selected: id == selected,
+            loaded: loaded_model_id == Some(id.as_str()),
             local: true,
             engine: ModelEngine::Whisper.wire_name().to_string(),
             compute_backend: "CPU/GPU".to_string(),
@@ -1887,7 +2043,7 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             // A marker in the name is the only thing that can be learned about
             // a foreign file without opening it; its absence is more honest
             // than a guess.
-            quantization: quantization_of(&stem).map(str::to_string),
+            quantization: quantization_of(stem).map(str::to_string),
         }
     });
     catalogue.chain(bundles).chain(local).collect()
@@ -1908,13 +2064,13 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
 /// reachable from here.
 #[cfg(desktop)]
 pub fn delete_cached_model(model_id: &str) -> Result<bool, String> {
-    reserve_model_deletion(model_id)?.remove()
+    reserve_model_deletion(model_id)?.remove(None)
 }
 
 #[cfg(desktop)]
 enum ModelDeletion {
     File(PathBuf),
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     Bundle(PathBuf, crate::model_cache::Deletion),
 }
 
@@ -1926,7 +2082,7 @@ fn reserve_model_deletion(model_id: &str) -> Result<ModelDeletion, String> {
     // `local_model_stem`, so the file branch below would look for
     // `parakeet-tdt-v3.bin`, not find it, and report "nothing to delete"
     // while the bundle stayed on disk.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     if model_engine(model_id)?.is_sherpa() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
@@ -1940,11 +2096,24 @@ fn reserve_model_deletion(model_id: &str) -> Result<ModelDeletion, String> {
 
 #[cfg(desktop)]
 impl ModelDeletion {
-    fn remove(self) -> Result<bool, String> {
+    fn remove(self, original: Option<CheckedBundle>) -> Result<bool, String> {
         let path = match self {
             Self::File(path) => path,
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::Bundle(path, deletion) => return deletion.remove(&path),
+            #[cfg(sotto_sherpa)]
+            Self::Bundle(path, deletion) => {
+                let Some(files) = bundle_contents(&path, deletion.entry)? else {
+                    return Ok(false);
+                };
+                if let Some(original) = original {
+                    original
+                        .verify_location(&path)
+                        .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
+                }
+                remove_checked_bundle(&path, files)
+                    .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
+                deletion.invalidate();
+                return Ok(true);
+            }
         };
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),
@@ -2031,7 +2200,17 @@ pub(crate) async fn delete_model(
     // Fail on a conflicting export before unloading a usable recognizer.
     let deletion = reserve_model_deletion(&model)?;
     let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let mut checked = None;
     if loaded.as_deref() == Some(normalized.as_str()) {
+        // Reject conflicts before evicting a working model. Hold the
+        // directory until its location and contents can be checked again.
+        #[cfg(sotto_sherpa)]
+        if let ModelDeletion::Bundle(path, guard) = &deletion {
+            checked = bundle_contents(path, guard.entry)?;
+            if checked.is_none() {
+                return Ok(false);
+            }
+        }
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel::<()>();
         state
             .engine_cmd_tx
@@ -2045,7 +2224,7 @@ pub(crate) async fn delete_model(
             .map_err(|e| format!("engine reply dropped: {e}"))?;
         let _ = app.emit("model-unloaded", normalized.clone());
     }
-    let removed = deletion.remove()?;
+    let removed = deletion.remove(checked)?;
     if removed {
         use tauri::Manager;
         if let Some(telemetry) = app.try_state::<crate::telemetry::Telemetry>() {
@@ -2060,13 +2239,35 @@ pub(crate) async fn delete_model(
 mod tests {
     use super::*;
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    #[test]
+    fn linux_catalog_includes_offline_and_live_cpu_models() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        let models = list_model_infos("turbo", None);
+        for id in ["gigaam-v4", "gigaam-multilingual-v2", "qwen3-asr-0.6b"] {
+            assert!(models
+                .iter()
+                .any(|m| m.id == id && m.cpu_only && !m.streaming));
+        }
+        for id in [
+            "zipformer-ru-streaming",
+            "nemotron-streaming",
+            "parakeet-streaming-en",
+        ] {
+            assert!(models
+                .iter()
+                .any(|m| m.id == id && m.cpu_only && m.streaming));
+        }
+    }
+
     #[test]
     fn only_parakeet_v3_and_ultra_take_long_fragments() {
         let short = crate::vad::FRAGMENT_SECONDS;
         for id in ["tiny", "not a catalog model"] {
             assert_eq!(fragment_seconds(id), short, "{id}");
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(sotto_sherpa)]
         {
             for id in ["parakeet-tdt-v3", " Parakeet-Ultra "] {
                 assert!(fragment_seconds(id) > short, "{id}");
@@ -2241,9 +2442,7 @@ mod tests {
         assert_eq!(turbo.quantization.as_deref(), Some("q8_0"));
         // Inside a bundle the heavy graphs are quantised while the vocabulary
         // stays as it is — the marker is taken from the first marked artifact.
-        // sherpa bundles exist only on Windows/macOS: on other platforms the
-        // catalog does not contain them and there is nothing to check here.
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(sotto_sherpa)]
         {
             let gigaam = whisper.iter().find(|m| m.id == "gigaam-v3").unwrap();
             assert_eq!(gigaam.quantization.as_deref(), Some("int8"));
@@ -2275,7 +2474,7 @@ mod tests {
         assert!(language_unsupported_message(&["zh", "en"]).contains("язык"));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn offline_transducers_distinguish_nemo_from_zipformer_before_loading() {
         let zipformer = model_engine("zipformer-ru").unwrap();
@@ -2294,7 +2493,7 @@ mod tests {
             .is_streaming());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn parakeet_is_a_multilingual_transducer_bundle() {
         assert_eq!(
@@ -2325,7 +2524,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn new_bundles_keep_languages_artifacts_and_existing_models_separate() {
         for id in ["gigaam-multilingual", "gigaam-multilingual-large"] {
@@ -2382,7 +2581,7 @@ mod tests {
 
     /// Roles, not file names: the loader asks the manifest where the encoder is,
     /// and swapping a name in the manifest must reach the paths.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn transducer_load_spec_resolves_every_artifact_by_role() {
         let root = tempfile::tempdir().unwrap();
@@ -2421,7 +2620,7 @@ mod tests {
 
     /// Streaming is a property of the engine and must reach the catalog: the
     /// live preview picks a model by exactly this trait.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn only_the_streaming_family_is_marked_streaming() {
         let root = tempfile::tempdir().unwrap();
@@ -2444,7 +2643,7 @@ mod tests {
         assert!(!models.iter().any(|m| m.id == "turbo" && m.streaming));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn every_bundle_pins_unique_roles_and_verifiable_artifacts() {
         use std::collections::HashSet;
@@ -2496,7 +2695,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn gigaam_is_a_closed_cpu_only_bundle() {
         let root = tempfile::tempdir().unwrap();
@@ -2545,7 +2744,7 @@ mod tests {
         assert_eq!(gigaam.family.as_deref(), Some("GigaAM"));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn gigaam_v4_is_a_separate_bilingual_cpu_model() {
         let root = tempfile::tempdir().unwrap();
@@ -2569,7 +2768,7 @@ mod tests {
     #[test]
     fn gigaam_multilingual_v2_is_available_in_the_desktop_catalog() {
         let entry = catalog_model("gigaam-multilingual-v2");
-        assert_eq!(entry.is_some(), cfg!(any(windows, target_os = "macos")));
+        assert_eq!(entry.is_some(), cfg!(sotto_sherpa));
         if let Some(entry) = entry {
             assert!(!entry.engine.is_streaming());
             assert_eq!(model_languages("gigaam-multilingual-v2").unwrap().len(), 21);
@@ -2583,7 +2782,7 @@ mod tests {
     /// The two families added on top of the sherpa move. Both are pinned the
     /// same way as GigaAM: the commit in the URL is what makes a re-download
     /// give the same bytes as the hash beside it.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn the_new_sherpa_families_are_pinned_and_correctly_shaped() {
         let omnilingual = bundle_manifest_entry("omnilingual-300m").unwrap();
@@ -2715,11 +2914,7 @@ mod tests {
         assert!(verify_artifact(&path, 5, HELLO_SHA).is_err());
     }
 
-    // Here and below the platform restriction is there for the same reason as
-    // in `gigaam_is_a_closed_cpu_only_bundle`: BUNDLE_MODEL_MANIFEST is empty
-    // outside Windows/macOS, so "gigaam-v3" is simply an unknown model there.
-    // The test would not pass, and if it did it would pass for nothing.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_removes_final_dir_when_artifact_is_missing() {
         let dir = tempfile::tempdir().unwrap();
@@ -2731,7 +2926,7 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_removes_final_dir_when_artifact_size_is_wrong() {
         let dir = tempfile::tempdir().unwrap();
@@ -2791,12 +2986,32 @@ mod tests {
         assert!(discover_local_models_in(dir.path()).is_empty());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
-    fn discovery_skips_local_file_that_collides_with_sherpa_id() {
+    fn local_whisper_and_sherpa_can_share_a_stem() {
         let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(MODELS_DIR_ENV, dir.path());
         write_model_file(dir.path(), "gigaam-v3.bin");
-        assert!(discover_local_models_in(dir.path()).is_empty());
+        let local = "local:gigaam-v3";
+        assert!(is_downloaded(local));
+        assert!(model_engine("gigaam-v3").unwrap().is_sherpa());
+        assert_eq!(model_engine(local).unwrap(), ModelEngine::Whisper);
+        let ModelLoadSpec::Whisper { path, .. } = model_load_spec(local, false).unwrap() else {
+            panic!("expected Whisper")
+        };
+        assert_eq!(path, dir.path().join("gigaam-v3.bin"));
+        let models = list_model_infos(local, Some(local));
+        assert!(models
+            .iter()
+            .any(|m| m.id == local && m.local && m.selected && m.loaded));
+        assert!(models
+            .iter()
+            .any(|m| m.id == "gigaam-v3" && !m.local && !m.selected));
+        assert!(model_path("local:../gigaam-v3").is_err());
+        assert!(model_path("local:tiny").is_err());
+        std::fs::create_dir(dir.path().join("gigaam-v3")).unwrap();
+        assert!(delete_cached_model(local).unwrap());
+        assert!(dir.path().join("gigaam-v3").exists());
     }
 
     #[test]
@@ -2886,7 +3101,7 @@ mod tests {
     // Bundle readiness / recovery / discovery / deletion via paths
     // ------------------------------------------------------------------
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_is_ready_at_requires_every_artifact_at_exact_size() {
         let dir = tempfile::tempdir().unwrap();
@@ -2917,7 +3132,7 @@ mod tests {
         assert!(bundle_is_ready_at("gigaam-v3", dir.path()));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_returns_false_for_a_missing_dir() {
         let dir = tempfile::tempdir().unwrap();
@@ -2925,7 +3140,7 @@ mod tests {
         assert!(!recover_bundle_if_needed_at("gigaam-v3", dir.path()).unwrap());
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_wrapper_respects_models_dir() {
         let dir = tempfile::tempdir().unwrap();
@@ -2940,17 +3155,84 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn remove_bundle_path_removes_and_reports_missing() {
+    fn cleanup_rejects_a_directory_replaced_after_inspection() {
         let dir = tempfile::tempdir().unwrap();
-        // Missing path → false.
-        assert!(!remove_bundle_path(&dir.path().join("nope")).unwrap());
-        // Directory → true and removed.
-        let bundle = dir.path().join("bundle");
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::fs::write(bundle.join("artifact"), b"x").unwrap();
-        assert!(remove_bundle_path(&bundle).unwrap());
-        assert!(!bundle.exists());
+        let original = dir.path().join("model");
+        let other = dir.path().join("personal");
+        for path in [&original, &other] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("tokens.txt"), b"keep").unwrap();
+        }
+        let checked = checked_bundle_files(&original, |name| name == "tokens.txt").unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&original, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &original).unwrap();
+        assert!(remove_checked_bundle(&original, checked).is_err());
+        assert!(other.join("tokens.txt").is_file());
+        assert!(moved.join("tokens.txt").is_file());
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn model_delete_checks_before_and_after_unload() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(MODELS_DIR_ENV, dir.path());
+        let entry = bundle_manifest_entry("gigaam-v3").unwrap();
+        let path = dir.path().join(entry.directory_name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("tokens.txt"), b"fixture").unwrap();
+        let deletion = reserve_model_deletion(entry.public_id).unwrap();
+        let checked = bundle_contents(&path, entry).unwrap();
+        std::fs::write(path.join("notes"), b"mine").unwrap();
+        assert!(bundle_contents(&path, entry).is_err());
+        assert!(deletion.remove(checked).is_err());
+        assert!(path.join("tokens.txt").exists());
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn bundle_deletion_accepts_only_its_own_cache_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::set(MODELS_DIR_ENV, dir.path());
+        let entry = bundle_manifest_entry("gigaam-v3").unwrap();
+        let path = dir.path().join(entry.directory_name);
+        std::fs::create_dir(&path).unwrap();
+        for name in [
+            "tokens.txt",
+            ".sotto-cache.ort",
+            ".sotto-cache.pending.ort",
+            "other.ort",
+        ] {
+            std::fs::write(path.join(name), b"fixture").unwrap();
+        }
+        assert!(delete_cached_model(entry.public_id).is_err());
+        assert_eq!(std::fs::read_dir(&path).unwrap().count(), 4);
+        std::fs::remove_file(path.join("other.ort")).unwrap();
+        let unsupported = bundle_manifest_entry("zipformer-ru").unwrap();
+        assert!(bundle_contents(&path, unsupported).is_err());
+        assert!(delete_cached_model(entry.public_id).unwrap());
+        assert!(!path.exists());
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn bundle_conflicts_preserve_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("gigaam-v3");
+        std::fs::write(&bundle, b"mine").unwrap();
+        assert!(recover_bundle_if_needed_at("gigaam-v3", dir.path()).is_err());
+        assert_eq!(std::fs::read(&bundle).unwrap(), b"mine");
+        std::fs::remove_file(&bundle).unwrap();
+        std::fs::create_dir(&bundle).unwrap();
+        for name in ["tokens.txt", "notes"] {
+            std::fs::write(bundle.join(name), b"mine").unwrap();
+        }
+        assert!(recover_bundle_if_needed_at("gigaam-v3", dir.path()).is_err());
+        for name in ["tokens.txt", "notes"] {
+            assert_eq!(std::fs::read(bundle.join(name)).unwrap(), b"mine");
+        }
     }
 
     #[test]
@@ -3004,7 +3286,7 @@ mod tests {
     /// fell through to the `.bin` branch, where the id of a directory is also
     /// a valid file stem: the lookup missed, deletion reported "nothing to
     /// remove", and the gigabyte stayed on disk.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn delete_cached_model_removes_a_bundle_of_any_family() {
         let dir = tempfile::tempdir().unwrap();
@@ -3013,7 +3295,7 @@ mod tests {
             let entry = bundle_manifest_entry(id).unwrap();
             let bundle = dir.path().join(entry.directory_name);
             std::fs::create_dir_all(&bundle).unwrap();
-            std::fs::write(bundle.join("tokens.txt"), b"stub").unwrap();
+            std::fs::write(bundle.join(entry.artifacts[0].file_name), b"stub").unwrap();
 
             assert!(delete_cached_model(id).unwrap(), "{id} reported nothing");
             assert!(!bundle.exists(), "{id} left its directory behind");
@@ -3074,7 +3356,7 @@ mod tests {
         assert!(!tiny.selected && !tiny.loaded, "tiny must be neither");
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn list_models_marks_bundle_selected_and_loaded_by_id() {
         let root = tempfile::tempdir().unwrap();

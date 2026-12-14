@@ -270,6 +270,16 @@ impl Dispatcher {
             .as_ref()
             .map(|cfg| crate::clipboard::DeliveryOptions::from_config(cfg.as_value()))
             .unwrap_or_default();
+        // Without Wayland keyboard permission, use the existing copy/history
+        // policy. Do not claim a paste or ask for control over a focused app.
+        #[cfg(target_os = "linux")]
+        let grant = crate::linux_input::paste_grant();
+        #[cfg(target_os = "linux")]
+        let delivery = crate::clipboard::DeliveryOptions {
+            grant,
+            auto_paste: delivery.auto_paste && grant.is_some(),
+            ..delivery
+        };
         let entry_id = if delivery.waits_for_history() {
             // The history may be the only copy of this text: deliver it only
             // once the write is known, so a failure can say where the text is.
@@ -281,13 +291,26 @@ impl Dispatcher {
             } else {
                 History::Unsaved
             };
-            self.paste(paste, delivery, history);
+            self.paste(paste, delivery, history, None);
             entry_id
         } else {
             // The text goes in first; the database write does not hold it up.
-            self.paste(paste, delivery, History::NotAwaited);
-            self.record(session_id, &inference, processed, recording_file)
-                .await
+            let (delivered, outcome) = tokio::sync::oneshot::channel();
+            let backup = paste.text.clone();
+            self.paste(paste, delivery, History::NotAwaited, Some(delivered));
+            let entry = self
+                .record(session_id, &inference, processed, recording_file)
+                .await;
+            if entry.is_none() {
+                let app = self.app.clone();
+                tauri::async_runtime::spawn(async move {
+                    // A rejected job drops its sender just like a failed write.
+                    if outcome.await.is_err() {
+                        crate::dictation_recovery::keep(&app, session_id, backup);
+                    }
+                });
+            }
+            entry
         };
         // History and statistics re-fetch on this.
         let _ = self.app.emit(
@@ -368,6 +391,7 @@ impl Dispatcher {
         paste: PendingPaste,
         delivery: crate::clipboard::DeliveryOptions,
         history: History,
+        delivered: Option<tokio::sync::oneshot::Sender<()>>,
     ) {
         let history_unsaved = history == History::Unsaved;
         let history_only_unsaved = delivery.history_only() && history_unsaved;
@@ -375,14 +399,7 @@ impl Dispatcher {
         let unsaved_if_rejected = history_unsaved.then(|| paste.text.clone());
         let history_saved = history == History::Saved;
         let delivery = delivery.after_history_write(history != History::Unsaved);
-        let success = if delivery.auto_paste {
-            telemetry::PasteResult::Success
-        } else if delivery.history_only() {
-            // Neither pasted nor copied: the text stays in the history.
-            telemetry::PasteResult::NotApplicable
-        } else {
-            telemetry::PasteResult::ClipboardOnly
-        };
+        let (destination, success) = delivery_result(delivery);
         let session_id = paste.session_id;
         let (app, state, recorder) = (self.app.clone(), self.state.clone(), self.telemetry.clone());
         let queued = std::time::Instant::now();
@@ -392,9 +409,18 @@ impl Dispatcher {
             // Measured on the text that is actually going in: `whisper-done`
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
-            let result =
-                crate::clipboard::deliver(app.clone(), &paste.text, delivery, history_saved);
-            let delivered = Instant::now();
+            let mut replaced = false;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::clipboard::deliver(
+                    app.clone(),
+                    &paste.text,
+                    delivery,
+                    history_saved,
+                    &mut replaced,
+                )
+            }))
+            .unwrap_or_else(|_| Err("clipboard delivery interrupted".into()));
+            let delivered_at = Instant::now();
             if let Some(stop) = state.stop_requested(session_id) {
                 let mode = if delivery.auto_paste {
                     "paste"
@@ -408,7 +434,7 @@ impl Dispatcher {
                     paste.recognized.duration_since(stop).as_millis(),
                     paste.inference_ms,
                     paste.ready.duration_since(stop).as_millis(),
-                    delivered.duration_since(stop).as_millis(),
+                    delivered_at.duration_since(stop).as_millis(),
                     result.is_ok(),
                 );
             }
@@ -419,6 +445,7 @@ impl Dispatcher {
                         "paste-failed",
                         serde_json::json!({
                             "session_id": session_id,
+                            "emergency_copy":true,
                             "message": crate::ui_text::t(
                                 "Не удалось сохранить текст в историю. Он скопирован в буфер обмена."
                             ),
@@ -427,12 +454,16 @@ impl Dispatcher {
                     paste.telemetry.record(&recorder, length, success);
                 }
                 Ok(()) => {
+                    if let Some(tx) = delivered {
+                        let _ = tx.send(());
+                    }
                     crate::sounds::play(&app, crate::sounds::Cue::Done);
                     let _ = app.emit(
                         "paste-done",
                         serde_json::json!({
                             "session_id": session_id,
-                            "length": length,
+                            "destination": destination,
+                            "length": delivery.auto_paste.then_some(length),
                             "ai_processing": paste.ai,
                         }),
                     );
@@ -446,7 +477,27 @@ impl Dispatcher {
                     } else {
                         crate::ui_text::t("Не удалось вставить текст в активное окно.")
                     };
+                    #[cfg(not(target_os = "linux"))]
                     let message = format!("{cause} {e}");
+                    #[cfg(target_os = "linux")]
+                    let message = if history_unsaved {
+                        format!(
+                            "{} {cause}",
+                            crate::ui_text::t(
+                                "Проверьте текст в активном окне перед повторной вставкой."
+                            )
+                        )
+                    } else if history_saved {
+                        crate::ui_text::t("Проверьте текст в активном окне. При необходимости скопируйте диктовку из истории.")
+                    } else {
+                        crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
+                    };
+                    let emergency_copy = history_unsaved && replaced;
+                    let message = if emergency_copy {
+                        crate::ui_text::t("Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.")
+                    } else {
+                        message
+                    };
                     let _ = app.emit(
                         "app-error",
                         serde_json::json!({ "kind": "paste", "message": message }),
@@ -456,7 +507,7 @@ impl Dispatcher {
                     // stuck-overlay timeout — three minutes of pretending to work.
                     let _ = app.emit(
                         "paste-failed",
-                        serde_json::json!({ "session_id": session_id, "message": message }),
+                        serde_json::json!({ "session_id": session_id, "message": message,"emergency_copy":emergency_copy }),
                     );
                     paste
                         .telemetry
@@ -465,7 +516,7 @@ impl Dispatcher {
             }
             log::info!(
                 "delivery timing: session={session_id} queue_ms={queue_ms} paste_ms={}",
-                delivered.duration_since(started).as_millis()
+                delivered_at.duration_since(started).as_millis()
             );
             dictation::finish(&state, session_id);
         };
@@ -500,6 +551,19 @@ struct PendingPaste {
     text: String,
     ai: Option<serde_json::Value>,
     telemetry: DictationTelemetry,
+}
+
+// Use the final policy, including permission and history-write fallbacks.
+fn delivery_result(
+    delivery: crate::clipboard::DeliveryOptions,
+) -> (&'static str, telemetry::PasteResult) {
+    if delivery.auto_paste {
+        ("paste", telemetry::PasteResult::Success)
+    } else if delivery.history_only() {
+        ("history", telemetry::PasteResult::NotApplicable)
+    } else {
+        ("clipboard", telemetry::PasteResult::ClipboardOnly)
+    }
 }
 
 /// The history entry as the delivery sees it.
@@ -659,6 +723,24 @@ fn persist_dictation(
 mod persist_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn completion_reports_where_the_transcript_went() {
+        use crate::clipboard::DeliveryOptions;
+        let mut delivery = DeliveryOptions::default();
+        assert_eq!(delivery_result(delivery).0, "paste");
+        delivery.auto_paste = false;
+        assert_eq!(delivery_result(delivery).0, "clipboard");
+        delivery.preserve_clipboard = true;
+        assert_eq!(
+            delivery_result(delivery.after_history_write(true)).0,
+            "history"
+        );
+        assert_eq!(
+            delivery_result(delivery.after_history_write(false)).0,
+            "clipboard"
+        );
+    }
 
     fn database() -> Mutex<rusqlite::Connection> {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

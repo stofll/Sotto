@@ -1,5 +1,5 @@
 //! Prepared public speech, isolated model copy and no application data.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 

@@ -8,6 +8,11 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 mod native_trigger;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn listener_failed() -> bool {
+    native_trigger::listener_failed()
+}
 pub(crate) use native_trigger::uninstall as uninstall_native_trigger;
 pub use native_trigger::NativeTrigger;
 
@@ -19,7 +24,7 @@ pub(crate) fn set_hotkey_capture(active: bool) {
     CAPTURING.store(active, Ordering::Release);
 }
 
-fn capturing() -> bool {
+pub(crate) fn capturing() -> bool {
     CAPTURING.load(Ordering::Acquire)
 }
 
@@ -233,9 +238,7 @@ fn is_num_lock_key(key: &str) -> bool {
 use tauri::AppHandle;
 use tauri::Emitter;
 use tauri_plugin_global_shortcut::Modifiers as PluginMods;
-use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState,
-};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::state::AppState;
 
@@ -377,20 +380,12 @@ pub fn register(app: &AppHandle, state: &AppState, hotkey: &str) -> Result<(), S
         ParsedBinding::Native(trigger) => native_trigger::install(app, state, trigger),
         ParsedBinding::Shortcut(spec) => {
             let shortcut = to_shortcut(&spec)?;
-            let state_for_stop = state.clone();
-            let app_for_stop = app.clone();
-            let press = Mutex::new(ShortcutPress::new(move |id| {
-                if let Err(message) =
-                    crate::dictation::stop_if_current(&app_for_stop, &state_for_stop, id)
-                {
-                    let _ = app_for_stop.emit("hotkey-error", message);
-                }
-            }));
+            let press = Mutex::new(shortcut_press(app, state));
             let state = state.clone();
             app.global_shortcut()
                 .on_shortcut(shortcut, move |app, _sc, event| {
                     let mut press = crate::mutex_recover::lock(&press);
-                    handle_shortcut_event(app, &state, event, &mut press);
+                    handle_shortcut_event(app, &state, event.state(), &mut press);
                 })
                 .map_err(|e| format!("register failed: {e}"))
         }
@@ -460,6 +455,10 @@ pub fn re_register(app: &AppHandle, state: &AppState, old: &str, new: &str) -> R
         return Ok(());
     }
     register(app, state, new)?;
+    #[cfg(target_os = "linux")]
+    if matches!(new_binding, ParsedBinding::Shortcut(_)) {
+        native_trigger::forget_failed_listener();
+    }
     if let Some(old_b) = old_binding.filter(|old_b| !same_binding(old_b, &new_binding)) {
         if binding_is_registered(app, &old_b) {
             if let Err(error) = unregister(app, old) {
@@ -559,16 +558,38 @@ impl<F: FnMut(u64)> Drop for ShortcutPress<F> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn shortcut_handler(
+    app: &AppHandle,
+) -> impl FnMut(ShortcutState) -> Option<u64> + 'static {
+    use tauri::Manager;
+    let state = app.state::<AppState>().inner().clone();
+    let mut press = shortcut_press(app, &state);
+    let app = app.clone();
+    move |event| handle_shortcut_event(&app, &state, event, &mut press)
+}
+
+fn shortcut_press(app: &AppHandle, state: &AppState) -> ShortcutPress<impl FnMut(u64) + 'static> {
+    let state = state.clone();
+    let app = app.clone();
+    ShortcutPress::new(move |id| {
+        if let Err(message) = crate::dictation::stop_if_current(&app, &state, id) {
+            let _ = app.emit("hotkey-error", message);
+        }
+    })
+}
+
 fn handle_shortcut_event(
     app: &AppHandle,
     state: &AppState,
-    event: ShortcutEvent,
+    event: ShortcutState,
     press: &mut ShortcutPress<impl FnMut(u64)>,
-) {
-    match event.state() {
+) -> Option<u64> {
+    let mut started = None;
+    match event {
         ShortcutState::Released => press.release(),
         ShortcutState::Pressed if capturing() => {
-            if press.capture(Instant::now()) && cfg!(windows) {
+            if press.capture(Instant::now()) && cfg!(any(windows, target_os = "linux")) {
                 let _ = app.emit_to("main", "captured-current-shortcut", ());
             }
         }
@@ -582,12 +603,13 @@ fn handle_shortcut_event(
                         return None;
                     }
                     // Dictation snapshots the mode and arms toggle before returning.
-                    hotkey_do_start(app, state)
-                        .filter(|_| !state.toggle_armed.load(Ordering::Acquire))
+                    started = hotkey_do_start(app, state);
+                    started.filter(|_| !state.toggle_armed.load(Ordering::Acquire))
                 },
             );
         }
     }
+    started
 }
 
 /// Submit to the capture lifecycle without waiting on the audio worker.

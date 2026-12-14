@@ -97,7 +97,7 @@ describe("hotkey formatting and platform defaults", () => {
     expect(standaloneRightModifierToken({ code: "MetaRight" }, true, true)).toBe("rcmd");
     expect(standaloneRightModifierToken({ code: "ControlLeft" }, false, true)).toBeNull();
     expect(standaloneRightModifierToken({ code: "ShiftRight" }, true, true)).toBeNull();
-    // Disabled on Linux (nativeSupported = false)
+    // Disabled on Wayland (nativeSupported = false)
     expect(standaloneRightModifierToken({ code: "ControlRight" }, false, false)).toBeNull();
     expect(standaloneRightModifierToken({ code: "AltRight" }, false, false)).toBeNull();
 

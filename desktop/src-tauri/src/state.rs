@@ -157,7 +157,7 @@ pub struct AppState {
     /// numbered, while a download is identified by its model — what must be
     /// cancelled is the one being downloaded right now, and the only way the
     /// user knows it is by name.
-    pub download_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    download_cancels: Arc<Mutex<HashMap<String, DownloadSlot>>>,
 
     /// Saved recordings waiting for their dictation's history entry.
     pub pending_recordings: Arc<crate::recordings::Pending>,
@@ -214,7 +214,7 @@ impl AppState {
             return None;
         }
         let flag = Arc::new(AtomicBool::new(false));
-        registry.insert(model_id.to_string(), Arc::clone(&flag));
+        registry.insert(model_id.to_string(), Some(Arc::clone(&flag)));
         Some(DownloadGuard {
             state: self.clone(),
             model_id: model_id.to_string(),
@@ -224,16 +224,12 @@ impl AppState {
 
     /// Ask a download to stop. `false` — there is no such download.
     pub fn cancel_download(&self, model_id: &str) -> bool {
-        let flag = crate::mutex_recover::lock(&self.download_cancels)
-            .get(model_id)
-            .cloned();
-        match flag {
-            Some(flag) => {
-                flag.store(true, Ordering::Release);
-                true
-            }
-            None => false,
-        }
+        let registry = crate::mutex_recover::lock(&self.download_cancels);
+        let Some(Some(flag)) = registry.get(model_id) else {
+            return false;
+        };
+        flag.store(true, Ordering::Release);
+        true
     }
 
     /// Register a session the dispatcher must ignore. Call this BEFORE
@@ -561,6 +557,9 @@ impl AppState {
     }
 }
 
+// None reserves the name during publication, when it is too late to cancel.
+type DownloadSlot = Option<Arc<AtomicBool>>;
+
 /// A model claimed for download, handed out by [`AppState::try_claim_download`].
 ///
 /// While the guard is alive, a second download of the same model cannot start.
@@ -571,6 +570,17 @@ pub struct DownloadGuard {
 }
 
 impl DownloadGuard {
+    pub(crate) fn begin_publication(&self) -> bool {
+        let mut registry = crate::mutex_recover::lock(&self.state.download_cancels);
+        if self.is_cancelled() {
+            return false;
+        }
+        registry
+            .get_mut(&self.model_id)
+            .and_then(Option::take)
+            .is_some()
+    }
+
     pub fn flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.flag)
     }
@@ -1206,6 +1216,20 @@ mod tests {
             download.is_cancelled(),
             "the downloader holds the same flag; without it, it would not stop"
         );
+    }
+
+    #[test]
+    fn cancellation_and_publication_have_a_single_winner() {
+        let state = test_state();
+        let first = state.try_claim_download("gigaam-v4").unwrap();
+        assert!(state.cancel_download("gigaam-v4"));
+        assert!(!first.begin_publication());
+        drop(first);
+        let second = state.try_claim_download("gigaam-v4").unwrap();
+        assert!(second.begin_publication());
+        assert!(!state.cancel_download("gigaam-v4"));
+        assert!(state.try_claim_download("gigaam-v4").is_none());
+        assert!(!second.is_cancelled());
     }
 
     #[test]

@@ -5,12 +5,10 @@ import { supportsLanguage } from "../pages/modelCatalog";
 /** A short introduction uses the live catalogue without changing its recommendation.
  *  A downloaded current model outside the shortlist stays offered, so replaying
  *  the introduction never steers a working setup towards a new download. */
-export function onboardingModels(models: ModelInfo[], language = "ru", os = "", current?: string) {
+export function onboardingModels(models: ModelInfo[], language = "ru", current?: string) {
   const choices = ["turbo", "gigaam-v4", "nemotron-streaming"]
     .map((id) => models.find((model) => model.id === id))
-    .filter((model): model is ModelInfo => !!model
-      && (os !== "linux" || model.engine !== "sherpa-onnx")
-      && supportsLanguage(model, language));
+    .filter((model): model is ModelInfo => !!model && supportsLanguage(model, language));
   const working = models.find((model) => model.id === current && model.downloaded);
   return working && !choices.includes(working) ? [working, ...choices] : choices;
 }

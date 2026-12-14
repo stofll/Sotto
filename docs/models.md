@@ -14,7 +14,7 @@ Local recognition runs on two engines, and the difference between them is visibl
 
   If a Vulkan graph fails during language detection, encoding or decoding, Sotto tries the same recording once on CPU unless the request was cancelled. When the CPU model opens successfully, subsequent requests use it until the model is reloaded. Your saved device preference stays unchanged.
 
-* **sherpa-onnx** on Windows and macOS: a closed set of bundles, each with its own family and its own language list. Arbitrary ONNX files are deliberately not picked up: an incompatible graph can throw inside the C++ FFI and crash the process.
+* **sherpa-onnx** runs a closed set of bundles on Windows x64, macOS arm64 and Linux x86_64 (glibc), each with its own family and its own language list. Arbitrary ONNX files are deliberately not picked up: an incompatible graph can throw inside the C++ FFI and crash the process.
 
 ## Sherpa families
 
@@ -66,7 +66,7 @@ Parakeet Ultra is an additional model, not a replacement for TDT v3. The catalog
 
 GigaAM Multilingual and Large use the [fussraider exports](https://huggingface.co/fussraider/GigaAM-Multilingual-sherpa-onnx-ctc) of [Sber's MIT-licensed models](https://huggingface.co/ai-sage/GigaAM-Multilingual). They extend language coverage rather than replacing the punctuating Russian v3 model. Their English recognition is weaker than their Russian recognition in the upstream evaluation; compare models on your own speech before changing the default.
 
-GigaAM v4 uses the offline INT8 CTC export with capitalization, punctuation and number formatting in Russian and English. It is available under GigaAM in Models on Windows x64 and macOS arm64. The recognizer handles both languages through a shared vocabulary. [Pinned v4 CTC export](https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/d39e2a200f596315acef7003d246b65a73e9a327/ctc-e2e)
+GigaAM v4 uses the offline INT8 CTC export with capitalization, punctuation and number formatting in Russian and English. Select it under GigaAM in Models. The recognizer handles both languages through a shared vocabulary. [Pinned v4 CTC export](https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/d39e2a200f596315acef7003d246b65a73e9a327/ctc-e2e)
 
 GigaAM Multilingual v2 uses the offline INT8 RNN-T export. Select a supported language to condition recognition or choose Auto for detection. Both new GigaAM models are downloaded from the catalog on demand and run locally on the CPU. [Pinned Multilingual v2 export](https://huggingface.co/ai-babai/gigaam-multilingual-v2-onnx/tree/4e0da82538e6fc1fd8f27fe012451f83cc034974)
 
@@ -110,11 +110,13 @@ Before calling sherpa, every file of a bundle is checked against a closed SHA-25
 
 The loader assembles a bundle in a staging directory and only then atomically publishes the subfolder — an interrupted download leaves no half-installed model, and the download resumes where it stopped.
 
+Only known artifact names and their partial downloads belong in a bundle staging directory. Recovery and deletion stop on unexpected files, nested directories or links. If a folder conflicts, inspect it and move unrelated files to a separate location before retrying. Use a UTF-8 cache path for Sherpa.
+
 A stalled download remains cancellable while waiting for the server or the next data chunk. A connection that does not return response headers within 30 seconds, or sends no new data for 60 seconds, fails with a retryable transport error; the whole download has no fixed duration limit. Network interruptions retain partial progress for retry, while explicit cancellation removes download staging files.
 
 ## Optional faster loading
 
-On Windows x64 and macOS arm64, open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model. It is available for GigaAM v3, v4, Multilingual and Multilingual Large, Parakeet TDT v2, TDT v3, Ultra and Streaming EN, and Qwen3 ASR 0.6B.
+On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model. It is available for GigaAM v3, v4, Multilingual and Multilingual Large, Parakeet TDT v2, TDT v3, Ultra and Streaming EN, and Qwen3 ASR 0.6B.
 
 Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
 
@@ -158,7 +160,9 @@ The default location is `%LOCALAPPDATA%/sotto/models` (Linux/macOS use the syste
 
 The old `whisper-desktop/models` cache is no longer discovered or moved automatically. To reuse those downloads, close Sotto and copy the model files into the current models directory without replacing existing files, or download the models again in the app. The Windows uninstaller still includes the old cache when removing application data.
 
-For Whisper, a compatible `*.bin` file may be placed directly in this directory. For example, a file named `ggml-large-v3-turbo-q5_0.bin` shows up as a user model. Files whose identifiers collide with built-in catalog entries are not published again.
+For Whisper, a compatible `*.bin` file may be placed directly in this directory. For example, a file named `ggml-large-v3-turbo-q5_0.bin` shows up as a user model. Files that match built-in Whisper IDs or aliases are omitted. If a custom file shares a name with a Sherpa bundle, the picker keeps both. For example, `local:gigaam-v3` selects `gigaam-v3.bin` and `gigaam-v3` selects the bundle.
+
+The first Linux startup with the Sherpa catalog preserves a previous file selection when the matching bundle directory is absent. If Sotto cannot inspect model storage, it retries the migration on the next launch. Removing a bundle after migration leaves the selected model ID unchanged.
 
 Such a file is removed from the UI just like downloaded ones, but the confirmation warns about the difference: a catalog model can be downloaded again, while a foreign file cannot be recovered from anywhere.
 
@@ -172,7 +176,9 @@ The `sherpa-onnx` 1.13.8 crate — the Rust API maintained in the Sherpa-ONNX re
 
 Its build script downloads the archive for the target platform unless `SHERPA_ONNX_LIB_DIR` points at one already on disk, and it does not verify what it downloads. The repository's Cargo configuration deliberately sets the variable to a file path by default; the build script rejects it before any download.
 
-CI and the `pnpm tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
+CI and the `pnpm tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
+
+On Linux the fetch script also checks both extracted libraries against [their SHA-256 values](../scripts/linux-runtime.sha256) and restores a damaged cache from the verified archive. Development binaries load private copies under `sotto-runtime` so rebuilding the dependency cannot truncate a library already in use.
 
 For direct Cargo checks, set that variable from the same script — it writes the path to standard output, and everything else to standard error:
 
@@ -181,7 +187,8 @@ $env:SHERPA_ONNX_LIB_DIR = ./scripts/fetch-sherpa-runtime.ps1
 ```
 
 ```sh
-export SHERPA_ONNX_LIB_DIR=$(sh scripts/fetch-sherpa-runtime.sh)
+# Linux x86_64. Use osx-arm64-static instead on Apple Silicon.
+SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh linux-x64-shared)" && export SHERPA_ONNX_LIB_DIR
 ```
 
 Running the script without capturing its output verifies the archive but leaves the variable unset in the calling shell, so a subsequent direct Cargo build fails with a missing-library-directory error.
@@ -192,10 +199,12 @@ The Windows installer includes the four Sherpa runtime DLLs and the GigaAM Multi
 
 On macOS, Sotto links the regular Sherpa runtime into the application and bundles the GigaAM Multilingual v2 adapter in `Sotto.app/Contents/Frameworks`. Each contains a statically linked ONNX Runtime. Sherpa models run on the CPU, and Metal can accelerate Whisper.
 
-Linux remains Whisper-only for now: the Sherpa dependency does not link there.
+The Linux x86_64 Debian package and AppImage include the same offline and streaming models in the catalogue. Download weights from Models as needed. For live text, select Zipformer small, Parakeet unified or Nemotron 3.5 with a compatible speech language.
 
-Mac CI checks that the Sotto executable and the GigaAM adapter link dynamically only to system libraries. It also runs a load, inference, and reopen check for both the regular and the streaming Zipformer.
+Both Linux packages supply the Sherpa C API and ONNX Runtime as shared libraries. The static 1.13.8 archives abort during ONNX Runtime initialization on Ubuntu 22.04. Sotto loads the GigaAM Multilingual v2 adapter separately and both engines use the same packaged ONNX Runtime. No system installation of these libraries is required.
+
+Mac CI checks that the Sotto executable and the GigaAM adapter link dynamically only to system libraries. CI on all three platforms runs a load, inference and reopen check for both the regular and the streaming Zipformer.
 
 It can be run from `desktop/src-tauri` with `cargo test --locked --test test_sherpa_runtime -- --ignored`.
 
-The test downloads about 100 MB into a temporary folder, verifies SHA-256, and feeds it silence; recognition quality and the installed DMG are checked separately on a Mac before a release.
+The test downloads about 100 MB into a temporary folder, verifies SHA-256, and tests silence and a public Russian speech sample. Verify microphone dictation and file transcription separately in the installed application.

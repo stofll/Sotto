@@ -15,6 +15,14 @@ if (args[0] === 'build' || args[0] === 'bundle') {
     args: args.slice(1), strict: false,
     options: { target: { type: 'string', short: 't' } },
   });
+  const target = values.target ?? env.CARGO_BUILD_TARGET;
+  if ((process.platform === 'linux' || target?.includes('-linux-')) &&
+      (process.platform !== 'linux' || process.arch !== 'x64' ||
+       !process.report.getReport().header.glibcVersionRuntime ||
+       (target && target !== 'x86_64-unknown-linux-gnu'))) {
+    console.error('Linux packaging requires an x86_64 glibc host and target.');
+    process.exit(1);
+  }
   if (typeof values.target === 'string' && values.target !== 'universal-apple-darwin') {
     env.CARGO_BUILD_TARGET = values.target;
   }
@@ -38,6 +46,9 @@ if (args[0] === 'dev' || args[0] === 'build') {
   } else if (process.platform === 'darwin' && process.arch === 'arm64') {
     command = 'sh';
     fetchArgs = [repoFile('./fetch-sherpa-runtime.sh'), 'osx-arm64-static'];
+  } else if (process.platform === 'linux' && process.arch === 'x64') {
+    command = 'sh';
+    fetchArgs = [repoFile('./fetch-sherpa-runtime.sh'), 'linux-x64-shared'];
   } else if (process.platform !== 'linux') {
     console.error(`No verified Sherpa runtime is pinned for ${process.platform}/${process.arch}`);
     process.exit(1);

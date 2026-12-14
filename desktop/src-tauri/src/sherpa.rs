@@ -12,11 +12,11 @@
 //! `Send + Sync`, so the wrappers here opt back out with a `PhantomData` — the
 //! single-thread rule is checked by the compiler rather than by convention.
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 mod gigaam;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub(crate) use gigaam::export_ort;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub use gigaam::runtime_path as gigaam_runtime_path;
 mod qwen3;
 mod stitching;
@@ -92,15 +92,15 @@ impl EarlyFragments {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 use std::marker::PhantomData;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 use std::path::Path;
 
 /// Unknown vocabulary tokens are decoder metadata, including in live drafts.
 /// Only a result that carried one is respaced: removing a token between words
 /// would otherwise leave two spaces, while other decoder output stays as is.
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(sotto_sherpa, test))]
 fn clean_recognized_text(text: String) -> String {
     if !text.contains("<unk>") {
         return text;
@@ -111,33 +111,33 @@ fn clean_recognized_text(text: String) -> String {
         .join(" ")
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const PROVIDER_CPU: &str = "cpu";
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const DECODING_GREEDY: &str = "greedy_search";
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const LANG_EN: &str = "en";
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const LANG_AUTO: &str = "auto";
 /// Audio a streaming recognizer accepts per native call on a final pass.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const FEED_PIECE_SECONDS: usize = 30;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub struct OfflineRecognizer {
     backend: OfflineBackend,
     qwen3: bool,
     _not_send: PhantomData<*const ()>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 enum OfflineBackend {
     Sherpa(sherpa_onnx::OfflineRecognizer),
     Gigaam(gigaam::Recognizer),
 }
 
 /// The upstream recognizer has no `Debug`, and the engine's state does.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 impl std::fmt::Debug for OfflineRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OfflineRecognizer")
@@ -147,9 +147,12 @@ impl std::fmt::Debug for OfflineRecognizer {
 /// Paths reach the C API as NUL-terminated strings, and the upstream wrapper
 /// panics on an interior NUL rather than reporting it. Reject it here, where
 /// there is an error type to report it with.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn path_string(path: &Path) -> Result<String, String> {
-    let path = path.to_string_lossy().into_owned();
+    let path = path
+        .to_str()
+        .ok_or("SHERPA_INVALID_PATH: invalid UTF-8")?
+        .to_owned();
     if path.contains('\0') {
         return Err("SHERPA_INVALID_PATH: path contains NUL".to_string());
     }
@@ -158,7 +161,7 @@ fn path_string(path: &Path) -> Result<String, String> {
 
 /// Sherpa reads CPU options while constructing the recognizer. Keep the
 /// file private and alive through creation, never in the models directory.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn cpu_options(
     provider: &mut Option<String>,
     cached: Option<crate::model::ModelEngine>,
@@ -204,7 +207,7 @@ fn cpu_options(
     Ok(Some(options))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn optional_cpu_options(
     provider: &mut Option<String>,
     limit_spinning: bool,
@@ -215,7 +218,14 @@ fn optional_cpu_options(
     })
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(all(test, unix, sotto_sherpa))]
+#[test]
+fn rejects_lossy_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    assert!(path_string(Path::new(std::ffi::OsStr::from_bytes(b"bad\xff"))).is_err());
+}
+
+#[cfg(sotto_sherpa)]
 impl OfflineRecognizer {
     // Idle ONNX pools compete with whichever graph is currently decoding.
     // Moonshine only showed a consistent gain with the full eight workers.
@@ -663,7 +673,7 @@ impl OfflineRecognizer {
 
 /// Every field a family does not use must stay unset: sherpa-onnx picks the
 /// implementation by the first non-empty model field.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn common_model_config(tokens: String, num_threads: i32) -> sherpa_onnx::OfflineModelConfig {
     sherpa_onnx::OfflineModelConfig {
         tokens: Some(tokens),
@@ -683,7 +693,7 @@ fn common_model_config(tokens: String, num_threads: i32) -> sherpa_onnx::Offline
 /// `true` only for a type that really is `Send`. The `u32` line is the control:
 /// if the trick ever stopped resolving that way, it would fail first, instead of
 /// quietly passing everything.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 const _: () = {
     struct IsSend<T>(PhantomData<T>);
 
@@ -706,7 +716,7 @@ const _: () = {
 /// Checks common to both recognizers. sherpa does not check for NaN in the
 /// buffer and answers incompatible input by crashing the process, so the audio
 /// is inspected before the C boundary.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn validate_audio(sample_rate: u32, samples: &[f32]) -> Result<(), String> {
     if sample_rate == 0 || sample_rate > i32::MAX as u32 {
         return Err(format!("SHERPA_INVALID_SAMPLE_RATE: {sample_rate}"));
@@ -720,7 +730,7 @@ fn validate_audio(sample_rate: u32, samples: &[f32]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 fn check_threads(num_threads: i32) -> Result<(), String> {
     if num_threads <= 0 {
         return Err("SHERPA_INVALID_THREADS: num_threads must be positive".to_string());
@@ -732,14 +742,14 @@ fn check_threads(num_threads: i32) -> Result<(), String> {
 /// unsupported native runtime explicit. The bundle registry is empty on these
 /// targets, so this is a defensive error path rather than a user-visible
 /// model option.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(sotto_sherpa))]
 #[derive(Debug)]
 pub struct OfflineRecognizer;
 
-#[cfg(not(any(windows, target_os = "macos")))]
-const UNSUPPORTED: &str = "SHERPA_UNSUPPORTED_PLATFORM: ONNX models require Windows or macOS";
+#[cfg(not(sotto_sherpa))]
+const UNSUPPORTED: &str = "SHERPA_UNSUPPORTED_PLATFORM: no ONNX runtime for this target";
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(sotto_sherpa))]
 impl OfflineRecognizer {
     pub fn open(
         _engine: crate::model::ModelEngine,
@@ -822,7 +832,7 @@ impl OfflineRecognizer {
 mod tests {
     use super::*;
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn offline_session_settings_preserve_cache_mapping_and_expire_after_open() {
         use crate::model::ModelEngine::{
@@ -875,7 +885,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn mapped_qwen_and_streaming_parakeet_keep_onnx_optimizations() {
         use crate::model::ModelEngine::{SherpaQwen3Asr, SherpaStreamingTransducer};
@@ -891,7 +901,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn streaming_model_selection_is_independent_of_cpu_scheduling() {
         for (name, threads, model_type, limit) in [
@@ -1182,7 +1192,7 @@ mod tests {
         assert!(result.unwrap_err().contains("cancelled"));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn rejects_invalid_thread_count_before_ffi() {
         let err = OfflineRecognizer::nemo_ctc(Path::new("model.onnx"), Path::new("tokens.txt"), 0)
@@ -1190,7 +1200,7 @@ mod tests {
         assert!(err.contains("SHERPA_INVALID_THREADS"));
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn transducer_rejects_invalid_thread_count_before_ffi() {
         let err = OfflineRecognizer::transducer(
@@ -1206,7 +1216,7 @@ mod tests {
 
     /// The upstream wrapper turns a path into a `CString` with `.unwrap()`, so
     /// an interior NUL has to be rejected on this side of the boundary.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     #[test]
     fn rejects_path_with_interior_nul_before_ffi() {
         let err =
@@ -1215,7 +1225,7 @@ mod tests {
         assert!(err.contains("SHERPA_INVALID_PATH"));
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(sotto_sherpa))]
     #[test]
     fn reports_unsupported_platform_without_ffi() {
         let err = OfflineRecognizer::nemo_ctc(
@@ -1235,7 +1245,7 @@ mod tests {
 /// accumulated for a decoding step, and at any step it returns the current
 /// hypothesis. The stream lives between calls, which is why it is a field here
 /// rather than a local variable.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 pub struct OnlineRecognizer {
     // Declared before the recognizer so it is dropped first: the stream is
     // borrowed from the recognizer for the whole of its life.
@@ -1249,14 +1259,14 @@ pub struct OnlineRecognizer {
     _not_send: PhantomData<*const ()>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 impl std::fmt::Debug for OnlineRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("OnlineRecognizer")
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 impl OnlineRecognizer {
     fn session_options(
         model: &mut sherpa_onnx::OnlineModelConfig,
@@ -1458,11 +1468,11 @@ impl OnlineRecognizer {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(sotto_sherpa))]
 #[derive(Debug)]
 pub struct OnlineRecognizer;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(sotto_sherpa))]
 impl OnlineRecognizer {
     fn streaming_transducer(
         _files: &crate::model::BundleFiles,
@@ -1577,7 +1587,7 @@ impl SherpaRecognizer {
         )
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     pub(crate) fn cached(
         graph: &Path,
         files: &crate::model::BundleFiles,

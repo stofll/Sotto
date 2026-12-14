@@ -12,22 +12,20 @@ const models: ModelInfo[] = [
 describe("onboarding model choices", () => {
   it("puts turbo first without changing catalogue flags", () => {
     const before = structuredClone(models);
-    for (const os of ["windows", "macos"]) {
-      expect(onboardingModels(models, "ru", os).map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
-    }
+    expect(onboardingModels(models, "ru").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
     expect(models).toEqual(before);
   });
-  it("excludes models that cannot recognize the configured language or run on Linux", () => {
-    expect(onboardingModels(models, "en", "macos").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
-    expect(onboardingModels(models, "de", "windows").map((model) => model.id)).toEqual(["turbo"]);
-    expect(onboardingModels(models, "ru", "linux").map((model) => model.id)).toEqual(["turbo"]);
-    expect(onboardingModels([], "ru", "windows")).toEqual([]);
+  it("respects the configured language and the models supplied by the backend", () => {
+    expect(onboardingModels(models, "en").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
+    expect(onboardingModels(models, "de").map((model) => model.id)).toEqual(["turbo"]);
+    expect(onboardingModels(models.filter((model) => model.engine !== "sherpa-onnx"), "ru").map((model) => model.id)).toEqual(["turbo"]);
+    expect(onboardingModels([], "ru")).toEqual([]);
   });
   it("keeps a working model outside the shortlist on offer", () => {
     const working = [...models.slice(0, 3), { ...models[0], id: "large-v3", label: "Whisper large-v3", downloaded: true }, models[3]];
-    expect(onboardingModels(working, "ru", "windows", "large-v3").map((model) => model.id)).toEqual(["large-v3", "turbo", "gigaam-v4", "nemotron-streaming"]);
-    expect(onboardingModels(working, "ru", "windows", "other").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
-    expect(onboardingModels(working, "ru", "windows", "turbo").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
+    expect(onboardingModels(working, "ru", "large-v3").map((model) => model.id)).toEqual(["large-v3", "turbo", "gigaam-v4", "nemotron-streaming"]);
+    expect(onboardingModels(working, "ru", "other").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
+    expect(onboardingModels(working, "ru", "turbo").map((model) => model.id)).toEqual(["turbo", "gigaam-v4", "nemotron-streaming"]);
   });
   it("leaves a working or downloading route on Settings and sends the rest to the catalogue", () => {
     const downloaded = models.map((model) => ({ ...model, downloaded: model.id === "turbo" }));

@@ -1,5 +1,5 @@
 //! Opt-in regression for the buffered Parakeet export and its final chunk.
-#![cfg(any(windows, target_os = "macos"))]
+#![cfg(sotto_sherpa)]
 
 mod common;
 use sotto_lib::{model, model_download, sherpa::SherpaRecognizer};

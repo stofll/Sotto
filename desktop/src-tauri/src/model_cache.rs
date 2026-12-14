@@ -28,7 +28,7 @@ pub(crate) async fn model_cache_action(
     preparation_id: Option<u32>,
 ) -> Result<(), String> {
     let entry = model::bundle_manifest_entry(&model)?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     {
         if matches!(action, Action::Cancel) {
             return native::cancel(entry, preparation_id.ok_or("CACHE_BUSY")?);
@@ -46,7 +46,7 @@ pub(crate) async fn model_cache_action(
             .await
             .map_err(|_| "CACHE_FAILED".to_string())?
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(sotto_sherpa))]
     {
         let _ = (app, entry, action, preparation_id);
         Err("CACHE_UNSUPPORTED".into())
@@ -54,7 +54,7 @@ pub(crate) async fn model_cache_action(
 }
 
 pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(sotto_sherpa)]
     if native::cache_role(entry).is_some() && model::is_downloaded(entry.public_id) {
         return native::Cache::new(entry).ok()?.info();
     }
@@ -62,10 +62,10 @@ pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
     None
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-pub(crate) use native::{open, reserve_delete, Deletion};
+#[cfg(sotto_sherpa)]
+pub(crate) use native::{is_cache_file, open, reserve_delete, Deletion};
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(sotto_sherpa)]
 mod native {
     use super::*;
     use crate::model::{ArtifactRole, BundleFiles, ModelEngine};
@@ -103,7 +103,12 @@ mod native {
     // Reserve the model before queuing work. Never hold a mutex across a native
     // call or an await, including the engine's reply to an unload request.
     static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    const GRAPH_NAME: &str = ".sotto-cache.ort";
     const STAGING_NAME: &str = ".sotto-cache.pending.ort";
+
+    pub(crate) fn is_cache_file(entry: &Entry, name: &str) -> bool {
+        matches!(name, GRAPH_NAME | STAGING_NAME) && cache_role(entry).is_some()
+    }
 
     struct Reservation(&'static str);
 
@@ -151,7 +156,7 @@ mod native {
 
     pub(crate) struct Deletion {
         _reservation: Reservation,
-        entry: &'static Entry,
+        pub(crate) entry: &'static Entry,
     }
 
     pub(crate) fn reserve_delete(entry: &'static Entry) -> Result<Deletion, String> {
@@ -163,12 +168,10 @@ mod native {
     }
 
     impl Deletion {
-        pub(crate) fn remove(self, path: &Path) -> Result<bool, String> {
-            let removed = model::remove_bundle_path(path)?;
+        pub(crate) fn invalidate(self) {
             if let Ok(cache) = Cache::new(self.entry) {
                 cache.invalidate();
             }
-            Ok(removed)
         }
     }
 
@@ -225,7 +228,7 @@ mod native {
             Ok(Self {
                 entry,
                 source,
-                graph: dir.join(".sotto-cache.ort"),
+                graph: dir.join(GRAPH_NAME),
                 index: data
                     .join("model-cache")
                     .join(format!("{}-{root:x}.json", entry.public_id)),

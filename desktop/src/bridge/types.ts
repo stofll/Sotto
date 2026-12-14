@@ -278,7 +278,15 @@ export interface ReplacementRuleMatch {
   count: number;
 }
 
+export interface LinuxInput {
+  wayland: boolean;
+  shortcut: string | null;
+  shortcut_failed: boolean;
+  paste_granted: boolean;
+}
+
 export interface RuntimeStatusResult {
+  linux_input?: LinuxInput;
   model_loaded: boolean;
   /** The model is not in memory, but it is selected and downloaded: it will
    *  come back on its own at the next dictation. This is not the same as
