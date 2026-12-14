@@ -1277,6 +1277,22 @@ pub struct BundleFiles {
 }
 
 impl BundleFiles {
+    #[cfg(sotto_sherpa)]
+    pub(crate) fn with_cached_graph(
+        &self,
+        role: ArtifactRole,
+        graph: &Path,
+    ) -> Result<Self, String> {
+        let mut files = self.clone();
+        let (_, path) = files
+            .paths
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == role)
+            .ok_or_else(|| format!("MODEL_BUNDLE_INCOMPLETE: no {role:?}"))?;
+        *path = graph.to_owned();
+        Ok(files)
+    }
+
     pub fn path(&self, role: ArtifactRole) -> Result<&Path, String> {
         self.paths
             .iter()
@@ -3210,8 +3226,11 @@ mod tests {
         assert!(delete_cached_model(entry.public_id).is_err());
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), 4);
         std::fs::remove_file(path.join("other.ort")).unwrap();
-        let unsupported = bundle_manifest_entry("zipformer-ru").unwrap();
-        assert!(bundle_contents(&path, unsupported).is_err());
+        let zipformer = bundle_manifest_entry("zipformer-ru").unwrap();
+        assert!(bundle_contents(&path, zipformer).is_ok());
+        std::fs::write(path.join(".sotto-cache-copy.ort"), b"unrelated").unwrap();
+        assert!(bundle_contents(&path, zipformer).is_err());
+        std::fs::remove_file(path.join(".sotto-cache-copy.ort")).unwrap();
         assert!(delete_cached_model(entry.public_id).unwrap());
         assert!(!path.exists());
     }
