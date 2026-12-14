@@ -4,7 +4,7 @@ import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";
 import { HintIcon, type ConfigChanged } from "./controls";
 import { t } from "../../i18n";
-import { invoke } from "../../bridge";
+import { keyboardAccessHint, useKeyboardAccess } from "./waylandPaste";
 import type { ConfigResult, LinuxInput } from "../../bridge/types";
 import { SoundCuePanel, SoundFeedbackControl } from "./SoundCues";
 
@@ -12,17 +12,12 @@ export function BehaviorSection({ config, linuxInput, onConfigChanged }: { linux
   const autoPaste = config?.auto_paste ?? true;
   const preserveClipboard = config?.preserve_clipboard ?? false;
   const duckOutput = config?.duck_output_while_recording ?? false;
-  const [requesting, setRequesting] = useState(false);
-  const [pasteError, setPasteError] = useState("");
-  async function setKeyboardAccess(enabled: boolean) {
-    setRequesting(true);
-    setPasteError("");
-    try {
-      await invoke("set_wayland_paste", { enabled });
-    } catch (error) {
-      setPasteError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRequesting(false);
+  const { busy: requesting, error: pasteError, setAccess } = useKeyboardAccess();
+  async function changeAutoPaste(enabled: boolean) {
+    const saved = await onConfigChanged({ auto_paste: enabled });
+    // Rust checks the saved preference before accepting the portal response.
+    if (enabled && saved?.auto_paste && linuxInput?.wayland && !linuxInput.paste_granted) {
+      await setAccess(true);
     }
   }
   const [duckTest, setDuckTest] = useState<"idle" | "running" | "done" | "error">("idle");
@@ -58,21 +53,21 @@ export function BehaviorSection({ config, linuxInput, onConfigChanged }: { linux
       <div className="set-cell behavior-row__paste-options">
         <span className="label-with-hint">
           <label className="checkbox-row">
-            <input className="checkbox" type="checkbox" checked={autoPaste} onChange={(e) => void onConfigChanged({ auto_paste: e.target.checked })}/>
+            <input className="checkbox" type="checkbox" checked={autoPaste} onChange={(e) => void changeAutoPaste(e.target.checked)}/>
             {t("Авто-вставка текста")}
           </label>
-          <HintIcon text={t("Сразу вставлять распознанный текст в активное поле. Если выключить, текст копируется в буфер обмена, а при «Не изменять буфер обмена» остаётся только в истории.")}/>
+          <HintIcon text={linuxInput?.wayland
+            ? keyboardAccessHint()
+            : t("Сразу вставлять распознанный текст в активное поле. Если выключить, текст копируется в буфер обмена, а при «Не изменять буфер обмена» остаётся только в истории.")}/>
         </span>
-        {linuxInput?.wayland && autoPaste && <>
-          <span className="label-with-hint">
-            <button type="button" className="btn btn--ghost" disabled={requesting}
-              onClick={() => void setKeyboardAccess(!linuxInput.paste_granted)}>
-              {requesting ? t("Ожидаем разрешения…") : linuxInput.paste_granted
-                ? t("Отключить вставку Wayland") : t("Разрешить вставку Wayland")}
-            </button>
-            <HintIcon text={t("Для Ctrl+V разрешите управление клавиатурой до выхода из Sotto. Экран и мышь не запрашиваются. Без разрешения вставляйте текст вручную.")}/>
+        {linuxInput?.wayland && autoPaste && !linuxInput.paste_granted && <>
+          <span className="behavior-row__permission">
+            <span role="status">{requesting ? t("Ожидаем разрешения…") : t("Нужно разрешение")}</span>
+            {!requesting && <button type="button" className="btn btn--sm" onClick={() => void setAccess(true)}>
+              {t("Разрешить")}
+            </button>}
           </span>
-          {pasteError && <p className="hotkey-display__note" role="alert">{pasteError}</p>}
+          {pasteError && <p className="hotkey-display__note behavior-row__paste-error" role="alert">{pasteError}</p>}
         </>}
         {/* Independent of auto-paste: with it off, the setting keeps the
             text off the clipboard altogether. */}

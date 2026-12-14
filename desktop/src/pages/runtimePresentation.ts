@@ -21,7 +21,7 @@ export function dictationControls(config: ConfigResult | null, input?: LinuxInpu
   const deliveryHint = !manual ? null : config?.preserve_clipboard
     ? t("Откройте «Историю» и скопируйте текст оттуда.")
     : t("Текст попадёт в буфер обмена. Вставьте его вручную.");
-  const grantHint = grantRequired ? t("Для автовставки выберите «Разрешить вставку Wayland» в настройках Sotto.") : null;
+  const grantHint = grantRequired ? t("Для автовставки нажмите «Разрешить» под пунктом «Авто-вставка текста» в настройках.") : null;
   const manualHint = [deliveryHint, grantHint].filter(Boolean).join(" ");
   return { keys, shortcutNotice, manualHint, grantRequired };
 }

@@ -13,6 +13,7 @@ import { recordingKeepCount, recordingKeepOptions } from "../recordingKeepSettin
 import { formatFileSize } from "../fileSize";
 import { invoke } from "../../bridge";
 import { TelemetryControl } from "./TelemetryControl";
+import { keyboardAccessHint, useKeyboardAccess } from "./waylandPaste";
 import { HintIcon, SetLabel, type ConfigChanged } from "./controls";
 
 // Changing the device reloads the model on the Rust side — that is the only
@@ -271,10 +272,20 @@ function InterfaceColorPicker({ value, onConfigChanged }: { value?: string; onCo
   );
 }
 
-export function AdvancedSection({ config, portable, cpuOnly, onConfigChanged }: {
+function WaylandKeyboardAccess() {
+  const { busy, error, setAccess } = useKeyboardAccess();
+  return <div className="advanced__paste-row">
+    <SetLabel title={t("Доступ к клавиатуре для автовставки")} hint={keyboardAccessHint()}/>
+    <button className="btn btn--sm" type="button" disabled={busy} onClick={() => void setAccess(false)}>{t("Отозвать доступ")}</button>
+    {error && <p className="hotkey-display__note" role="alert">{error}</p>}
+  </div>;
+}
+
+export function AdvancedSection({ config, portable, cpuOnly, waylandPasteGranted, onConfigChanged }: {
   config: ConfigResult | null;
   portable?: boolean;
   cpuOnly?: boolean;
+  waylandPasteGranted?: boolean;
   onConfigChanged: ConfigChanged;
 }) {
   const autoPaste = config?.auto_paste ?? true;
@@ -343,6 +354,7 @@ export function AdvancedSection({ config, portable, cpuOnly, onConfigChanged }: 
         </div>
       </div>
 
+      {waylandPasteGranted && <WaylandKeyboardAccess/>}
       <RecordingsRow enabled={config?.debug_save_recordings ?? false} keep={config?.debug_max_recordings} onConfigChanged={onConfigChanged}/>
 
       {/* Autostart is set once per installation — exactly the case this block

@@ -54,11 +54,9 @@ def test_wayland_keyboard_permission_is_explicit_and_retryable(
         responses={"set_wayland_paste": [{"error": "Dialog cancelled"}]},
     )
     expect(page.get_by_text("Portal F9", exact=True)).to_be_visible()
-    allow = "Разрешить вставку Wayland" if locale == "ru" else "Allow Wayland paste"
-    revoke = (
-        "Отключить вставку Wayland" if locale == "ru" else "Disconnect Wayland paste"
-    )
-    button = page.get_by_role("button", name=allow)
+    allow = "Разрешить" if locale == "ru" else "Allow"
+    revoke = "Отозвать доступ" if locale == "ru" else "Revoke access"
+    button = page.get_by_role("button", name=allow, exact=True)
     expect(button).to_be_visible()
     assert not ui.calls("set_wayland_paste")
     button.focus()
@@ -66,13 +64,81 @@ def test_wayland_keyboard_permission_is_explicit_and_retryable(
     expect(page.get_by_text("Dialog cancelled")).to_be_visible()
     button.click()
     expect(page.get_by_text("Dialog cancelled")).to_have_count(0)
-    page.get_by_role("button", name=revoke).click()
+    expect(button).not_to_be_visible()
+    advanced = page.get_by_test_id("advanced-settings")
+    advanced.locator("summary").click()
+    disconnect = advanced.get_by_role("button", name=revoke)
+    ui.queue("set_wayland_paste", {"error": "Retry disconnect"})
+    disconnect.click()
+    expect(advanced.get_by_role("alert")).to_have_text("Retry disconnect")
+    expect(button).not_to_be_visible()
+    disconnect.click()
     expect(button).to_be_visible()
     assert [call["args"]["enabled"] for call in ui.calls("set_wayland_paste")] == [
         True,
         True,
         False,
+        False,
     ]
+
+
+def test_wayland_paste_prompts_only_after_enabling_is_saved(app, page):
+    ui = app(
+        config={"auto_paste": False},
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": "F9",
+                "shortcut_failed": False,
+                "paste_granted": False,
+            },
+        },
+        responses={"set_wayland_paste": [{"hold": True}]},
+    )
+    toggle = page.get_by_role("checkbox", name="Авто-вставка текста", exact=True)
+    allow = page.get_by_role("button", name="Разрешить", exact=True)
+    expect(allow).not_to_be_visible()
+    ui.queue("save_config", {"error": "Save failed"})
+    toggle.click()
+    expect(page.get_by_role("alert")).to_contain_text("Save failed")
+    expect(toggle).not_to_be_checked()
+    assert not ui.calls("set_wayland_paste")
+    toggle.click()
+    ui.saved("auto_paste", True)
+    expect(page.get_by_text("Ожидаем разрешения…")).to_be_visible()
+    expect(allow).not_to_be_visible()
+    ui.settle("set_wayland_paste", error="Dialog cancelled")
+    expect(allow).to_be_visible()
+    expect(toggle).to_be_checked()
+    toggle.click()
+    ui.saved("auto_paste", False)
+    expect(allow).not_to_be_visible()
+    assert len(ui.calls("set_wayland_paste")) == 1
+
+
+def test_wayland_late_denial_does_not_replace_a_new_request(app, page):
+    ui = app(
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": "F9",
+                "shortcut_failed": False,
+                "paste_granted": False,
+            },
+        },
+        responses={"set_wayland_paste": [{"hold": True}, {"error": "New denial"}]},
+    )
+    page.get_by_role("button", name="Разрешить", exact=True).click()
+    expect(page.get_by_text("Ожидаем разрешения…")).to_be_visible()
+    toggle = page.get_by_role("checkbox", name="Авто-вставка текста", exact=True)
+    toggle.click()
+    expect(toggle).not_to_be_checked()
+    toggle.click()
+    expect(page.get_by_role("alert")).to_contain_text("New denial")
+    ui.settle("set_wayland_paste", error="Old denial")
+    expect(page.get_by_role("alert")).to_contain_text("New denial")
 
 
 def test_wayland_shortcut_fallback_does_not_replace_the_saved_preference(app, page):

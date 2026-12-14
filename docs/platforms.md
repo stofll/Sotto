@@ -68,7 +68,9 @@ Release the main key before the modifiers in hold mode. For example, release Spa
 
 GNOME may omit the release signal when a modifier comes up first. Sotto uses the keyboard repeat timing from GNOME at shortcut registration to stop after repeat ends. With key repeat disabled, Sotto limits holds to 15 seconds. Use toggle mode for longer recordings. If KDE remembers an empty shortcut after a refusal, choose another shortcut or bind the command below in System Settings.
 
-For automatic paste, click **Allow Wayland paste** in Settings and grant keyboard control in the [Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html). On GNOME, turn on **Allow Remote Interaction** before choosing **Share**. On KDE, approve **Control input devices**.
+Turn on **Auto-paste** in Settings and grant keyboard control in the [Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html). If **Auto-paste** is already on or you dismissed the dialog, select **Allow** under it. On GNOME, turn on **Allow Remote Interaction** before choosing **Share**. On KDE, approve **Control input devices**.
+
+To disconnect without changing your preference, choose **Settings → Advanced → Revoke access**. Turning off **Auto-paste** also disconnects the session.
 
 Sotto checks the native Wayland keymap for an unambiguous Ctrl+V. If configured layouts assign different symbols to that key, such as US and Russian, paste manually. A missing or ambiguous V or an XWayland-only map requires manual paste. The grant lasts until disconnected, revoked or Sotto exits. Sotto requests only keyboard input. Without it, Sotto copies the result for manual paste. With **Keep clipboard unchanged** enabled it saves the result in History instead. Clipboard operations need Wayland data control or a working XWayland clipboard bridge.
 

@@ -73,7 +73,9 @@ When an overlay recipe shows the **target** element, the overlay asks the applic
 
 On Linux X11, an optional standalone right-modifier shortcut uses XInput2 while that binding is active. The listener distinguishes the selected key from other presses so a chord does not count as a tap. It does not record typed text. An extra mouse binding grabs only its assigned button. Normal shortcuts do not start either listener.
 
-On Wayland, Sotto requests global shortcuts through the desktop portal. The separate **Allow Wayland paste** action requests keyboard control for Ctrl+V without requesting screen capture, pointer access or a persistent token. Disconnect the grant in Settings or disable auto-paste to end it. Without a grant the same copy or history policy as disabling auto-paste applies. Desktop recording notifications contain only recording status.
+On Wayland, Sotto requests global shortcuts through the desktop portal. Turning on **Auto-paste** or selecting **Allow** under it requests keyboard control for Ctrl+V without requesting screen capture, pointer access or a persistent token. Opening Settings alone never requests keyboard control.
+
+Choose **Settings → Advanced → Revoke access** or turn off **Auto-paste** to end the session. Without a grant the same copy or history policy as disabling auto-paste applies. Desktop recording notifications contain only recording status.
 
 Pasting goes through the system clipboard, so by default the last dictated text stays there until something else is copied, and a clipboard history such as Windows' Win+V may keep it longer.
 
