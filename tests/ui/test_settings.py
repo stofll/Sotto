@@ -117,6 +117,38 @@ def test_wayland_paste_prompts_only_after_enabling_is_saved(app, page):
     assert len(ui.calls("set_wayland_paste")) == 1
 
 
+def test_wayland_reenable_requests_access_before_runtime_refresh_finishes(app, page):
+    ui = app(
+        runtime={
+            "os": "linux",
+            "linux_input": {
+                "wayland": True,
+                "shortcut": "F9",
+                "shortcut_failed": False,
+                "paste_granted": True,
+            },
+        },
+        responses={"set_wayland_paste": [{"hold": True}]},
+    )
+    toggle = page.get_by_role("checkbox", name="Авто-вставка текста", exact=True)
+    toggle.click()
+    expect(toggle).not_to_be_checked()
+    # Rust revokes the grant on save, but the event's snapshot can arrive later.
+    page.evaluate("window.__sottoTest.state.runtime.linux_input.paste_granted = false")
+    revoked = ui.state()["runtime"]
+    ui.queue("get_runtime_status", {"hold": True})
+    ui.emit("linux-input-changed")
+    page.wait_for_function("window.__sottoTest.pending('get_runtime_status')")
+    toggle.click()
+    expect(page.get_by_text("Ожидаем разрешения…")).to_be_visible()
+    ui.settle("get_runtime_status", result=revoked)
+    ui.settle("set_wayland_paste", error="Dialog cancelled")
+    page.get_by_role("button", name="Разрешить", exact=True).click()
+    advanced = page.get_by_test_id("advanced-settings")
+    advanced.locator("summary").click()
+    expect(advanced.get_by_role("button", name="Отозвать доступ")).to_be_visible()
+
+
 def test_wayland_late_denial_does_not_replace_a_new_request(app, page):
     ui = app(
         runtime={
