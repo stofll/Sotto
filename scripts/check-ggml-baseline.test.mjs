@@ -35,6 +35,14 @@ test('CMake replaces stale native flags and the checker rejects incompatible art
   assert.equal(valid.status, 0, valid.stderr);
   assert.match(valid.stdout, /Verified Whisper CPU baseline/);
 
+  const generated = join(build, 'sotto-whisper.cpp');
+  writeFileSync(generated, '#include "D:/a/Sotto/Sotto/scripts/../desktop/src-tauri/native/whisper/constant-tail.hpp"\n');
+  const leaked = check(target);
+  assert.notEqual(leaked.status, 0);
+  assert.match(leaked.stderr, /absolute include/);
+  writeFileSync(generated, '#include "constant-tail.hpp"\n');
+  assert.equal(check(target).status, 0);
+
   const cache = join(build, 'CMakeCache.txt');
   const original = readFileSync(cache, 'utf8');
   for (const flag of ['GGML_NATIVE', 'GGML_AVX512']) {
