@@ -6,6 +6,7 @@
 //! that has claimed final delivery can no longer turn into a cancel.
 
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -13,7 +14,7 @@ use crate::state::AppState;
 use crate::telemetry::{self, Telemetry};
 use crate::whisper::{EngineEvent, EngineEventRx, InferenceResult};
 use crate::{
-    dictation, dictation_delivery, is_deliverable, post_process_transcription, telemetry_compute,
+    dictation, dictation_delivery, is_deliverable, post_process_transcription,
     telemetry_formatting_enabled, telemetry_pipeline_mode, telemetry_post_engine_failure_context,
     telemetry_recording_mode, DictationDelivery, ProcessedTranscription,
 };
@@ -168,6 +169,7 @@ impl Dispatcher {
     }
 
     async fn deliver(&self, session_id: u64, inference: InferenceResult) {
+        let recognized = Instant::now();
         // The engine completion and the overlay cancel are independent async
         // events. Do not even enter formatting/LLM when the cancel won the race.
         if self.state.is_cancelled(session_id) {
@@ -231,9 +233,13 @@ impl Dispatcher {
             return;
         }
 
+        let ready = Instant::now();
         let config = crate::config::Config::load(&self.app).ok();
         let paste = PendingPaste {
             session_id,
+            recognized,
+            ready,
+            inference_ms: inference.inference_time_ms,
             text: processed.final_text.clone(),
             // Whether the LLM fell back to the local text is only known now,
             // so the overlay's warning rides along with the paste rather than
@@ -249,11 +255,8 @@ impl Dispatcher {
             telemetry: DictationTelemetry::capture(
                 config.as_ref(),
                 &telemetry_pipeline_mode(config.as_ref()),
-                inference.model_id.clone(),
-                inference.audio_seconds,
-                inference.inference_time_ms,
+                &inference,
                 processed.ai_status.clone(),
-                inference.cloud_stt,
                 processed.format_counts,
             ),
         };
@@ -404,7 +407,7 @@ impl Dispatcher {
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
             let mut replaced = false;
-            let delivered_text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::clipboard::deliver(
                     app.clone(),
                     &paste.text,
@@ -414,7 +417,25 @@ impl Dispatcher {
                 )
             }))
             .unwrap_or_else(|_| Err("clipboard delivery interrupted".into()));
-            match delivered_text {
+            let delivered_at = Instant::now();
+            if let Some(stop) = state.stop_requested(session_id) {
+                let mode = if delivery.auto_paste {
+                    "paste"
+                } else if delivery.history_only() {
+                    "history"
+                } else {
+                    "copy"
+                };
+                log::info!(
+                    "dictation timing: session={session_id} recognized_ms={} inference_ms={} ready_ms={} delivered_ms={} mode={mode} ok={}",
+                    paste.recognized.duration_since(stop).as_millis(),
+                    paste.inference_ms,
+                    paste.ready.duration_since(stop).as_millis(),
+                    delivered_at.duration_since(stop).as_millis(),
+                    result.is_ok(),
+                );
+            }
+            match result {
                 Ok(()) if history_only_unsaved => {
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
                     let _ = app.emit(
@@ -492,7 +513,7 @@ impl Dispatcher {
             }
             log::info!(
                 "delivery timing: session={session_id} queue_ms={queue_ms} paste_ms={}",
-                started.elapsed().as_millis()
+                delivered_at.duration_since(started).as_millis()
             );
             dictation::finish(&state, session_id);
         };
@@ -521,6 +542,9 @@ impl Dispatcher {
 /// What the delivery thread needs once the text is final.
 struct PendingPaste {
     session_id: u64,
+    recognized: Instant,
+    ready: Instant,
+    inference_ms: u64,
     text: String,
     ai: Option<serde_json::Value>,
     telemetry: DictationTelemetry,
@@ -564,28 +588,24 @@ struct DictationTelemetry {
 }
 
 impl DictationTelemetry {
-    #[allow(clippy::too_many_arguments)]
     fn capture(
         config: Option<&crate::config::Config>,
         pipeline_mode: &str,
-        stt_model: Option<String>,
-        audio_seconds: f64,
-        stt_millis: u64,
+        inference: &InferenceResult,
         ai_status: Option<crate::ai::step::AiStatus>,
-        cloud_stt: Option<crate::cloud_stt::CloudSttRoute>,
         format_counts: crate::formatter::FormatCountsSnapshot,
     ) -> Self {
         let formatting_enabled = config.is_some_and(telemetry_formatting_enabled);
         Self {
-            cloud_stt,
+            cloud_stt: inference.cloud_stt,
             pipeline_mode: pipeline_mode.to_string(),
             recording_mode: config
                 .map(telemetry_recording_mode)
                 .unwrap_or(telemetry::RecordingMode::NotApplicable),
-            compute: config.map(|config| telemetry_compute(config, stt_model.as_deref())),
-            stt_model,
-            audio_seconds,
-            stt_millis,
+            compute: inference.compute,
+            stt_model: inference.model_id.clone(),
+            audio_seconds: inference.audio_seconds,
+            stt_millis: inference.inference_time_ms,
             ai_status,
             formatting_enabled,
             format_counts,
@@ -696,6 +716,32 @@ fn persist_dictation(
 mod persist_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn dictation_timing_keeps_the_retry_backend_despite_the_gpu_preference() {
+        let config = crate::config::Config::from_json(serde_json::json!({"device":"gpu"}));
+        let inference = InferenceResult {
+            session_id: 1,
+            text: "test".into(),
+            language: None,
+            model_id: Some("tiny".into()),
+            compute: Some(telemetry::Compute::Cpu),
+            cloud_stt: None,
+            inference_time_ms: 500,
+            audio_seconds: 4.0,
+            speech_seconds: None,
+            silent_pcm: false,
+        };
+        let event = DictationTelemetry::capture(
+            Some(&config),
+            "local",
+            &inference,
+            None,
+            Default::default(),
+        );
+        assert!(matches!(event.compute, Some(telemetry::Compute::Cpu)));
+        assert_eq!(event.stt_millis, 500);
+    }
 
     #[test]
     fn completion_reports_where_the_transcript_went() {

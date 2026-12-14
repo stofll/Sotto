@@ -61,19 +61,56 @@ pub(crate) fn recognition_segments_unless(
     if samples.len() <= max_seconds * SAMPLE_RATE {
         return Some(std::iter::once(0..samples.len()).collect());
     }
-    let mut detector = earshot::Detector::default_boxed();
-    let mut frames = Vec::with_capacity(samples.len() / FRAME);
-    for frame in samples.chunks_exact(FRAME) {
-        if cancelled() {
-            return None;
+    let mut detector = FragmentDetector::default();
+    detector.extend(samples, &mut cancelled)?;
+    Some(segment_ranges(samples.len(), &detector.frames, max_seconds))
+}
+
+// The energy tie-breaker at the right edge reads two more frames.
+pub(crate) const FRAGMENT_WINDOW: usize = FRAGMENT_SECONDS * SAMPLE_RATE + 2 * FRAME;
+
+pub(crate) struct FragmentDetector {
+    detector: Box<earshot::Detector>,
+    frames: Vec<(bool, f64)>,
+}
+
+impl Default for FragmentDetector {
+    fn default() -> Self {
+        Self {
+            detector: earshot::Detector::default_boxed(),
+            frames: Vec::new(),
         }
-        let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
-        frames.push((detector.predict_f32(frame) > SPEECH_THRESHOLD, energy));
     }
-    if cancelled() {
-        return None;
+}
+
+impl FragmentDetector {
+    fn extend(&mut self, samples: &[f32], mut cancelled: impl FnMut() -> bool) -> Option<()> {
+        let unseen = samples.get(self.frames.len() * FRAME..)?;
+        self.frames.reserve(unseen.len() / FRAME);
+        for frame in unseen.chunks_exact(FRAME) {
+            if cancelled() {
+                return None;
+            }
+            let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
+            self.frames
+                .push((self.detector.predict_f32(frame) > SPEECH_THRESHOLD, energy));
+        }
+        (!cancelled()).then_some(())
     }
-    Some(segment_ranges(samples.len(), &frames, max_seconds))
+
+    /// Each window begins at the previous frame-aligned cut. Keep the lookahead
+    /// and the detector's recurrent state, without retaining any recorded audio.
+    pub(crate) fn advance(
+        &mut self,
+        samples: &[f32],
+        cancelled: impl FnMut() -> bool,
+    ) -> Option<usize> {
+        let window = samples.get(..FRAGMENT_WINDOW)?;
+        self.extend(window, cancelled)?;
+        let end = segment_ranges(window.len(), &self.frames, FRAGMENT_SECONDS)[0].end;
+        self.frames.drain(..end / FRAME);
+        Some(end)
+    }
 }
 
 fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> Vec<Range<usize>> {
@@ -249,6 +286,25 @@ fn trim_decision(audio_len: usize, range: Option<Range<usize>>) -> Option<(Range
     (removed >= MIN_SAVING_SECONDS).then_some((range, removed))
 }
 
+/// Only count leading silence that would justify trimming even if there were
+/// no trailing silence. The final pass checks the actual offset again.
+pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Option<usize> {
+    let mut detector = earshot::Detector::default_boxed();
+    for (index, frame) in samples.chunks_exact(FRAME).enumerate() {
+        if cancelled() {
+            return None;
+        }
+        if detector.predict_f32(frame) > SPEECH_THRESHOLD {
+            let start = speech_range_from_frames(samples.len(), index, index).start;
+            return Some(
+                trim_decision(samples.len(), Some(start..samples.len()))
+                    .map_or(0, |(range, _)| range.start),
+            );
+        }
+    }
+    None
+}
+
 /// Outer bounds for STT and duration of phrases with short pauses for statistics.
 struct SpeechAnalysis {
     range: Range<usize>,
@@ -344,6 +400,29 @@ mod tests {
 
     fn prepare_dictation(config: Option<&Value>, audio: Arc<Vec<f32>>) -> PreparedDictation {
         prepare_dictation_unless(config, audio, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+
+    #[test]
+    fn successive_windows_choose_the_same_cuts_as_the_complete_recording() {
+        let mut audio = tone(88.0);
+        for second in [19, 39, 61] {
+            audio[second * SAMPLE_RATE..(second + 1) * SAMPLE_RATE].fill(0.0);
+        }
+        let final_ranges = recognition_segments(&audio, FRAGMENT_SECONDS);
+        let mut detector = FragmentDetector::default();
+        let mut start = 0;
+        for range in &final_ranges[..final_ranges.len() - 1] {
+            let window = &audio[start..start + FRAGMENT_WINDOW];
+            assert_eq!(
+                detector.advance(&window[..window.len() - 1], || false),
+                None
+            );
+            let len = detector.advance(window, || false).unwrap();
+            assert_eq!(start..start + len, *range);
+            start += len;
+        }
+        assert!(start >= 3 * 15 * SAMPLE_RATE);
+        assert_eq!(detector.advance(&audio[start..], || false), None);
     }
 
     #[test]
@@ -522,6 +601,38 @@ mod tests {
             Arc::ptr_eq(&audio, &out),
             "silence must not be trimmed away"
         );
+    }
+
+    #[test]
+    fn leading_silence_aligns_early_audio_with_the_final_trim() {
+        let mut audio = silence(2.0);
+        audio.extend(tone(28.0));
+        let prepared = prepare_dictation(Some(&json!({})), Arc::new(audio.clone()));
+        assert!(prepared.offset > 0);
+        let mut early = crate::sherpa::EarlyFragments::new("gigaam-v4".into());
+        early.prepare(
+            0,
+            &audio[..FRAGMENT_WINDOW],
+            true,
+            || false,
+            |_| panic!("still waiting for the first complete window"),
+        );
+        let start = early.next_start("gigaam-v4").unwrap();
+        assert_eq!(start, prepared.offset);
+        assert!(!early.matches_offset(0));
+        assert!(early.matches_offset(prepared.offset));
+        let first = &recognition_segments(&prepared.audio, FRAGMENT_SECONDS)[0];
+        early.prepare(
+            start,
+            &audio[start..start + FRAGMENT_WINDOW],
+            true,
+            || false,
+            |samples| {
+                assert_eq!(samples, &prepared.audio[first.clone()]);
+                Ok("фраза".into())
+            },
+        );
+        assert_eq!(early.for_model("gigaam-v4")[0].0, *first);
     }
 
     #[test]

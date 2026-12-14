@@ -45,6 +45,7 @@
     "allow-list-history",
     "allow-list-microphones",
     "allow-list-models",
+    "allow-model-cache-action",
     "allow-list-unsaved-dictations",
     "allow-logs-size",
     "allow-model-assessments",

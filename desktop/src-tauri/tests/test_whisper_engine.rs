@@ -115,6 +115,7 @@ fn channels_accept_all_engine_event_variants() {
                 text: "x".into(),
                 language: None,
                 model_id: Some("medium".into()),
+                compute: Some(sotto_lib::whisper::Compute::Cpu),
                 cloud_stt: None,
                 inference_time_ms: 0,
                 audio_seconds: 0.0,
@@ -128,6 +129,17 @@ fn channels_accept_all_engine_event_variants() {
 #[tokio::test]
 #[ignore = "downloads approximately 75 MB of verified Whisper weights and a speech fixture"]
 async fn whisper_download_load_and_recognize_speech() {
+    check_whisper_speech(false).await;
+}
+
+#[cfg(any(feature = "gpu-vulkan", feature = "gpu-metal"))]
+#[tokio::test]
+#[ignore = "requests GPU acceleration and downloads verified Whisper tiny weights and speech"]
+async fn whisper_gpu_recognize_speech() {
+    check_whisper_speech(true).await;
+}
+
+async fn check_whisper_speech(use_gpu: bool) {
     use sotto_lib::model_download::{download_spec_to_dir, DownloadSpec};
     use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -154,7 +166,7 @@ async fn whisper_download_load_and_recognize_speech() {
     let context = WhisperContext::new_with_params(
         path.to_str().unwrap(),
         WhisperContextParameters {
-            use_gpu: false,
+            use_gpu,
             ..Default::default()
         },
     )
@@ -171,13 +183,51 @@ async fn whisper_download_load_and_recognize_speech() {
     };
     // A cancel stops `full()` early, and the state still serves the next run.
     let cancel = AtomicBool::new(true);
-    let mut aborted = params();
-    // SAFETY: `cancel` outlives the `full()` call below.
-    unsafe { sotto_lib::whisper::abort_when(&mut aborted, &cancel) };
-    assert!(
-        state.full(aborted, &speech).is_err(),
-        "a cancelled full() reported success"
-    );
+    for language in ["en", "auto"] {
+        let mut aborted = params();
+        aborted.set_language(Some(language));
+        // SAFETY: `cancel` outlives the `full()` call below.
+        unsafe { sotto_lib::whisper::abort_when(&mut aborted, &cancel) };
+        assert!(
+            state.full(aborted, &speech).is_err(),
+            "a cancelled full() reported success"
+        );
+    }
+    // A progress callback retains both reference paths. Start each comparison
+    // with the same RNG state in case Whisper retries at a higher temperature.
+    for language in ["en", "auto"] {
+        let recognize = |reference: bool| {
+            let mut probe = context.create_state().unwrap();
+            let mut options = params();
+            options.set_language(Some(language));
+            if reference {
+                options.set_progress_callback_safe(|_: i32| {});
+                // Explicit full context also keeps the original convolutions.
+                options.set_audio_ctx(1500);
+            }
+            let text =
+                sotto_lib::whisper::run_whisper(&mut probe, options, &speech, || false).unwrap();
+            assert!(!text.is_empty());
+            let mut segments = Vec::new();
+            for i in 0..probe.full_n_segments().unwrap() {
+                let tokens = (0..probe.full_n_tokens(i).unwrap())
+                    .map(|j| {
+                        (
+                            probe.full_get_token_id(i, j).unwrap(),
+                            probe.full_get_token_prob(i, j).unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                segments.push((
+                    probe.full_get_segment_t0(i).unwrap(),
+                    probe.full_get_segment_t1(i).unwrap(),
+                    tokens,
+                ));
+            }
+            (text, probe.full_lang_id_from_state().unwrap(), segments)
+        };
+        assert_eq!(recognize(true), recognize(false));
+    }
     // Reusing a state must not leak the previous recognition into the next one.
     for _ in 0..2 {
         let text =

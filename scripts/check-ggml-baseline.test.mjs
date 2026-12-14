@@ -76,6 +76,35 @@ test('Visual Studio builds keep optimisation flags that cmake-rs strips', (t) =>
   assert.match(invalid.stderr, /expected \/O2 in CMAKE_C_FLAGS_RELEASE/);
 });
 
+test('unknown Whisper, CPU and Vulkan revisions keep the original build inputs', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'sotto-whisper-source-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const build = join(root, 'build');
+  writeFileSync(join(root, 'whisper.cpp'), '// unrecognized revision\n');
+  writeFileSync(join(root, 'ggml-vulkan.cpp'), '// unrecognized Vulkan revision\n');
+  mkdirSync(join(root, 'ggml-cpu'));
+  const cpuInputs = ['ggml-cpu/ggml-cpu.c', 'ggml-cpu/ggml-cpu-quants.c'];
+  for (const input of cpuInputs) writeFileSync(join(root, input), '// unrecognized CPU revision\n');
+  writeFileSync(join(root, 'CMakeLists.txt'), [
+    'cmake_minimum_required(VERSION 3.14)',
+    'project(whisper.cpp NONE)',
+    'set(CMAKE_C_COMPILER_ID MSVC)',
+    `add_custom_target(ggml-cpu SOURCES ${cpuInputs.join(' ')})`,
+    'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/cpu.txt" CONTENT "$<TARGET_PROPERTY:ggml-cpu,SOURCES>")',
+    'add_custom_target(whisper SOURCES whisper.cpp)',
+    'add_custom_target(ggml-vulkan SOURCES ggml-vulkan.cpp)',
+    'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/vk.txt" CONTENT "$<TARGET_PROPERTY:ggml-vulkan,SOURCES>")',
+    'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/inputs.txt" CONTENT "$<TARGET_PROPERTY:whisper,SOURCES>")',
+  ].join('\n'));
+  const result = spawnSync('cmake', [
+    '-S', root, '-B', build, `-DCMAKE_TOOLCHAIN_FILE=${toolchain}`,
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+  assert.equal(readFileSync(join(build, 'inputs.txt'), 'utf8'), 'whisper.cpp');
+  assert.equal(readFileSync(join(build, 'vk.txt'), 'utf8'), 'ggml-vulkan.cpp');
+  assert.equal(readFileSync(join(build, 'cpu.txt'), 'utf8'), cpuInputs.join(';'));
+});
+
 test('missing build artifacts cannot silently pass', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-baseline-empty-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

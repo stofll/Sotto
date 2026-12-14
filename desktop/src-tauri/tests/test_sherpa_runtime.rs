@@ -1,13 +1,13 @@
 //! Opt-in native runtime smoke test. Downloads the two smallest catalog bundles
 //! into a temporary directory and verifies their pinned hashes before using FFI.
 //! Run: cargo test --locked --test test_sherpa_runtime -- --ignored
-//! Silence exercises reset; speech checks the streaming decoder's final word.
+//! Speech checks offline model selection and the streaming decoder's final word.
 #![cfg(sotto_sherpa)]
 
 mod common;
-use sotto_lib::model::{self, ModelLoadSpec};
+use sotto_lib::model::{self, ArtifactRole as R, ModelLoadSpec};
 use sotto_lib::model_download::{download_bundle_to_dir, BundleDownloadSpec, DownloadSpec};
-use sotto_lib::sherpa::SherpaRecognizer;
+use sotto_lib::sherpa::{OfflineRecognizer, SherpaRecognizer};
 use std::sync::{atomic::AtomicBool, Arc};
 
 #[tokio::test]
@@ -23,6 +23,10 @@ async fn sherpa_download_load_infer_and_reload() {
         .unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     let silence = vec![0.0_f32; 16_000];
+    let speech = common::speech_sample(&client, concat!(
+        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16",
+        "/resolve/4fb5407ff028a69fec516cdf4c10fac9ddea7c16/test_wavs/example.wav"),
+        "d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69").await;
     for id in ["zipformer-ru", "zipformer-ru-streaming"] {
         let entry = model::bundle_manifest_entry(id).unwrap();
         let spec = BundleDownloadSpec {
@@ -62,13 +66,25 @@ async fn sherpa_download_load_infer_and_reload() {
             assert_eq!(preview.is_some(), id == "zipformer-ru-streaming");
             recognizer.transcribe(16_000, &silence).unwrap();
         }
-        if id == "zipformer-ru-streaming" {
+        if id == "zipformer-ru" {
+            let expected = OfflineRecognizer::transducer(
+                files.path(R::Encoder).unwrap(),
+                files.path(R::Decoder).unwrap(),
+                files.path(R::Joiner).unwrap(),
+                files.path(R::Tokens).unwrap(),
+                2,
+            )
+            .unwrap()
+            .transcribe(16_000, &speech)
+            .unwrap();
+            assert!(!expected.trim().is_empty());
             let mut recognizer = SherpaRecognizer::open(engine, &files, 2).unwrap();
-            let speech = common::speech_sample(&client, concat!(
-                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16",
-                "/resolve/4fb5407ff028a69fec516cdf4c10fac9ddea7c16/test_wavs/example.wav"),
-                "d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69").await;
+            assert_eq!(recognizer.transcribe(16_000, &speech).unwrap(), expected);
+        } else {
+            let mut recognizer = SherpaRecognizer::open(engine, &files, 2).unwrap();
             let text = recognizer.transcribe(16_000, &speech).unwrap();
+            let mut eight_workers = SherpaRecognizer::open(engine, &files, 8).unwrap();
+            assert_eq!(eight_workers.transcribe(16_000, &speech).unwrap(), text);
             // The last word is the whole point: a cache-aware model decodes a
             // chunk only once the look-ahead behind it arrives, so without the
             // silence `finish` pads the phrase with, the recording ends on

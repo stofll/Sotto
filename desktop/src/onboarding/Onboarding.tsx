@@ -32,7 +32,7 @@ export type OnboardingProps = {
   runtime: RuntimeStatusResult | null;
   progress: DownloadProgress | null;
   onConfigChanged: (change: ConfigChange, onError?: (message: string) => void) => Promise<ConfigResult | null>;
-  onModelsChanged: (models: ModelInfo[]) => void;
+  onRefreshModels: (finishedPreparation?: string) => Promise<void>;
   onNavigate: (tab: TabId) => void;
   onToggleTheme: () => void;
   /** Whether the post-introduction card is on screen; it stands in for the
@@ -114,7 +114,7 @@ function ModelChoice({ model, selected, disabled, onChoose }: { model: ModelInfo
 /** Remains mounted after completion while its banner or a background download
  *  still has something to show, then ends the session through `onEnd`. */
 export default function Onboarding(props: OnboardingProps) {
-  const { active, isReplay = false, toolbarTarget, config, models, modelsLoading, onRetryModels, microphones, microphonesLoading, runtime, progress, onConfigChanged, onModelsChanged, onNavigate, onToggleTheme, onCardShown, onEnd } = props;
+  const { active, isReplay = false, toolbarTarget, config, models, modelsLoading, onRetryModels, microphones, microphonesLoading, runtime, progress, onConfigChanged, onRefreshModels, onNavigate, onToggleTheme, onCardShown, onEnd } = props;
   const locale = useLocale();
   const step = onboardingStep(config.onboarding_step);
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
@@ -137,7 +137,7 @@ export default function Onboarding(props: OnboardingProps) {
   const bannerCopy = useRef<HTMLDivElement>(null);
   const assessments = useModelAssessments(models.map((model) => `${model.id}:${model.downloaded}`).join(","), active && step === 1);
   const actions = useModelActions({
-    models, value: config.model, language: config.language, onModelsChanged, trackOwnDownloadsOnly: true,
+    models, value: config.model, language: config.language, onRefreshModels, trackOwnDownloadsOnly: true,
     onConfigChanged: (patch) => onConfigChanged({
       ...patch,
       ...(cloud ? { ai_processing: { pipeline_mode: "local" } } : {}),

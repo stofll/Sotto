@@ -30,6 +30,25 @@ type Decode = unsafe extern "C" fn(
 ) -> *const c_char;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 
+type ExportOrt = unsafe extern "C" fn(*const c_char, *const c_char, i32) -> i32;
+fn native_path(path: &Path) -> Result<CString, String> {
+    CString::new(path.to_str().ok_or("Invalid model path")?)
+        .map_err(|_| "Invalid model path".into())
+}
+
+pub(crate) fn export_ort(input: &Path, output: &Path, threads: i32) -> Result<(), String> {
+    let library = load_library()?;
+    let input = native_path(input)?;
+    let output = native_path(output)?;
+    // Both paths outlive the synchronous ORT export.
+    let export =
+        unsafe { library.get::<ExportOrt>(b"SottoExportOrt\0") }.map_err(|e| e.to_string())?;
+    if unsafe { export(input.as_ptr(), output.as_ptr(), threads) } != 1 {
+        return Err("ORT export failed".into());
+    }
+    Ok(())
+}
+
 pub(super) struct Recognizer {
     handle: NonNull<c_void>,
     decode: Decode,
@@ -202,6 +221,7 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 fn built_runtime_exports_the_recognizer_api() {
     let library = load_library().unwrap();
     unsafe {
+        library.get::<ExportOrt>(b"SottoExportOrt\0").unwrap();
         library.get::<Create>(b"SottoGigaamCreate\0").unwrap();
         library.get::<Decode>(b"SottoGigaamDecode\0").unwrap();
         library.get::<Destroy>(b"SottoGigaamDestroy\0").unwrap();

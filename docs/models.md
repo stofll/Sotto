@@ -7,6 +7,13 @@ Local recognition runs on two engines, and the difference between them is visibl
   A user-supplied file must be compatible with `whisper.cpp`; the app checks the extension and size but cannot determine the architecture of an arbitrary GGML file before loading it.
 
   Multilingual builds (`tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`) and English-only ones (`*.en`) sit side by side in the catalog; the language is a property of the model, not part of its name.
+
+  With automatic language detection, Sotto reuses the first window that Whisper already encoded to identify the language. This saves one encoder pass per transcription on supported builds. Later windows still use their own audio. The result is local to that call and adds no disk cache. Selecting a language explicitly and using English-only models already avoid the detection pass.
+
+  On Vulkan builds with the pinned backend, Sotto creates compute pipelines when a model first needs them. Opening Whisper no longer waits for unused pipelines. The first transcription and switching to a different model can still involve shader compilation. Sotto keeps no additional shader cache on disk.
+
+  If a Vulkan graph fails during language detection, encoding or decoding, Sotto tries the same recording once on CPU unless the request was cancelled. When the CPU model opens successfully, runtime status reports CPU and subsequent requests use it until the model is reloaded. Your saved device preference stays unchanged.
+
 * **sherpa-onnx** runs a closed set of bundles on Windows x64, macOS arm64 and Linux x86_64 (glibc), each with its own family and its own language list. Arbitrary ONNX files are deliberately not picked up: an incompatible graph can throw inside the C++ FFI and crash the process.
 
 ## Sherpa families
@@ -14,6 +21,10 @@ Local recognition runs on two engines, and the difference between them is visibl
 During microphone dictation with a CTC model, Sotto skips punctuation-only results and isolated `о`, `у`, `м` or `t` only when the voice activity detector finds no speech and the entire recording is silent at 16-bit precision. These letters can appear on silent recordings. Even a quiet signal above that threshold preserves the transcript when the detector misses speech. Digits and other single letters pass this check. File transcription, Whisper and cloud recognition do not use this filter.
 
 The engine is selected from the manifest, not from the file name: `ModelEngine` knows which artifact roles each family requires, and the tests use the same knowledge to check manifest completeness.
+
+For offline Zipformer and Parakeet TDT and Ultra, the catalog selects the decoder family before loading. This avoids opening the encoder twice to identify the model. The NeMo decoder still reads the TDT flag and feature dimensions from the verified encoder. No additional copy of the model is stored.
+
+Streaming Zipformer small uses the same shortcut with four or eight workers. Its pinned encoder declares the Zipformer2 architecture. Other worker counts retain automatic detection because two-worker trials showed slower recognition despite faster loading.
 
 | Family | Model | Engine | Languages | Size |
 |---|---|---|---|---|
@@ -40,6 +51,14 @@ All of them run on the CPU provider of ONNX Runtime. The CPU/GPU switch only app
 Offline Sherpa models decode long recordings in consecutive fragments; Whisper windows long audio itself, and streaming models keep one stream for the whole recording. Fragments last at most 25 seconds, or two minutes for Parakeet TDT v3 and Ultra: they punctuate a fragment only with its sentence context, and their memory grows quadratically with length (TDT fails outright on ten minutes). TDT v2 keeps 25 seconds because it drops repeated phrases from longer windows. Canary, Moonshine and SenseVoice also keep 25 seconds, within the utterance length they were trained on; their seams have not been evaluated on real English or Chinese dictation. The trade-off applies to dictation as well: a recording longer than the limit is joined from independent fragments, and one that starts mid-sentence may come back without punctuation or capitalization. Sotto prefers a speech-detector pause near four fifths of the limit; continuous speech falls back to a nearby low-energy boundary. All samples are retained without overlap, so joining results does not remove intentional repeated words. Short recordings take the single-pass path. This applies to microphone and file transcription, and cancellation is checked between fragments; an in-progress native decode still has to finish. A boundary without a pause can cut a word, so segmentation does not guarantee perfect long-form recognition.
 
 File transcription therefore runs on every catalog model.
+
+On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and Moonshine, streaming Parakeet and streaming Zipformer small with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
+
+Sherpa reads this setting from a temporary file during model loading. Sotto removes the file once the recognizer opens. It contains only runtime settings, and the optional model cache is independent of this setting.
+
+During microphone dictation longer than 25 seconds, GigaAM v3, v4, Multilingual and Multilingual Large can process completed fragments while recording continues. This uses the loaded model and may increase CPU use during recording. It does not show a live draft or write partial transcripts to disk.
+
+At stop, Sotto checks the final recording boundaries and reuses only matching fragments from that session and model. Trimming the start, changing a boundary or missing a background decode can leave more work for the final pass. Cancellation discards partial results. A native decode already in progress finishes before the engine can start another one.
 
 For NeMo CTC versions of GigaAM, when an unfinished fragment is followed by a capitalized Russian word, Sotto rechecks up to four seconds of audio on each side of the boundary using the same local model. If two words on each side match uniquely and their surrounding punctuation agrees, only the boundary punctuation and the next word's initial case can change. Words, existing sentence endings, initials, uppercase abbreviations and technical text are preserved. A disagreement or a failed recheck keeps the original join; cancellation discards the complete transcription. These short rechecks add processing time to long recordings and do not infer paragraph topics or repair missing words.
 
@@ -95,6 +114,18 @@ Only known artifact names and their partial downloads belong in a bundle staging
 
 A stalled download remains cancellable while waiting for the server or the next data chunk. A connection that does not return response headers within 30 seconds, or sends no new data for 60 seconds, fails with a retryable transport error; the whole download has no fixed duration limit. Network interruptions retain partial progress for retry, while explicit cancellation removes download staging files.
 
+## Optional faster loading
+
+On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model. It is available for GigaAM v3, v4, Multilingual and Multilingual Large, Parakeet TDT v2, TDT v3, Ultra and Streaming EN, and Qwen3 ASR 0.6B.
+
+Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
+
+Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
+
+The cache needs roughly the size of the original graph for GigaAM, the encoder for Parakeet or the decoder for Qwen3. Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
+
+Sotto checks the original bundle and the cached graph before use. A missing, incompatible or damaged cache falls back to the original. If the card says **Outdated cache**, remove it and prepare a new one. An app update or moving a portable installation to a different machine can require a new cache. Caching does not bypass a failed verification of the original model.
+
 ## Speed and download availability
 
 Model cards show one thin speed bar with three fixed fills: one third, two thirds, or full. Higher fill means faster reference throughput; missing measurements use hatching. Hover or keyboard focus explains the relative speed without opening a detail panel. The thresholds are processing taking more than the audio duration, up to the audio duration, and at most a quarter of the audio duration. These categories do not rate accuracy or live-preview latency.
@@ -113,7 +144,9 @@ Local and hybrid mode load the selected downloaded model on startup, while cloud
 
 An explicit local load request after the mode switch cancels that deferred release once the requested files pass the initial availability check. If subsequent verification fails before replacing the resident model, the previous model can stay in memory, subject to the normal idle setting. Returning to local or hybrid mode also synchronizes a retained Whisper model with the current compute-device setting.
 
-The default idle limit is five minutes; setting it to zero disables idle unloading, while a later switch to cloud still releases unused local weights. The next local dictation restores the model in parallel with capture. A local file job uses its initial configuration for restoration, so changing mode while the file is being decoded does not prevent its local model from being restored.
+The default idle limit is five minutes. Setting it to zero disables idle unloading, while a later switch to cloud still releases unused local weights. The next local dictation restores the model in parallel with capture. A local file job uses its initial configuration for restoration, so changing mode while the file is being decoded does not prevent its local model from being restored.
+
+For an unloaded Sherpa model, Sotto can start verifying the original files and any prepared cache while the microphone opens. The recognizer is created only after capture succeeds. If the device takes too long to open or the engine queue is full, Sotto falls back to the usual restore after capture starts. This can repeat verification on a slow device. Whisper starts restoring after the microphone opens.
 
 All context creation and destruction stays on the engine's owning thread, and bundle verification remains mandatory on load and restore. Model-ready means that the native context is loaded. Whisper allocates its decoding state on the first inference, so model-ready does not include all first-dictation work.
 

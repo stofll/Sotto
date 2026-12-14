@@ -97,6 +97,18 @@ pub enum EngineCommand {
         reason: ModelLoadReason,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Bundle verification may overlap microphone startup. Native model
+    /// creation still requires a successful capture for this session.
+    PrepareRestore {
+        session_id: u64,
+        name: String,
+        ready: oneshot::Receiver<()>,
+    },
+    /// Best effort only. The final pass always has the entire recording.
+    PrepareFragment {
+        session_id: u64,
+        trim: bool,
+    },
     /// A chunk of audio for the live preview.
     ///
     /// A separate command rather than a side effect of `Transcribe`: the
@@ -182,8 +194,45 @@ pub enum EngineEvent {
     },
 }
 
+/// Publish the model and its current backend together, independently of the
+/// preference used for the next load.
+#[derive(Debug, Clone)]
+pub struct LoadedModel {
+    pub id: String,
+    pub compute: Compute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compute {
+    Cpu,
+    Gpu,
+}
+
+impl Compute {
+    fn for_spec(spec: &crate::model::ModelLoadSpec) -> Self {
+        match spec {
+            crate::model::ModelLoadSpec::Whisper { use_gpu, .. }
+                if crate::hardware_profile::compute(false, *use_gpu) != "cpu" =>
+            {
+                Self::Gpu
+            }
+            _ => Self::Cpu,
+        }
+    }
+
+    pub(crate) fn device(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InferenceResult {
+    /// Captured after decoding, since a failed GPU graph can retry on CPU.
+    #[serde(skip)]
+    pub compute: Option<Compute>,
     #[serde(skip)]
     pub cloud_stt: Option<crate::cloud_stt::CloudSttRoute>,
     pub session_id: u64,
@@ -240,7 +289,7 @@ pub fn preview_action(current: Option<u64>, incoming: u64) -> PreviewAction {
 /// ONNX Runtime scales poorly past a handful of threads on desktop CPUs and
 /// competes with the rest of the app, so the pool is capped rather than
 /// matched to the machine.
-fn sherpa_threads() -> i32 {
+pub(crate) fn sherpa_threads() -> i32 {
     std::thread::available_parallelism()
         .map(|n| n.get().min(8) as i32)
         .unwrap_or(4)
@@ -254,7 +303,7 @@ pub fn engine_thread_main(
     mut cmd_rx: tokio::sync::mpsc::Receiver<EngineCommand>,
     event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
     app_handle: AppHandle,
-    engine_current_model: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    engine_current_model: Arc<std::sync::Mutex<Option<LoadedModel>>>,
 ) {
     let mut engine = Engine {
         whisper_state: None,
@@ -280,11 +329,20 @@ pub fn engine_thread_main(
         // would push its own timer forward on every tick and never reach it.
         if !matches!(
             cmd,
-            EngineCommand::UnloadIdle { .. } | EngineCommand::CheckModelResidency
+            EngineCommand::UnloadIdle { .. }
+                | EngineCommand::CheckModelResidency
+                | EngineCommand::PrepareFragment { .. }
         ) {
             engine.last_activity = std::time::Instant::now();
         }
         match cmd {
+            EngineCommand::PrepareFragment { session_id, trim } => {
+                let fragments = engine.prepare_fragment(session_id, trim);
+                engine
+                    .app
+                    .state::<crate::state::AppState>()
+                    .finish_fragment(session_id, fragments);
+            }
             EngineCommand::Transcribe {
                 session_id,
                 audio,
@@ -297,6 +355,11 @@ pub fn engine_thread_main(
             } => engine.transcribe(
                 Job {
                     session_id,
+                    fragments: engine
+                        .app
+                        .state::<crate::state::AppState>()
+                        .take_fragments(session_id)
+                        .filter(|early| early.matches_offset(audio_offset)),
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -316,6 +379,7 @@ pub fn engine_thread_main(
             } => engine.transcribe_cloud(
                 Job {
                     session_id,
+                    fragments: None,
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -328,7 +392,14 @@ pub fn engine_thread_main(
                 spec,
                 reason,
                 reply,
-            } => engine.set_model(name, spec, reason, reply),
+            } => engine.set_model(name, spec, reason, reply, || true),
+            EngineCommand::PrepareRestore {
+                session_id,
+                name,
+                ready,
+            } => {
+                engine.prepare_restore(session_id, name, ready);
+            }
             EngineCommand::PreviewChunk {
                 session_id,
                 offset,
@@ -351,6 +422,7 @@ pub fn engine_thread_main(
 /// What both transcription commands carry besides their input.
 struct Job {
     session_id: u64,
+    fragments: Option<Box<crate::sherpa::EarlyFragments>>,
     speech_timing: SpeechTiming,
     cancel_flag: Arc<AtomicBool>,
     reply: oneshot::Sender<Result<InferenceResult, String>>,
@@ -364,6 +436,39 @@ impl Job {
 
 /// Text and reported language of a finished local transcription.
 type Decoded = Result<(String, Option<String>), String>;
+
+fn open_whisper(
+    path: &std::path::Path,
+    use_gpu: bool,
+) -> Result<whisper_rs::WhisperContext, String> {
+    let path = path.to_str().ok_or("invalid model path encoding")?;
+    let params = whisper_rs::WhisperContextParameters {
+        use_gpu,
+        ..Default::default()
+    };
+    whisper_rs::WhisperContext::new_with_params(path, params)
+        .map_err(|e| format!("model load: {e}"))
+}
+
+#[cfg(any(feature = "gpu-vulkan", test))]
+fn cpu_retry_path<'a>(
+    spec: Option<&'a crate::model::ModelLoadSpec>,
+    error: &whisper_rs::WhisperError,
+    cancelled: bool,
+) -> Option<&'a std::path::Path> {
+    // whisper.cpp 1.7.4 reports failed graphs during language detection,
+    // encoding and both decoder passes via negative return codes.
+    match (spec, error) {
+        (
+            Some(crate::model::ModelLoadSpec::Whisper {
+                path,
+                use_gpu: true,
+            }),
+            whisper_rs::WhisperError::GenericError(-3 | -6 | -8 | -9),
+        ) if !cancelled => Some(path),
+        _ => None,
+    }
+}
 
 /// Everything the engine thread owns.
 ///
@@ -395,7 +500,7 @@ struct Engine {
     last_activity: std::time::Instant,
     events: EngineEventTx,
     app: AppHandle,
-    current_model: Arc<std::sync::Mutex<Option<String>>>,
+    current_model: Arc<std::sync::Mutex<Option<LoadedModel>>>,
 }
 
 /// Require every sample to be below half a 16-bit PCM quantization step.
@@ -404,6 +509,57 @@ pub(crate) fn silent_pcm(audio: &[f32]) -> bool {
 }
 
 impl Engine {
+    fn loaded_id(&self) -> Option<String> {
+        crate::mutex_recover::lock(&self.current_model)
+            .as_ref()
+            .map(|m| m.id.clone())
+    }
+
+    fn publish_model(&self, name: &str) {
+        *crate::mutex_recover::lock(&self.current_model) =
+            self.loaded_spec.as_ref().map(|spec| LoadedModel {
+                id: name.to_owned(),
+                compute: Compute::for_spec(spec),
+            });
+    }
+
+    fn prepare_fragment(
+        &mut self,
+        session_id: u64,
+        trim: bool,
+    ) -> Option<Box<crate::sherpa::EarlyFragments>> {
+        let state = self.app.state::<crate::state::AppState>();
+        let stopped = || {
+            state
+                .current_session_id
+                .load(std::sync::atomic::Ordering::Acquire)
+                != session_id
+        };
+        if stopped() || !state.owns_dictation(session_id) {
+            return None;
+        }
+        let model = self.loaded_id()?;
+        if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
+        {
+            return None;
+        }
+        let recognizer = self.sherpa.as_mut()?;
+        let mut fragments = state
+            .take_fragments(session_id)
+            .unwrap_or_else(|| Box::new(crate::sherpa::EarlyFragments::new(model.clone())));
+        if let Some(start) = fragments.next_start(&model) {
+            if let Some(window) = state.recorder.fragment_window(start) {
+                fragments.prepare(start, &window, trim, stopped, |samples| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        recognizer.transcribe(16_000, samples)
+                    }))
+                    .map_err(crate::panic_msg)?
+                });
+            }
+        }
+        Some(fragments)
+    }
+
     fn transcribe(
         &mut self,
         job: Job,
@@ -443,7 +599,7 @@ impl Engine {
             .blocking_send(EngineEvent::InferenceStarted { session_id });
         let started = std::time::Instant::now();
         let audio_seconds = audio.len() as f64 / 16000.0;
-        let model_id = crate::mutex_recover::lock(&self.current_model).clone();
+        let model_id = self.loaded_id();
         log::info!(
             "session {session_id}: transcribe start — {} samples ({:.2}s @16k), lang={:?}",
             audio.len(),
@@ -475,6 +631,7 @@ impl Engine {
             ..
         } = job;
         let result = decoded.map(|(text, language)| InferenceResult {
+            compute: self.loaded_spec.as_ref().map(Compute::for_spec),
             session_id,
             text,
             language,
@@ -551,7 +708,34 @@ impl Engine {
         match panic_result {
             Ok(Ok(text)) => Ok((text, None)),
             Ok(Err(_)) if job.cancelled() => Err("whisper transcribe cancelled".to_string()),
-            Ok(Err(e)) => Err(format!("whisper error: {e}")),
+            Ok(Err(e)) => {
+                #[cfg(feature = "gpu-vulkan")]
+                if let Some(path) = cpu_retry_path(self.loaded_spec.as_ref(), &e, job.cancelled()) {
+                    log::warn!("Whisper Vulkan graph failed, retrying on CPU");
+                    // Keep the existing context if reopening the file fails.
+                    let cpu = open_whisper(path, false)?;
+                    let spec = crate::model::ModelLoadSpec::Whisper {
+                        path: path.to_owned(),
+                        use_gpu: false,
+                    };
+                    self.whisper_state = None;
+                    self.whisper_ctx = Some(cpu);
+                    // The CPU spec prevents a second retry and leaves settings intact.
+                    self.loaded_spec = Some(spec);
+                    if let Some(name) = self.loaded_id() {
+                        self.publish_model(&name);
+                        // Refresh runtime status without changing the recording state.
+                        let _ = self
+                            .events
+                            .blocking_send(EngineEvent::ModelRestored { name });
+                    }
+                    if job.cancelled() {
+                        return Err("whisper transcribe cancelled".into());
+                    }
+                    return self.decode_whisper(job, audio, language, initial_prompt, started);
+                }
+                Err(format!("whisper error: {e}"))
+            }
             Err(_) => {
                 // After a panic the FFI state is half-broken — drop it so the
                 // next Transcribe recreates it via ctx.create_state().
@@ -593,6 +777,7 @@ impl Engine {
             ..
         } = job;
         let result = outcome.map(|cloud| InferenceResult {
+            compute: None,
             session_id,
             text: cloud.text,
             language: None,
@@ -607,12 +792,31 @@ impl Engine {
         self.last_activity = std::time::Instant::now();
     }
 
+    fn prepare_restore(&mut self, session_id: u64, name: String, ready: oneshot::Receiver<()>) {
+        let app = self.app.clone();
+        let state = app.state::<crate::state::AppState>();
+        let current = || state.owns_dictation(session_id) && !state.is_cancelled(session_id);
+        if self.loaded_spec.is_some() || !current() || !crate::model::is_downloaded(&name) {
+            return;
+        }
+        let Ok(spec @ crate::model::ModelLoadSpec::Sherpa { .. }) =
+            crate::model::model_load_spec(&name, false)
+        else {
+            return;
+        };
+        let (reply, _) = oneshot::channel();
+        self.set_model(name, spec, ModelLoadReason::Restore, reply, || {
+            capture_confirmed(ready) && current()
+        });
+    }
+
     fn set_model(
         &mut self,
         name: String,
         spec: crate::model::ModelLoadSpec,
         reason: ModelLoadReason,
         reply: oneshot::Sender<Result<(), String>>,
+        can_open: impl FnOnce() -> bool,
     ) {
         // Verification can finish after the person switches to cloud or
         // chooses another model. Automatic work must not undo that choice.
@@ -634,8 +838,9 @@ impl Engine {
         // A request for the model as it is already loaded is the same race the
         // other way round: startup's auto-load hashes the bundle before it
         // queues, and a first dictation in the meantime restores the model.
-        let loaded =
-            crate::mutex_recover::lock(&self.current_model).as_deref() == Some(name.as_str());
+        let loaded = crate::mutex_recover::lock(&self.current_model)
+            .as_ref()
+            .is_some_and(|m| m.id == name);
         if already_loaded(loaded, reason, self.loaded_spec.as_ref(), &spec) {
             log::debug!("model {name} is already in memory, skipping {reason:?} load");
             let _ = reply.send(Ok(()));
@@ -650,9 +855,8 @@ impl Engine {
                 .blocking_send(EngineEvent::ModelLoading { name: name.clone() });
         }
         log::info!("loading model {name} ({spec:?}, {reason:?})");
-        let result = self.load(&name, spec, reason);
-        *crate::mutex_recover::lock(&self.current_model) =
-            result.as_ref().ok().map(|()| name.clone());
+        let result = self.load(&name, spec, reason, can_open);
+        self.publish_model(&name);
         match result {
             Ok(()) => {
                 let _ = reply.send(Ok(()));
@@ -692,21 +896,14 @@ impl Engine {
         name: &str,
         spec: crate::model::ModelLoadSpec,
         reason: ModelLoadReason,
+        can_open: impl FnOnce() -> bool,
     ) -> Result<(), String> {
         self.drop_models("replace");
         let loaded_spec = spec.clone();
         match spec {
             crate::model::ModelLoadSpec::Whisper { path, use_gpu } => {
-                let path_str = path
-                    .to_str()
-                    .ok_or_else(|| "invalid model path encoding".to_string())?;
-                let ctx_params = whisper_rs::WhisperContextParameters {
-                    use_gpu,
-                    ..Default::default()
-                };
                 let started = std::time::Instant::now();
-                let ctx = whisper_rs::WhisperContext::new_with_params(path_str, ctx_params)
-                    .map_err(|e| format!("model load: {e}"));
+                let ctx = open_whisper(&path, use_gpu);
                 log_model_timing("context", reason.label(), started, ctx.is_ok());
                 self.whisper_ctx = Some(ctx?);
             }
@@ -714,17 +911,29 @@ impl Engine {
                 // Restores are queued synchronously at capture start. Hashing
                 // here keeps slow disk I/O ahead of all audio commands without
                 // blocking capture or the UI.
-                if reason == ModelLoadReason::Restore {
-                    let started = std::time::Instant::now();
-                    let verified = crate::model::verify_bundle_files(name);
-                    log_model_timing("verify", reason.label(), started, verified.is_ok());
-                    verified?;
-                }
-                let started = std::time::Instant::now();
-                let recognizer =
-                    crate::sherpa::SherpaRecognizer::open(engine, &files, sherpa_threads());
-                log_model_timing("context", reason.label(), started, recognizer.is_ok());
-                self.sherpa = Some(recognizer?);
+                let threads = sherpa_threads();
+                #[cfg(sotto_sherpa)]
+                let cached = crate::model_cache::open(name, &files, threads, reason, can_open)?;
+                #[cfg(not(sotto_sherpa))]
+                let cached = {
+                    if reason == ModelLoadReason::Restore {
+                        crate::model::verify_bundle_files(name)?;
+                    }
+                    if !can_open() {
+                        return Err("capture restore not confirmed".into());
+                    }
+                    None
+                };
+                self.sherpa = Some(match cached {
+                    Some(recognizer) => recognizer,
+                    None => {
+                        let started = std::time::Instant::now();
+                        let recognizer =
+                            crate::sherpa::SherpaRecognizer::open(engine, &files, threads);
+                        log_model_timing("context", reason.label(), started, recognizer.is_ok());
+                        recognizer?
+                    }
+                });
             }
         }
         self.loaded_spec = Some(loaded_spec);
@@ -763,7 +972,7 @@ impl Engine {
         let Some(_claim) = claim else {
             return;
         };
-        let Some(name) = crate::mutex_recover::lock(&self.current_model).clone() else {
+        let Some(name) = self.loaded_id() else {
             return;
         };
         self.unload("cloud");
@@ -773,7 +982,7 @@ impl Engine {
     }
 
     fn unload_idle(&mut self, after: std::time::Duration) {
-        let Some(name) = crate::mutex_recover::lock(&self.current_model).clone() else {
+        let Some(name) = self.loaded_id() else {
             return;
         };
         let idle = self.last_activity.elapsed();
@@ -860,6 +1069,30 @@ fn already_loaded(
     loaded && (reason == ModelLoadReason::Restore || loaded_spec == Some(spec))
 }
 
+/// Called only on the dedicated engine thread. A small bundle can finish
+/// verification before the device opens. Give it a bounded head start without
+/// holding the cache lock indefinitely on a microphone permission prompt.
+pub(crate) fn capture_confirmed(mut ready: oneshot::Receiver<()>) -> bool {
+    match ready.try_recv() {
+        Ok(()) => true,
+        Err(oneshot::error::TryRecvError::Closed) => false,
+        Err(oneshot::error::TryRecvError::Empty) => {
+            let result = tauri::async_runtime::block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(1), &mut ready).await
+            });
+            match result {
+                Ok(opened) => opened.is_ok(),
+                Err(_) => {
+                    // A concurrent send either succeeds and is consumed here,
+                    // or fails and makes capture queue the normal restore.
+                    ready.close();
+                    ready.try_recv().is_ok()
+                }
+            }
+        }
+    }
+}
+
 /// The recording after the `fed` samples the live preview has decoded, as a
 /// slice of `audio`, which starts `audio_offset` samples into the recording.
 /// `None` while the preview is behind that start: what it misses was trimmed.
@@ -919,10 +1152,14 @@ fn decode_sherpa(
         _ => requested.map(str::to_string),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if model_id.and_then(|id| crate::model::model_engine(id).ok())
-            == Some(crate::model::ModelEngine::SherpaNemoCtc)
-        {
-            recognizer.transcribe_gigaam(audio, || job.cancelled())
+        if let Some(id) = model_id.filter(|id| {
+            crate::model::model_engine(id).ok() == Some(crate::model::ModelEngine::SherpaNemoCtc)
+        }) {
+            let prepared = job
+                .fragments
+                .as_ref()
+                .map_or(&[][..], |fragments| fragments.for_model(id));
+            recognizer.finish_gigaam(audio, prepared, || job.cancelled())
         } else if !recognizer.is_streaming() {
             let fragment_seconds =
                 model_id.map_or(crate::vad::FRAGMENT_SECONDS, crate::model::fragment_seconds);
@@ -1105,6 +1342,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cpu_retry_reports_the_reopened_context_without_changing_the_request() {
+        use crate::model::ModelLoadSpec;
+        let requested = ModelLoadSpec::Whisper {
+            path: "tiny.bin".into(),
+            use_gpu: true,
+        };
+        let path = cpu_retry_path(
+            Some(&requested),
+            &whisper_rs::WhisperError::GenericError(-6),
+            false,
+        )
+        .unwrap();
+        let retry = ModelLoadSpec::Whisper {
+            path: path.into(),
+            use_gpu: false,
+        };
+        assert_eq!(Compute::for_spec(&retry).device(), "cpu");
+        assert!(!already_loaded(
+            true,
+            ModelLoadReason::Requested,
+            Some(&retry),
+            &requested
+        ));
+        if crate::hardware_profile::gpu_backend() != "none" {
+            assert_eq!(Compute::for_spec(&requested).device(), "gpu");
+        } else {
+            assert_eq!(Compute::for_spec(&requested).device(), "cpu");
+        }
+    }
+
+    #[test]
+    fn only_a_live_gpu_graph_error_can_retry_on_cpu() {
+        use whisper_rs::WhisperError::GenericError;
+        let path = std::path::PathBuf::from("tiny.bin");
+        let spec = |use_gpu| crate::model::ModelLoadSpec::Whisper {
+            path: path.clone(),
+            use_gpu,
+        };
+        for code in [-3, -6, -8, -9] {
+            let err = GenericError(code);
+            assert_eq!(
+                cpu_retry_path(Some(&spec(true)), &err, false),
+                Some(path.as_path())
+            );
+            assert!(cpu_retry_path(Some(&spec(true)), &err, true).is_none());
+            assert!(cpu_retry_path(Some(&spec(false)), &err, false).is_none());
+        }
+        assert!(cpu_retry_path(Some(&spec(true)), &GenericError(-4), false).is_none());
+    }
+
+    #[test]
     fn inference_failures_reach_both_dictation_and_file_callers() {
         for message in [
             "model not loaded",
@@ -1140,6 +1428,7 @@ mod tests {
                 text: String::new(),
                 language: None,
                 model_id: Some("tiny".into()),
+                compute: Some(crate::whisper::Compute::Cpu),
                 cloud_stt: None,
                 inference_time_ms: 7,
                 audio_seconds: 0.1,
@@ -1298,6 +1587,7 @@ mod tests {
             text: String::new(),
             language: None,
             model_id: None,
+            compute: Some(crate::whisper::Compute::Cpu),
             cloud_stt: None,
             inference_time_ms: 0,
             audio_seconds: 0.0,

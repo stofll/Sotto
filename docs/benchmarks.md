@@ -2,7 +2,35 @@
 
 The Criterion suite measures the production cloud upload encoder, live text formatting, history queries, capture sample conversion and VAD preparation without a GPU, model files or external services. A separate explicit speech benchmark supplies the model catalog's comparative speed references. These component measurements do not establish desktop startup, native callback scheduling, stop-to-paste latency or model memory reclamation.
 
+## Microphone dictation latency
+
+The local application log records a `dictation timing` line when a microphone delivery attempt returns. Match its session number to the nearby `stop timing` and `delivery timing` lines within the same process. Compare successful attempts in the same delivery mode, with comparable recording lengths, model residency, formatting and clipboard settings. Keep the log local because other records can contain private information.
+
+The clock starts when Sotto accepts the stop request. `recognized_ms` ends when the dispatcher receives the engine result, `ready_ms` when the final text passes the delivery checks, and `delivered_ms` when paste, copy or history delivery returns. These are cumulative. The separate `inference_ms` measures just the recognition call. Subtracting it from `recognized_ms` leaves capture shutdown, preparation, engine waits and dispatch overhead. A successful paste means the paste command was sent. The receiving application may display the text later.
+
+The recognition timer covers the final pass. Work completed during a streaming preview or on earlier GigaAM CTC fragments can reduce that time. To measure total work, time the earlier calls separately. To compare the delay after stop, use identical audio and compare the cumulative times, including any wait for an in-flight decode.
+
 ## Model reference measurements
+
+When comparing Whisper on CPU and GPU, measure automatic and explicit language selection separately. For the pinned whisper.cpp 1.7.4 source, the [CMake adaptation](../scripts/whisper-decode.cmake) reuses the language detection encoder output within a single call and skips redundant probability conversions during greedy decoding. The native toolchain generates `sotto-whisper.cpp` under the CMake build directory with CMake 3.19 or newer. The dependency source stays unchanged. An unrecognized source revision retains upstream behavior and needs a fresh review.
+
+Compare runs that start with equivalent decoder states. When Whisper retries at a higher temperature, sampling advances its random number generator even if text context is disabled. A progress callback selects the reference path in the native speech tests. Check explicit language, automatic detection, timestamps and token probabilities.
+
+Cargo can reuse a previously compiled native library after a toolchain-only edit. If the generated source is missing, rebuild the dependency with `cargo clean -p whisper-rs-sys` in `desktop/src-tauri`, then repeat the [native setup](development.md) and build for the selected backend. Check the first and later windows, cancellation, detected language, segment timestamps and exact text. Keep shader compilation and model loading separate from decode time.
+
+For Vulkan, the [pipeline adaptation](../scripts/whisper-vulkan.cmake) generates `sotto-ggml-vulkan.cpp` for the pinned backend. Unknown backend revisions retain upstream behavior. Measure context creation, state allocation and the first decode separately and sum them for time to first text. Use fresh processes and rotate which model opens first. A model reload in a running process can reuse the Vulkan device. A fresh process may still benefit from driver caches. Report subsequent decodes and compare output and timestamps with the original build.
+
+On Windows with MSVC, use `cmake --build <build-dir> --config Release --target sotto-check-vulkan` in the static Vulkan build containing `sotto-ggml-vulkan.cpp`. The [standalone test](../desktop/src-tauri/native/whisper/check-vulkan.cpp) simulates an out-of-memory response on the first pipeline creation and checks that the graph returns a failure and can run successfully on retry. It needs a Vulkan device. The simulated error is confined to the test executable.
+
+On Windows x64 with MSVC, the [CPU adaptation](../scripts/whisper-cpu.cmake) reuses the existing AVX2 operations across pairs of rows and columns for FP16 and Q8_0. It keeps the original accumulation order and uses the original kernel for unsupported shapes. Compare both weight formats with the same audio, thread count and decoder settings.
+
+On the same CPU build, the [convolution step](../desktop/src-tauri/native/whisper/constant-tail.hpp) checks for identical trailing mel frames in each channel. When enough padding is available, it computes the repeated interior once and preserves the right boundary. The encoder still receives all 1,500 positions. Explicit audio contexts, external encoders and GPU backends retain the original convolutions.
+
+Compare the default context with `audio_ctx = 1500` using an explicit language to isolate this step. Measure the complete transcription as well as convolution time. Include short clips, full windows and the final window of longer recordings. A smaller attention window changes the model input and needs a separate accuracy evaluation.
+
+To check the generated CPU backend directly, run `cmake --build <build-dir> --config Release --target sotto-check-dots` from a Visual Studio developer shell. Use the directory containing `sotto-ggml-cpu.c` under the selected Cargo profile's `build/whisper-rs-sys-*/out/build`. The [test](../desktop/src-tauri/native/whisper/check-dots.cpp) compares matrix outputs byte for byte with single-row dot products, including odd extents, padded strides and multi-threaded partitions.
+
+From `desktop/src-tauri`, run `cargo test --locked --test test_whisper_engine whisper_download_load_and_recognize_speech -- --ignored` for the CPU comparison. For Vulkan, run `cargo test --locked --features gpu-vulkan --test test_whisper_engine whisper_gpu_recognize_speech -- --ignored --nocapture`. Use `gpu-metal` on macOS. Each test fetches verified tiny weights and a public speech sample. Check the native log for the active backend because a GPU request can fall back to CPU.
 
 The model catalog's speed hints use a separate explicit speech benchmark, not Criterion throughput. Prepare the frontend and verified native libraries as described in [Testing](testing.md), then run from `desktop/src-tauri`:
 

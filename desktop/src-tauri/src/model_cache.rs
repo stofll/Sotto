@@ -1,0 +1,768 @@
+//! Optional local ORT graphs. Only a successful explicit preparation publishes
+//! an index entry. A downloaded bundle alone can never opt into a derived graph.
+use crate::model::{self, BundleModelManifestEntry as Entry};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CacheInfo {
+    state: &'static str,
+    bytes: u64,
+    insufficient: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preparation_id: Option<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action {
+    Prepare,
+    Cancel,
+    Remove,
+}
+
+#[tauri::command]
+pub(crate) async fn model_cache_action(
+    app: tauri::AppHandle,
+    model: String,
+    action: Action,
+    preparation_id: Option<u32>,
+) -> Result<(), String> {
+    let entry = model::bundle_manifest_entry(&model)?;
+    #[cfg(sotto_sherpa)]
+    {
+        if matches!(action, Action::Cancel) {
+            return native::cancel(entry, preparation_id.ok_or("CACHE_BUSY")?);
+        }
+        let work = native::begin_update(entry, action)?;
+        if let Some(id) = work.preparation_id {
+            use tauri::Emitter;
+            let _ = app.emit_to(
+                "main",
+                "model-cache-preparing",
+                serde_json::json!({"model": entry.public_id, "preparation_id": id}),
+            );
+        }
+        tauri::async_runtime::spawn_blocking(move || work.run())
+            .await
+            .map_err(|_| "CACHE_FAILED".to_string())?
+    }
+    #[cfg(not(sotto_sherpa))]
+    {
+        let _ = (app, entry, action, preparation_id);
+        Err("CACHE_UNSUPPORTED".into())
+    }
+}
+
+pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
+    #[cfg(sotto_sherpa)]
+    if native::cache_role(entry).is_some() && model::is_downloaded(entry.public_id) {
+        return native::Cache::new(entry).ok()?.info();
+    }
+    let _ = entry;
+    None
+}
+
+#[cfg(sotto_sherpa)]
+pub(crate) use native::{is_cache_file, open, reserve_delete, Deletion};
+
+#[cfg(sotto_sherpa)]
+mod native {
+    use super::*;
+    use crate::model::{ArtifactRole, BundleFiles, ModelEngine};
+    use crate::model_performance::Profile;
+    use crate::sherpa::{self, SherpaRecognizer};
+    use sha2::{Digest, Sha256};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Operation {
+        Preparing(u32),
+        Cancelled(u32),
+        Publishing(u32),
+        Opening,
+        Removing,
+        Deleting,
+    }
+
+    impl Operation {
+        fn preparation_id(&self) -> Option<u32> {
+            match *self {
+                Self::Preparing(id) | Self::Cancelled(id) | Self::Publishing(id) => Some(id),
+                _ => None,
+            }
+        }
+    }
+
+    // Reserve the model before queuing work. Never hold a mutex across a native
+    // call or an await, including the engine's reply to an unload request.
+    static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    // A readable index can survive a failed unlink. Scope rejections to the
+    // profile and model root, just like the index itself.
+    static REJECTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    const GRAPH_NAME: &str = ".sotto-cache.ort";
+    const STAGING_NAME: &str = ".sotto-cache.pending.ort";
+
+    pub(crate) fn is_cache_file(entry: &Entry, name: &str) -> bool {
+        matches!(name, GRAPH_NAME | STAGING_NAME) && cache_role(entry).is_some()
+    }
+
+    struct Reservation(&'static str);
+
+    impl Reservation {
+        fn claim(entry: &Entry, op: Operation) -> Result<Self, Operation> {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            if let Some(current) = active.get(entry.public_id) {
+                return Err(*current);
+            }
+            // Each export can allocate another model's worth of memory.
+            if op.preparation_id().is_some()
+                && active.values().any(|op| op.preparation_id().is_some())
+            {
+                return Err(op);
+            }
+            active.insert(entry.public_id, op);
+            Ok(Self(entry.public_id))
+        }
+
+        fn check_cancelled(&self) -> Result<(), String> {
+            if matches!(
+                crate::mutex_recover::lock(&ACTIVE).get(self.0),
+                Some(Operation::Cancelled(_))
+            ) {
+                return Err("CACHE_CANCELLED".into());
+            }
+            Ok(())
+        }
+
+        fn begin_publish(&self) -> Result<(), String> {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            let Some(Operation::Preparing(id)) = active.get(self.0).copied() else {
+                return Err("CACHE_CANCELLED".into());
+            };
+            active.insert(self.0, Operation::Publishing(id));
+            Ok(())
+        }
+    }
+
+    impl Drop for Reservation {
+        fn drop(&mut self) {
+            crate::mutex_recover::lock(&ACTIVE).remove(self.0);
+        }
+    }
+
+    pub(crate) struct Deletion {
+        _reservation: Reservation,
+        pub(crate) entry: &'static Entry,
+    }
+
+    pub(crate) fn reserve_delete(entry: &'static Entry) -> Result<Deletion, String> {
+        Ok(Deletion {
+            _reservation: Reservation::claim(entry, Operation::Deleting)
+                .map_err(|_| "CACHE_BUSY")?,
+            entry,
+        })
+    }
+
+    impl Deletion {
+        pub(crate) fn invalidate(self) {
+            if let Ok(cache) = Cache::new(self.entry) {
+                cache.invalidate();
+            }
+        }
+    }
+
+    #[derive(Serialize, serde::Deserialize)]
+    struct Index {
+        profile: Profile,
+        version: String,
+        bytes: u64,
+        sha256: String,
+    }
+
+    pub(super) struct Cache<'a> {
+        entry: &'a Entry,
+        graph: PathBuf,
+        index: PathBuf,
+        source: &'a model::BundleArtifactManifestEntry,
+    }
+
+    pub(super) fn cache_role(entry: &Entry) -> Option<ArtifactRole> {
+        match entry.engine {
+            ModelEngine::SherpaNemoCtc => Some(ArtifactRole::Model),
+            ModelEngine::SherpaNemoTransducer => Some(ArtifactRole::Encoder),
+            ModelEngine::SherpaQwen3Asr => Some(ArtifactRole::Decoder),
+            ModelEngine::SherpaStreamingTransducer
+                if entry.public_id == "parakeet-streaming-en" =>
+            {
+                Some(ArtifactRole::Encoder)
+            }
+            _ => None,
+        }
+    }
+
+    impl<'a> Cache<'a> {
+        pub(super) fn new(entry: &'a Entry) -> Result<Self, String> {
+            Self::at(entry, &model::models_dir()?, &crate::user_data::data_dir())
+        }
+
+        fn at(entry: &'a Entry, models: &Path, data: &Path) -> Result<Self, String> {
+            let role = cache_role(entry).ok_or("CACHE_UNSUPPORTED")?;
+            let source = entry
+                .artifacts
+                .iter()
+                .find(|a| a.role == role)
+                .ok_or("CACHE_UNSUPPORTED")?;
+            let dir = models.join(entry.directory_name);
+            if let Ok(meta) = dir.symlink_metadata() {
+                if !meta.file_type().is_dir() {
+                    return Err("CACHE_UNSAFE_DIRECTORY".into());
+                }
+            }
+            // Separate model roots (including isolated test and portable
+            // profiles) cannot activate or invalidate one another's files.
+            let root = Sha256::digest(models.as_os_str().as_encoded_bytes());
+            Ok(Self {
+                entry,
+                source,
+                graph: dir.join(GRAPH_NAME),
+                index: data
+                    .join("model-cache")
+                    .join(format!("{}-{root:x}.json", entry.public_id)),
+            })
+        }
+
+        fn version() -> &'static str {
+            concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION"))
+        }
+
+        fn read_index(&self) -> Option<Index> {
+            if crate::mutex_recover::lock(&REJECTED).contains(&self.index) {
+                return None;
+            }
+            let meta = self.index.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > 4096 {
+                return None;
+            }
+            let stored: Index = serde_json::from_slice(&fs::read(&self.index).ok()?).ok()?;
+            let graph = self.graph.symlink_metadata().ok()?;
+            (graph.is_file()
+                && graph.len() == stored.bytes
+                && stored.bytes > 0
+                && stored.version == Self::version()
+                && stored.profile == Profile::new(self.entry.public_id, "cpu"))
+            .then_some(stored)
+        }
+
+        pub(super) fn info(&self) -> Option<CacheInfo> {
+            let size = self.source.expected_bytes;
+            let preparation_id = crate::mutex_recover::lock(&ACTIVE)
+                .get(self.entry.public_id)
+                .and_then(Operation::preparation_id);
+            if preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists() {
+                if let Ok(_guard) = Reservation::claim(self.entry, Operation::Removing) {
+                    self.reclaim_interrupted();
+                }
+            }
+            let (state, bytes) = if preparation_id.is_some() {
+                ("preparing", size)
+            } else if let Ok(meta) = self.graph.symlink_metadata() {
+                (
+                    if self.read_index().is_some() {
+                        "ready"
+                    } else {
+                        "invalid"
+                    },
+                    meta.len(),
+                )
+            } else {
+                ("absent", size)
+            };
+            Some(CacheInfo {
+                state,
+                bytes,
+                preparation_id,
+                insufficient: state == "absent"
+                    && crate::model_download::ensure_free_space(self.graph.parent()?, size)
+                        .is_err(),
+            })
+        }
+
+        fn invalidate(&self) {
+            match fs::remove_file(&self.index) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    crate::mutex_recover::lock(&REJECTED).insert(self.index.clone());
+                }
+                _ => {
+                    crate::mutex_recover::lock(&REJECTED).remove(&self.index);
+                }
+            }
+        }
+
+        fn publish_index(&self, index: tempfile::NamedTempFile) -> Result<(), String> {
+            index.persist(&self.index).map_err(|_| "CACHE_IO")?;
+            crate::mutex_recover::lock(&REJECTED).remove(&self.index);
+            Ok(())
+        }
+
+        // A direct process exit skips TempPath::drop. Reclaim only our
+        // reserved staging path while holding this model's reservation.
+        fn reclaim_interrupted(&self) {
+            let path = self.graph.with_file_name(STAGING_NAME);
+            if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                let _ = fs::remove_file(path);
+            }
+        }
+
+        fn remove(&self) -> Result<(), String> {
+            match fs::remove_file(&self.graph) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err("CACHE_REMOVE_FAILED".into()),
+            }
+            self.invalidate();
+            Ok(())
+        }
+
+        fn prepare(&self, job: &Reservation) -> Result<(), String> {
+            job.check_cancelled()?;
+            self.reclaim_interrupted();
+            let dir = self.graph.parent().ok_or("CACHE_UNSUPPORTED")?;
+            if self.graph.try_exists().map_err(|_| "CACHE_IO")? {
+                return Err("CACHE_EXISTS".into());
+            }
+            crate::model_download::ensure_free_space(dir, self.source.expected_bytes)
+                .map_err(|_| "CACHE_SPACE")?;
+            model::verify_bundle_files(self.entry.public_id).map_err(|_| "CACHE_ORIGINAL")?;
+            let model::ModelLoadSpec::Sherpa { files, .. } =
+                model::model_load_spec(self.entry.public_id, false)?
+            else {
+                return Err("CACHE_UNSUPPORTED".into());
+            };
+            job.check_cancelled()?;
+            let staged = tempfile::Builder::new()
+                .prefix(STAGING_NAME)
+                .rand_bytes(0)
+                .tempfile_in(dir)
+                .map_err(|_| "CACHE_IO")?
+                .into_temp_path();
+            let threads = crate::whisper::sherpa_threads();
+            sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
+                .map_err(|_| "CACHE_EXPORT")?;
+            job.check_cancelled()?;
+            let mut probe = SherpaRecognizer::cached(&staged, &files, threads, self.entry.engine)
+                .map_err(|_| "CACHE_PROBE")?;
+            probe
+                .transcribe(16000, &vec![0.0; 16000])
+                .map_err(|_| "CACHE_PROBE")?;
+            drop(probe);
+            job.check_cancelled()?;
+            let record = Index {
+                version: Self::version().into(),
+                profile: Profile::new(self.entry.public_id, "cpu"),
+                bytes: staged.metadata().map_err(|_| "CACHE_IO")?.len(),
+                sha256: model::file_digest(&staged).map_err(|_| "CACHE_IO")?,
+            };
+            let index_dir = self.index.parent().ok_or("CACHE_IO")?;
+            fs::create_dir_all(index_dir).map_err(|_| "CACHE_IO")?;
+            let mut index = tempfile::NamedTempFile::new_in(index_dir).map_err(|_| "CACHE_IO")?;
+            index
+                .write_all(&serde_json::to_vec(&record).map_err(|_| "CACHE_IO")?)
+                .map_err(|_| "CACHE_IO")?;
+            job.begin_publish()?;
+            staged
+                .persist_noclobber(&self.graph)
+                .map_err(|_| "CACHE_IO")?;
+            if let Err(error) = self.publish_index(index) {
+                let _ = fs::remove_file(&self.graph);
+                return Err(error);
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn cancel(entry: &Entry, id: u32) -> Result<(), String> {
+        let mut active = crate::mutex_recover::lock(&ACTIVE);
+        match active.get(entry.public_id) {
+            Some(Operation::Preparing(current) | Operation::Cancelled(current))
+                if *current == id =>
+            {
+                active.insert(entry.public_id, Operation::Cancelled(id));
+                Ok(())
+            }
+            _ => Err("CACHE_BUSY".into()),
+        }
+    }
+
+    pub(super) struct Update {
+        entry: &'static Entry,
+        job: Reservation,
+        pub(super) preparation_id: Option<u32>,
+    }
+
+    pub(super) fn begin_update(entry: &'static Entry, action: Action) -> Result<Update, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let op = match action {
+            Action::Prepare => Operation::Preparing(NEXT.fetch_add(1, Ordering::Relaxed)),
+            Action::Remove => Operation::Removing,
+            Action::Cancel => return Err("CACHE_BUSY".into()),
+        };
+        Ok(Update {
+            entry,
+            job: Reservation::claim(entry, op).map_err(|_| "CACHE_BUSY")?,
+            preparation_id: op.preparation_id(),
+        })
+    }
+
+    impl Update {
+        pub(super) fn run(self) -> Result<(), String> {
+            let cache = Cache::new(self.entry)?;
+            if self.preparation_id.is_some() {
+                cache.prepare(&self.job)
+            } else {
+                cache.remove()
+            }
+        }
+    }
+
+    // Explicit loads already verified the original on the blocking pool.
+    // Restores always check it, even with a valid cache.
+    pub(crate) fn open(
+        name: &str,
+        files: &BundleFiles,
+        threads: i32,
+        reason: crate::whisper::ModelLoadReason,
+        can_open: impl FnOnce() -> bool,
+    ) -> Result<Option<SherpaRecognizer>, String> {
+        let restore = reason == crate::whisper::ModelLoadReason::Restore;
+        let entry = model::bundle_manifest_entry(name)?;
+        let access = match Reservation::claim(entry, Operation::Opening) {
+            Ok(guard) => Some(guard),
+            Err(Operation::Deleting) => return Err("CACHE_BUSY".into()),
+            // Preparing or removing a cache leaves the original bundle usable.
+            Err(_) => None,
+        };
+        let cache = access.as_ref().and_then(|_| {
+            let cache = Cache::new(entry).ok()?;
+            let index = cache.read_index()?;
+            Some((cache, index))
+        });
+        let started = std::time::Instant::now();
+        let verified = match cache.as_ref() {
+            Some((cache, index)) => cache.verify(index, restore),
+            None if restore => model::verify_bundle_files(name).map(|_| false),
+            None => Ok(false),
+        };
+        if restore || cache.is_some() {
+            crate::whisper::log_model_timing("verify", reason.label(), started, verified.is_ok());
+        }
+        let valid = verified?;
+        if !can_open() {
+            return Err("capture restore not confirmed".into());
+        }
+        let Some((cache, _)) = cache else {
+            return Ok(None);
+        };
+        if valid {
+            let started = std::time::Instant::now();
+            if let Ok(recognizer) =
+                SherpaRecognizer::cached(&cache.graph, files, threads, cache.entry.engine)
+            {
+                crate::whisper::log_model_timing("cached_context", reason.label(), started, true);
+                return Ok(Some(recognizer));
+            }
+        }
+        cache.invalidate();
+        log::warn!("model cache rejected, using the original bundle");
+        Ok(None)
+    }
+
+    impl Cache<'_> {
+        fn verify(&self, index: &Index, restore: bool) -> Result<bool, String> {
+            std::thread::scope(|s| {
+                let original = restore.then(|| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(s, || model::verify_bundle_files(self.entry.public_id))
+                });
+                let valid = model::file_digest(&self.graph).is_ok_and(|hash| hash == index.sha256);
+                match original {
+                    Some(Ok(task)) => task.join().map_err(|_| "CACHE_VERIFY_FAILED")??,
+                    Some(Err(_)) => model::verify_bundle_files(self.entry.public_id)?,
+                    None => (),
+                }
+                Ok(valid)
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn entry(id: &str) -> &'static Entry {
+            model::bundle_manifest_entry(id).unwrap()
+        }
+
+        #[test]
+        fn interrupted_export_is_reclaimed_without_touching_other_files() {
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let dir = cache.graph.parent().unwrap();
+            fs::create_dir(dir).unwrap();
+            let interrupted = dir.join(STAGING_NAME);
+            fs::write(&interrupted, b"unfinished").unwrap();
+            let keep = [
+                "model.onnx",
+                "own.ort",
+                ".sotto-cache.ort",
+                ".sotto-backup.ort",
+            ];
+            for name in keep {
+                fs::write(dir.join(name), b"keep").unwrap();
+            }
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            assert!(!interrupted.exists());
+            for name in keep {
+                assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep");
+            }
+        }
+
+        #[test]
+        fn cancelling_an_inactive_export_does_not_report_success() {
+            assert!(cancel(entry("parakeet-tdt-v2-en"), 1).is_err());
+        }
+
+        #[test]
+        fn queued_export_can_be_cancelled_and_only_reserves_its_own_model() {
+            let model = entry("qwen3-asr-0.6b");
+            let other = entry("parakeet-streaming-en");
+            let queued = begin_update(model, Action::Prepare).unwrap();
+            assert!(reserve_delete(model).is_err());
+            let deletion = reserve_delete(other).unwrap();
+            assert!(begin_update(other, Action::Remove).is_err());
+            drop(deletion);
+            let id = queued.preparation_id.unwrap();
+            assert!(cancel(other, id).is_err());
+            cancel(model, id).unwrap();
+            assert_eq!(queued.run().unwrap_err(), "CACHE_CANCELLED");
+            let deletion = reserve_delete(model).unwrap();
+            assert!(begin_update(model, Action::Prepare).is_err());
+            drop(deletion);
+
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(model, root.path(), root.path()).unwrap();
+            fs::create_dir(cache.graph.parent().unwrap()).unwrap();
+            let staging = cache.graph.with_file_name(STAGING_NAME);
+            fs::write(&staging, b"active").unwrap();
+            let work = begin_update(model, Action::Prepare).unwrap();
+            assert_eq!(cache.info().unwrap().state, "preparing");
+            assert!(staging.exists());
+            assert!(cancel(model, id).is_err());
+            work.job.check_cancelled().unwrap();
+            cancel(model, cache.info().unwrap().preparation_id.unwrap()).unwrap();
+            assert_eq!(work.job.begin_publish().unwrap_err(), "CACHE_CANCELLED");
+            drop(work);
+            let retry = begin_update(model, Action::Prepare).unwrap();
+            retry.job.begin_publish().unwrap();
+            assert!(cancel(model, retry.preparation_id.unwrap()).is_err());
+        }
+
+        #[test]
+        fn cache_actions_select_the_pinned_heavy_graph() {
+            let root = tempfile::tempdir().unwrap();
+            let cache = |id| Cache::at(entry(id), root.path(), root.path());
+            for id in [
+                "zipformer-ru",
+                "zipformer-ru-streaming",
+                "gigaam-multilingual-v2",
+                "nemotron-streaming",
+            ] {
+                assert!(cache(id).is_err(), "{id}");
+            }
+            assert_eq!(cache("gigaam-v4").unwrap().source.role, ArtifactRole::Model);
+            assert_eq!(
+                cache("qwen3-asr-0.6b").unwrap().source.role,
+                ArtifactRole::Decoder
+            );
+            assert_eq!(
+                cache("parakeet-streaming-en").unwrap().source.role,
+                ArtifactRole::Encoder
+            );
+            assert_eq!(
+                cache("parakeet-ultra").unwrap().source.role,
+                ArtifactRole::Encoder
+            );
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn locked_index_stays_rejected_until_replacement_is_published() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
+            let dir = cache.index.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            fs::write(&cache.graph, b"graph").unwrap();
+            let index = Index {
+                profile: Profile::new("gigaam-v4", "cpu"),
+                version: Cache::version().into(),
+                bytes: 5,
+                sha256: model::file_digest(&cache.graph).unwrap(),
+            };
+            let bytes = serde_json::to_vec(&index).unwrap();
+            fs::write(&cache.index, &bytes).unwrap();
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&cache.index)
+                .unwrap();
+            fs::write(&cache.graph, b"other").unwrap();
+            assert!(!cache.verify(&index, false).unwrap());
+            cache.invalidate();
+            assert_eq!(fs::read(&cache.index).unwrap(), bytes);
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            drop(lock);
+            let replacement = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            assert!(replacement.read_index().is_none());
+            fs::write(&replacement.graph, b"graph").unwrap();
+            let mut file = tempfile::NamedTempFile::new_in(dir).unwrap();
+            file.write_all(&bytes).unwrap();
+            replacement.publish_index(file).unwrap();
+            assert_eq!(replacement.info().unwrap().state, "ready");
+        }
+
+        #[test]
+        fn invalid_or_stale_graphs_are_not_trusted_and_cleanup_preserves_the_original() {
+            let root = tempfile::tempdir().unwrap();
+            let data = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), data.path()).unwrap();
+            fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
+            let original = cache.graph.with_file_name(cache.source.file_name);
+            fs::write(&original, b"original").unwrap();
+            assert_eq!(cache.info().unwrap().state, "absent");
+            fs::write(&cache.graph, b"graph").unwrap();
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            let mut index = Index {
+                profile: Profile::new("gigaam-v4", "cpu"),
+                version: Cache::version().into(),
+                bytes: 5,
+                sha256: model::file_digest(&cache.graph).unwrap(),
+            };
+            let write =
+                |r: &Index| fs::write(&cache.index, serde_json::to_vec(r).unwrap()).unwrap();
+            write(&index);
+            assert_eq!(cache.info().unwrap().state, "ready");
+            assert!(cache.verify(&index, false).unwrap());
+            fs::write(&cache.graph, b"other").unwrap();
+            assert!(!cache.verify(&index, false).unwrap());
+            fs::write(&cache.graph, b"shorter").unwrap();
+            assert!(cache.read_index().is_none());
+            fs::write(&cache.graph, b"graph").unwrap();
+            index.profile.hardware.push('x');
+            write(&index);
+            assert!(cache.read_index().is_none());
+            index.profile = Profile::new("gigaam-v3", "cpu");
+            write(&index);
+            assert!(cache.read_index().is_none());
+            cache.remove().unwrap();
+            cache.remove().unwrap();
+            assert_eq!(fs::read(original).unwrap(), b"original");
+            assert!(!cache.index.exists() && !cache.graph.exists());
+        }
+
+        #[test]
+        #[ignore = "requires SOTTO_TEST_MODELS_DIR, SOTTO_TEST_SHERPA_MODEL and an isolated SOTTO_DATA_DIR"]
+        fn round_trip_native_cache() {
+            let id = std::env::var("SOTTO_TEST_SHERPA_MODEL").unwrap();
+            let source = PathBuf::from(std::env::var_os("SOTTO_TEST_MODELS_DIR").unwrap());
+            let data = std::env::var_os("SOTTO_DATA_DIR").expect("use an isolated data directory");
+            let root = tempfile::tempdir().unwrap();
+            let _guard = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+            assert_eq!(model::models_dir().unwrap(), root.path());
+            assert_eq!(crate::user_data::data_dir(), PathBuf::from(data));
+            let entry = entry(&id);
+            let dir = root.path().join(entry.directory_name);
+            fs::create_dir(&dir).unwrap();
+            for a in entry.artifacts {
+                fs::copy(
+                    source.join(entry.directory_name).join(a.file_name),
+                    dir.join(a.file_name),
+                )
+                .unwrap();
+            }
+            let cache = Cache::new(entry).unwrap();
+            begin_update(entry, Action::Prepare).unwrap().run().unwrap();
+            assert_eq!(cache.info().unwrap().state, "ready");
+            assert!(begin_update(entry, Action::Prepare).unwrap().run().is_err());
+            let model::ModelLoadSpec::Sherpa { engine, files } =
+                model::model_load_spec(&id, false).unwrap()
+            else {
+                panic!()
+            };
+            let threads = crate::whisper::sherpa_threads();
+            assert!(open(
+                &id,
+                &files,
+                threads,
+                crate::whisper::ModelLoadReason::Restore,
+                || false,
+            )
+            .is_err());
+            assert_eq!(cache.info().unwrap().state, "ready");
+            let mut normal = SherpaRecognizer::open(engine, &files, threads).unwrap();
+            let mut cached = open(
+                &id,
+                &files,
+                threads,
+                crate::whisper::ModelLoadReason::Restore,
+                || true,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(cached.is_streaming(), normal.is_streaming());
+            let samples = vec![0.0; 16000];
+            assert_eq!(
+                cached.transcribe(16000, &samples).unwrap(),
+                normal.transcribe(16000, &samples).unwrap()
+            );
+            drop(cached);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&cache.graph)
+                .unwrap()
+                .write_all(b"broken")
+                .unwrap();
+            assert!(open(
+                &id,
+                &files,
+                threads,
+                crate::whisper::ModelLoadReason::Requested,
+                || true,
+            )
+            .unwrap()
+            .is_none());
+            assert_eq!(cache.info().unwrap().state, "invalid");
+            begin_update(entry, Action::Remove).unwrap().run().unwrap();
+            assert_eq!(cache.info().unwrap().state, "absent");
+            assert!(model::is_downloaded(&id));
+            drop(normal);
+            fs::write(files.path(cache.source.role).unwrap(), b"broken").unwrap();
+            assert!(open(
+                &id,
+                &files,
+                threads,
+                crate::whisper::ModelLoadReason::Restore,
+                || panic!("a corrupt source must be rejected before capture confirmation"),
+            )
+            .is_err());
+        }
+    }
+}

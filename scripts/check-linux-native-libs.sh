@@ -44,6 +44,6 @@ check_dependencies(binary, ["libsherpa-onnx-c-api.so", "libonnxruntime.so"])
 check_dependencies(adapter, ["libonnxruntime.so"])
 ctypes.CDLL(runtime / "libsherpa-onnx-c-api.so")
 library = ctypes.CDLL(adapter)
-for operation in ("Create", "Decode", "Destroy"):
-    getattr(library, "SottoGigaam" + operation)
+for symbol in ("SottoGigaamCreate", "SottoGigaamDecode", "SottoGigaamDestroy", "SottoExportOrt"):
+    getattr(library, symbol)
 PY

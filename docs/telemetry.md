@@ -82,7 +82,7 @@ Emitted once for a successful microphone or file transcription. A paste failure 
 - `stt_provider`: `local`, or for a completed cloud operation the fixed adapter label: `compatible` (OpenAI-compatible), `elevenlabs`, `azure_speech` or `gemini`
 - `stt_model`: canonical local ID from the application's model catalogue (including all Whisper and Sherpa models available on the platform), `custom_local` for models outside the catalogue, or a sanitized/capped cloud model label. Known aliases are normalized to the catalogue ID.
 - `stt_model_name`: display name from the same catalogue, such as `SenseVoice small` or `Parakeet unified`. Omitted for unknown local models and cloud STT; never derived from a user filename or path.
-- `compute`: `cpu`, `gpu`, `cloud`, or `other`
+- `compute` is `cpu`, `gpu`, `cloud`, or `other`. Completed local dictations and file transcriptions report the device requested for the final recognition context, limited to backends available in the build. A successful CPU retry after a Vulkan failure reports `cpu` even when GPU remains selected. Whisper can also fall back internally, so `gpu` does not confirm that the GPU executed the graph.
 - numeric `audio_seconds` (rounded to one second, minimum `1` for non-empty audio), `processing_seconds`, `processing_ms` (rounded to `50` ms), and `time_saved_seconds`
 - bucketed `output_length_bucket`
 - `llm_attempted`, `llm_used`, `llm_fallback`, allow-listed provider, and a sanitized/capped model label only after the provider returned a response (plus the allow-listed fallback reason)

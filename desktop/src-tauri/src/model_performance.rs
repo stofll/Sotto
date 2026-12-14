@@ -293,7 +293,7 @@ pub async fn model_assessments(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<Vec<Assessment>, String> {
-    let current = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let current = state.loaded_model_id();
     tauri::async_runtime::spawn_blocking(move || {
         let config = crate::config::Config::load(&app)?;
         let selected = config.get_string("model").unwrap_or_default();

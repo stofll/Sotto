@@ -56,6 +56,7 @@ mod linux_input;
 mod macos_cli;
 pub mod mic_test;
 pub mod model;
+mod model_cache;
 pub mod model_download;
 pub mod model_performance;
 pub mod mutex_recover;
@@ -202,8 +203,8 @@ fn app_version(app: AppHandle) -> Result<serde_json::Value, String> {
 ///   route for a new recording. In cloud mode this is the configured remote
 ///   model and `cloud-stt`; the local engine fields remain available for
 ///   diagnostics but are not the model that will transcribe the recording.
-/// - `device`: compute device actually used by the loaded engine ("cpu" /
-///   "gpu"), or null when no engine is loaded
+/// - `device`: device requested for the loaded context ("cpu" / "gpu"),
+///   or null when unloaded. Whisper may also fall back internally.
 /// - `model_loads_on_demand`: the model is not in memory, but it is selected
 ///   and downloaded — so it will be brought back at the next dictation. Tells a
 ///   model unloaded on idle apart from a missing one: there is something to
@@ -226,12 +227,6 @@ async fn get_runtime_status(
 fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
     let config = crate::config::Config::load(app).ok();
     let model = config.as_ref().and_then(|c| c.get_string("model"));
-    // Normalised, not the raw string: the UI shows this verbatim and the
-    // stored value may still be the legacy `"cuda"`.
-    let device = config
-        .as_ref()
-        .map(|c| crate::config::resolve_device(c.as_value()));
-
     let fsm = *crate::mutex_recover::lock(&state.app_fsm);
     let state_str = match fsm {
         AppFsm::Idle => "idle",
@@ -239,16 +234,10 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
         AppFsm::Processing => "processing",
     };
 
-    let loaded_model = crate::mutex_recover::lock(&state.engine_current_model).clone();
-    let loaded_engine = loaded_model
-        .as_deref()
-        .and_then(|id| crate::model::model_engine(id).ok());
-    let actual_device = match loaded_engine {
-        Some(crate::model::ModelEngine::Whisper) => device,
-        // Every sherpa family runs on ONNX Runtime's CPU provider.
-        Some(_) => Some("cpu"),
-        None => None,
-    };
+    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded_model = loaded.as_ref().map(|m| m.id.as_str());
+    let loaded_engine = loaded_model.and_then(|id| crate::model::model_engine(id).ok());
+    let actual_device = loaded.as_ref().map(|m| m.compute.device());
 
     let ai = config
         .as_ref()
@@ -260,7 +249,7 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
     let active_runtime = effective_active_transcription(
         pipeline_mode,
         ai,
-        loaded_model.as_deref(),
+        loaded_model,
         loaded_engine,
         actual_device,
     );
@@ -474,6 +463,49 @@ pub(crate) async fn load_model_into_engine(
     result
 }
 
+pub(crate) struct CaptureRestore {
+    model: String,
+    opened: tokio::sync::oneshot::Sender<()>,
+}
+
+impl CaptureRestore {
+    fn confirm(self, config: &Value) -> Option<String> {
+        if startup_model(config) != Some(self.model.as_str()) {
+            return None;
+        }
+        self.opened.send(()).ok().map(|()| self.model)
+    }
+}
+
+/// Let the engine check the bundle while the audio worker opens the device.
+/// No file access or waiting on the audio thread. An unavailable queue or
+/// a missed handoff leaves the ordinary post-start restore in place.
+pub(crate) fn begin_capture_restore(
+    state: &AppState,
+    session_id: u64,
+    config: &Value,
+) -> Option<CaptureRestore> {
+    let name = startup_model(config)?;
+    if crate::mutex_recover::lock(&state.engine_current_model).is_some()
+        || !crate::model::model_engine(name).ok()?.is_sherpa()
+    {
+        return None;
+    }
+    let (opened, ready) = tokio::sync::oneshot::channel();
+    state
+        .engine_cmd_tx
+        .try_send(crate::whisper::EngineCommand::PrepareRestore {
+            session_id,
+            name: name.to_owned(),
+            ready,
+        })
+        .ok()?;
+    Some(CaptureRestore {
+        model: name.to_owned(),
+        opened,
+    })
+}
+
 /// Queue a restore before any preview or transcription commands can follow.
 /// Verification and loading run on the engine thread, in queue order; capture
 /// only does cheap metadata checks. Returns the model that will handle audio,
@@ -486,7 +518,7 @@ pub(crate) fn restore_unloaded_model(app: &AppHandle, state: &AppState) -> Optio
 /// File operations retain their configuration snapshot while decoding; a mode
 /// change must not prevent a local job already holding the engine from restoring.
 pub(crate) fn restore_model_for_config(state: &AppState, config: &Value) -> Option<String> {
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded = state.loaded_model_id();
     let model = recording_model(loaded.as_deref(), config)?;
     if loaded.is_some() {
         return Some(model);
@@ -883,10 +915,8 @@ pub(crate) fn spawn_level_emitter(app: &AppHandle, recorder: Arc<crate::audio::A
                         // Read before measuring: a recording started after
                         // the read measures short, so the id can only name
                         // the recording being measured or an older one.
-                        let session_id = app
-                            .state::<AppState>()
-                            .current_session_id
-                            .load(Ordering::Acquire);
+                        let state = app.state::<AppState>();
+                        let session_id = state.current_session_id.load(Ordering::Acquire);
                         let recorded = recorder.recorded_seconds();
                         match recording_limit(recorded, warned, limit_minutes) {
                             RecordingLimit::Within => {}
@@ -905,8 +935,20 @@ pub(crate) fn spawn_level_emitter(app: &AppHandle, recorder: Arc<crate::audio::A
                                 log::info!(
                                     "recording limit reached after {recorded:.0}s, stopping"
                                 );
-                                let state = app.state::<AppState>();
                                 let _ = dictation::stop_if_current(&app, &state, session_id);
+                            }
+                        }
+                        if !limited && recorded > crate::vad::FRAGMENT_SECONDS as f64 {
+                            if let Some(cfg) = config
+                                .as_ref()
+                                .map(crate::config::Config::as_value)
+                                .filter(|cfg| !crate::config::cloud_pipeline(cfg))
+                            {
+                                state.queue_completed_fragment(
+                                    session_id,
+                                    recorded,
+                                    crate::vad::enabled(cfg),
+                                );
                             }
                         }
                     }
@@ -960,7 +1002,7 @@ pub(crate) fn transcription_route_available(app: &AppHandle, state: &AppState) -
         .and_then(Value::as_str)
         .unwrap_or("local")
         .to_string();
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+    let loaded = state.loaded_model_id();
     let selected_downloaded = config
         .get_string("model")
         .is_some_and(|model| crate::model::is_downloaded(&model));
@@ -1201,16 +1243,24 @@ pub(crate) fn build_dictation_command(
 ///
 /// Called by `dictation::start` once the recorder is running, for the global
 /// hotkey path (`hotkey::hotkey_do_start`).
-pub(crate) fn on_recording_started(app: &AppHandle) {
+pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureRestore>) {
+    let state = app.state::<AppState>();
+    let session_id = state.dictation_id();
+    let config = crate::config::Config::load(app).ok();
+    let model = config.as_ref().and_then(|cfg| {
+        if state.is_cancelled(session_id) {
+            return None;
+        }
+        restore
+            .and_then(|pending| pending.confirm(cfg.as_value()))
+            .or_else(|| restore_model_for_config(&state, cfg.as_value()))
+    });
     crate::sounds::play(app, crate::sounds::Cue::Start);
     // Ducking skips our own audio session, so the cue stays audible even
     // though it is still playing when this lands.
-    if let Ok(cfg) = crate::config::Config::load(app) {
+    if let Some(cfg) = config {
         crate::output_volume::duck(cfg.as_value());
     }
-    let state = app.state::<AppState>();
-    let model = restore_unloaded_model(app, &state);
-    let session_id = state.dictation_id();
     let armed = start_live_preview(&state, session_id, model.as_deref());
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
@@ -1496,7 +1546,7 @@ pub(crate) fn model_load_is_current(
         return false;
     };
     let state = app.state::<AppState>();
-    let loaded = crate::mutex_recover::lock(&state.engine_current_model);
+    let loaded = state.loaded_model_id();
     automatic_model_load_matches(config.as_value(), loaded.as_deref(), model, reason, spec)
 }
 
@@ -1662,8 +1712,7 @@ pub fn run() {
             // whisper engine. Created here so we can hand a clone to the
             // engine thread (which writes to it) and keep one for AppState
             // (which Tauri commands read).
-            let engine_current_model: std::sync::Arc<std::sync::Mutex<Option<String>>> =
-                std::sync::Arc::new(std::sync::Mutex::new(None));
+            let engine_current_model = std::sync::Arc::new(std::sync::Mutex::new(None));
             let engine_current_model_for_engine = std::sync::Arc::clone(&engine_current_model);
 
             // Spawn whisper engine thread.
@@ -1854,6 +1903,7 @@ pub fn run() {
             updater::install_update,
             audio::list_microphones,
             model::list_models,
+            model_cache::model_cache_action,
             model_performance::model_assessments,
             get_runtime_status,
             // Model lifecycle.
@@ -2582,6 +2632,7 @@ mod completion_tests {
             text: text.to_string(),
             language: Some("ru".to_string()),
             model_id: Some("turbo".to_string()),
+            compute: Some(crate::whisper::Compute::Cpu),
             cloud_stt: None,
             inference_time_ms: 500,
             audio_seconds: 4.0,

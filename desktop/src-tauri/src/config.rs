@@ -718,7 +718,7 @@ fn save_config_locked(
             return Ok(());
         }
         let language = effective_language(candidate.as_value());
-        let loaded_model = crate::mutex_recover::lock(&state.engine_current_model).clone();
+        let loaded_model = state.loaded_model_id();
         match loaded_model.as_deref() {
             Some(model) if !crate::model::model_supports_language(model, &language) => {
                 let languages = crate::model::model_languages(model).unwrap_or_default();
@@ -779,7 +779,7 @@ fn save_config_locked(
         // reads the new setting through `load_model_into_engine`. Returning
         // from cloud also synchronizes a model explicitly kept in memory:
         // its compute device may have changed while local STT was unused.
-        let loaded = crate::mutex_recover::lock(&state.engine_current_model).clone();
+        let loaded = state.loaded_model_id();
         if let Some(model) = loaded.filter(|model| {
             crate::model::model_engine(model).is_ok_and(|engine| !engine.is_sherpa())
         }) {

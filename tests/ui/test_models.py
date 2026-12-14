@@ -102,6 +102,154 @@ def test_delete_model_updates_catalog(app, page):
     expect(page.get_by_role("dialog", name="Скачать модель?")).to_be_visible()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize(
+    "model_id,cache_bytes",
+    [
+        ("parakeet-ultra", 612266760),
+        ("parakeet-streaming-en", 654046391),
+        ("qwen3-asr-0.6b", 755914231),
+    ],
+)
+def test_load_cache_is_opt_in_and_independent_of_model_selection(
+    app, page, theme, locale, model_id, cache_bytes
+):
+    models, _ = catalog()
+    model = next(m for m in models if m["id"] == model_id)
+    model.update(
+        downloaded=True,
+        load_cache={"state": "absent", "bytes": cache_bytes, "insufficient": False},
+    )
+    ui = app(config={"theme": theme, "ui_language": locale}, models=models)
+    ui.nav("models")
+    card = page.get_by_test_id(f"model-{model_id}")
+    menu = card.locator(".model-card2__more")
+    create = "Подготовить кэш" if locale == "ru" else "Prepare cache"
+    remove = "Удалить кэш" if locale == "ru" else "Remove cache"
+    menu.press("Enter")
+    item = page.get_by_role("menuitem", name=create)
+    expect(item).to_be_visible(timeout=2500)
+    item.press("Enter")
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_contain_text(f"{cache_bytes / 2**20:.1f}")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert not ui.calls("model_cache_action")
+    menu.click()
+    item.click()
+    dialog.get_by_role("button", name=create).click()
+    expect(card).to_contain_text("Кэш" if locale == "ru" else "Cached")
+    menu.click()
+    page.get_by_role("menuitem", name=remove).click()
+    dialog.get_by_role("button", name=remove).click()
+    menu.click()
+    expect(item).to_be_visible()
+    assert not ui.calls("delete_model")
+    assert not ui.calls("set_model")
+
+
+def test_cache_insufficient_space_and_unsupported_model(app, page):
+    models, _ = catalog()
+    for model in models:
+        model["downloaded"] = True
+        if model["id"] == "parakeet-ultra":
+            model["load_cache"] = {
+                "state": "absent",
+                "bytes": 612266760,
+                "insufficient": True,
+            }
+    ui = app(models=models)
+    ui.nav("models")
+    page.get_by_test_id("model-tiny").locator(".model-card2__more").click()
+    expect(page.get_by_role("menuitem", name="Подготовить кэш")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.get_by_test_id("model-parakeet-ultra").locator(".model-card2__more").click()
+    page.get_by_role("menuitem", name="Подготовить кэш").click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("alert")).to_have_text("Не хватает места")
+    expect(dialog.get_by_role("button", name="Подготовить кэш")).to_be_disabled()
+    assert not ui.calls("model_cache_action")
+
+
+def cache_preparation_page(app, page):
+    models, _ = catalog()
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
+    model.update(
+        downloaded=True,
+        load_cache={"state": "absent", "bytes": 612266760, "insufficient": False},
+    )
+    ui = app(models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("model-parakeet-ultra")
+    menu = card.locator(".model-card2__more")
+
+    def open_confirmation():
+        menu.click()
+        page.get_by_role("menuitem", name="Подготовить кэш").click()
+        return page.get_by_role("dialog").get_by_role("button", name="Подготовить кэш")
+
+    return ui, card, open_confirmation
+
+
+def test_busy_cache_request_preserves_the_active_export_if_refresh_fails(app, page):
+    ui, card, open_confirmation = cache_preparation_page(app, page)
+    ui.queue("model_cache_action", {"hold": True}, {"error": "CACHE_BUSY"})
+    open_confirmation().click()
+    page.wait_for_function("window.__sottoTest.pending('model_cache_action')")
+    stale = open_confirmation()
+    ui.emit("model-cache-preparing", {"model": "parakeet-ultra", "preparation_id": 41})
+    expect(card).to_contain_text("Подготовка…")
+    ui.queue("list_models", {"error": "Synthetic refresh failure"})
+    stale.click()
+    expect(page.get_by_text("Synthetic refresh failure", exact=False)).to_be_visible()
+    card.locator(".model-card2__more").click()
+    page.get_by_role("menuitem", name="Отменить подготовку").click()
+    assert ui.calls("model_cache_action")[-1]["args"]["preparationId"] == 41
+    ui.settle("model_cache_action", error="CACHE_CANCELLED")
+    expect(card).not_to_contain_text("Подготовка…")
+
+
+def test_cache_error_cancel_and_retry(app, page):
+    ui, card, open_confirmation = cache_preparation_page(app, page)
+    models = ui.state()["models"]
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
+    ui.queue("model_cache_action", {"error": "CACHE_EXPORT"}, {"hold": True})
+    open_confirmation().click()
+    expect(page.get_by_role("alert")).to_contain_text("Не удалось подготовить кэш")
+    ui.queue("list_models", {"hold": True})
+    ui.emit("model-ready")
+    page.wait_for_function("window.__sottoTest.pending('list_models')")
+    open_confirmation().click()
+    # The IPC request is still queued. Cancellation becomes available only
+    # after the native side reserves this model.
+    assert len(ui.calls("model_cache_action")) == 2
+    expect(card).not_to_contain_text("Подготовка…")
+    ui.emit("model-cache-preparing", {"model": model["id"], "preparation_id": 41})
+    expect(card).to_contain_text("Подготовка…")
+    ui.settle("list_models", result=models)
+    card.locator(".model-card2__more").click()
+    expect(page.get_by_role("menuitem", name="Удалить", exact=True)).to_be_disabled()
+    page.get_by_role("menuitem", name="Отменить подготовку").click()
+    assert ui.calls("model_cache_action")[-1]["args"]["preparationId"] == 41
+    ui.queue("list_models", {"hold": True})
+    ui.emit("model-ready")
+    page.wait_for_function("window.__sottoTest.pending('list_models')")
+    ui.settle("model_cache_action", error="CACHE_CANCELLED")
+    expect(card).not_to_contain_text("Подготовка…")
+    # A reply taken during export must not revive the finished operation.
+    model["load_cache"].update(state="preparing", preparation_id=41)
+    ui.settle("list_models", result=models)
+    open_confirmation().click()
+    expect(card).to_contain_text("Кэш")
+    assert [call["args"]["action"] for call in ui.calls("model_cache_action")] == [
+        "prepare",
+        "prepare",
+        "cancel",
+        "prepare",
+    ]
+
+
 def test_no_model_banner_navigates_to_catalog(app, page):
     app(
         models=[

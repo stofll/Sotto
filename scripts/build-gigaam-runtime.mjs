@@ -53,7 +53,11 @@ const cmake = (args) => execFileSync('cmake', args, { stdio: 'inherit', env });
 cmake([
   '-S', source, '-B', build,
   ...(windows ? ['-A', 'x64'] : ['-DCMAKE_POSITION_INDEPENDENT_CODE=ON']),
-  ...(process.platform === 'darwin' ? ['-DCMAKE_OSX_ARCHITECTURES=arm64'] : []),
+  // Match the app minimum. The fork defaults to 10.14, before std::filesystem.
+  ...(process.platform === 'darwin' ? [
+    '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
+  ] : []),
   `-DCMAKE_PROJECT_INCLUDE=${join(crate, 'native/gigaam/target.cmake')}`,
   '-DCMAKE_BUILD_TYPE=Release',
   `-DBUILD_SHARED_LIBS=${windows ? 'ON' : 'OFF'}`,

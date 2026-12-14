@@ -488,6 +488,14 @@ impl AudioRecorder {
             / self.config.sample_rate_target as f64
     }
 
+    /// Copy one bounded window for offline recognition. Neither the detector
+    /// nor the decoder may hold the microphone callback's buffer lock.
+    pub(crate) fn fragment_window(&self, start: usize) -> Option<Vec<f32>> {
+        let end = start.checked_add(crate::vad::FRAGMENT_WINDOW)?;
+        let buffer = self.audio_buffer.try_lock().ok()?;
+        Some(buffer.get(start..end)?.to_vec())
+    }
+
     pub fn has_capture_error(&self) -> bool {
         crate::mutex_recover::lock(&self.capture_error).is_some()
     }
@@ -780,6 +788,23 @@ mod tests {
     fn audio_config_defaults_to_16khz() {
         let cfg = AudioConfig::default();
         assert_eq!(cfg.sample_rate_target, 16000);
+    }
+
+    #[test]
+    fn offline_window_is_bounded_and_never_consumes_the_capture() {
+        let recorder = AudioRecorder::new(AudioConfig::default()).unwrap();
+        let len = crate::vad::FRAGMENT_WINDOW;
+        let mut buffer = recorder.audio_buffer.lock().unwrap();
+        buffer.resize(len + 1, 0.1);
+        buffer[0] = 0.5;
+        buffer[len] = 0.7;
+        assert!(recorder.fragment_window(0).is_none());
+        drop(buffer);
+        let window = recorder.fragment_window(1).unwrap();
+        assert_eq!(window.len(), len);
+        assert_eq!((window[0], window[len - 1]), (0.1, 0.7));
+        assert!(recorder.fragment_window(2).is_none());
+        assert_eq!(recorder.audio_buffer.lock().unwrap()[0], 0.5);
     }
 
     #[test]

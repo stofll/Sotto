@@ -104,21 +104,23 @@ pub(crate) fn start_with_config(
             return;
         }
         let queued_ms = requested.elapsed().as_millis();
+        let restore = crate::begin_capture_restore(&state, session_id, config.as_value());
         let result = native_call(|| state.recorder.start_selected(selected.as_deref()));
         match result {
             Ok(()) => {
+                let ready_ms = requested.elapsed().as_millis();
                 log::info!(
-                    "capture timing: session={session_id} queue_ms={queued_ms} stream_ready_ms={}",
-                    requested.elapsed().as_millis()
+                    "capture timing: session={session_id} queue_ms={queued_ms} stream_ready_ms={ready_ms}"
                 );
                 crate::spawn_level_emitter(&app, Arc::clone(&state.recorder));
                 crate::state::set_app_fsm(&state.app_fsm, AppFsm::Recording);
-                crate::on_recording_started(&app);
+                crate::on_recording_started(&app, restore);
                 app.state::<telemetry::Telemetry>()
                     .begin_usage_session(telemetry::SessionTrigger::Microphone);
                 let _ = app.emit("recording-started", session_id);
             }
             Err(error) => {
+                drop(restore);
                 // A panic may leave a partially opened stream. Teardown stays
                 // on this same worker, before the reservation is released.
                 let _ = native_call(|| state.recorder.stop());
@@ -158,6 +160,7 @@ fn submit_stop(app: &AppHandle, state: &AppState, session_id: u64) -> Result<(),
         return Ok(());
     }
     let requested = Instant::now();
+    state.mark_stop(session_id, requested);
     let worker_app = app.clone();
     let worker_state = state.clone();
     if let Err(error) = state.audio.submit(move || {

@@ -192,6 +192,13 @@ export function install(seed: any = {}) {
       case 'cancel_recording': await emit('whisper-cancelled', args.sessionId); return true;
       case 'pick_audio_file': case 'import_sound_cue': return null;
       case 'set_model': return null;
+      case 'model_cache_action': {
+        const model = state.models.find((m: ModelInfo) => m.id === args.model);
+        if (!model?.load_cache) throw new Error('CACHE_UNSUPPORTED');
+        model.load_cache.state = args.action === 'prepare' ? 'ready' : 'absent';
+        persist();
+        return null;
+      }
       case 'delete_model': state.models.forEach((m: ModelInfo) => { if (m.id === args.model) m.downloaded = false; }); persist(); return null;
       case 'plugin:window|is_maximized': return false;
       case 'plugin:window|is_visible': return seed.window_visible ?? true;
