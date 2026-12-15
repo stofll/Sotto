@@ -144,6 +144,7 @@ def test_native_validation_failure_can_retry_with_the_same_ids(app, page):
     expect(page.get_by_label("что искать", exact=True)).to_have_value("old")
 
 
+@pytest.mark.source_modules
 def test_import_module_failure_keeps_dirty_rules_available_for_export_and_save(
     app, page, pytestconfig
 ):

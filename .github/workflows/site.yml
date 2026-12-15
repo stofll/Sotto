@@ -29,6 +29,10 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'tests/ui/test_site_browser.py'
+      - 'tests/ui/conftest.py'
+      - 'tests/ui/pyproject.toml'
+      - 'tests/ui/uv.lock'
       # Catalog regression tests compare the site with the native manifest.
       # A merged manifest change alone does not alter the deployed page.
       - 'desktop/src-tauri/src/model.rs'
@@ -92,6 +96,32 @@ jobs:
       - run: bun run typecheck
       - run: bun run build
       - run: bun run test
+      - name: Test the built site in Chromium
+        working-directory: .
+        env:
+          SOTTO_SITE_URL: http://127.0.0.1:4173
+          SOTTO_SITE_CHECKS_DIR: ${{ runner.temp }}/site-screenshots
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site-bootstrap"
+          "$RUNNER_TEMP/site-bootstrap/bin/pip" install uv==0.13.5
+          export PATH="$RUNNER_TEMP/site-bootstrap/bin:$PATH"
+          uv sync --locked --project tests/ui --python 3.12
+          uv run --locked --project tests/ui playwright install --with-deps chromium
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory site/dist > "$RUNNER_TEMP/site.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$SOTTO_SITE_URL/" -o /dev/null
+          uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium --strict-ui --junitxml=test-results/site.xml
+      - name: Upload site test report and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: site-browser-results
+          path: |
+            test-results/
+            ${{ runner.temp }}/site-screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
 
   deploy:
     name: Deploy to Cloudflare

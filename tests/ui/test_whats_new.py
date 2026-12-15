@@ -261,6 +261,7 @@ def test_whats_new_internal_failure_is_logged_without_blocking_startup(app, page
     )
 
 
+@pytest.mark.source_modules
 def test_whats_new_renderer_failure_keeps_notes_and_controls(app, page, pytestconfig):
     module_url = (
         "**/assets/ReleaseNotes-*.js"

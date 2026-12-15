@@ -34,7 +34,7 @@ Updates at the same location keep the link working. Sotto remembers a successful
 
 ## Build from source
 
-To build the CLI separately, use the project's [Rust, Node.js, Bun and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
+To build the CLI separately, use the project's [Rust, Bun and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
 
 ```sh
 cd desktop

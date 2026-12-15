@@ -118,11 +118,11 @@ def test_minimum_window_layout(app, page, locale, theme, output_path):
         page.screenshot(path=str(shots / f"{tab}.png"), animations="disabled")
 
 
+@pytest.mark.ui_target(platform="macos")
 def test_page_starts_under_the_macos_title_row(app, page):
     app()
     native = page.locator(".titlebar__native")
-    if native.count() == 0:
-        pytest.skip("only the macOS title bar has a separate native row")
+    expect(native).to_be_visible()
     row = native.bounding_box()
     main = page.get_by_test_id("main-content").bounding_box()
     assert abs(main["y"] - (row["y"] + row["height"])) <= 1
@@ -257,6 +257,7 @@ def test_overlay_forms_and_states(app, page, locale, form, state, output_path):
     ui.emit("recording-started", 1)
     ui.emit("overlay-state", state)
     overlay = page.get_by_test_id("overlay")
+    expect(overlay).to_have_attribute("data-state", state)
     expect(overlay).to_have_attribute("data-layout", layout)
     shell = page.locator(".overlay-shell").bounding_box()
     assert shell["width"] <= page.viewport_size["width"]

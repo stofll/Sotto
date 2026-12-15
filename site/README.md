@@ -64,9 +64,9 @@ The features share one stage on the wallpaper: a glass list on the left and one 
 
 Every window shows something the app actually does, drawn from the app's own names and limits. The models window reads names, engines, languages and sizes from `src/data/product.ts`, the profile window lists the same providers as the models section, and the file window lists the formats from `src/data/capabilities.ts`, which names the app source it mirrors. When the app changes a feature, its window changes with it.
 
-The model section introduces four examples; the full catalog and its filters live in a native disclosure that also works without JavaScript. Privacy details live on the dedicated localized page, linked from the header and footer, with a short answer in the FAQ.
+The model section introduces four examples; the full catalog and its filters live in a native disclosure that also works without JavaScript. Privacy details live on the dedicated localized page, linked from the footer, with a short answer in the FAQ.
 
-For the demonstrations, the app band, keyboard, model filtering, responsive layout and no-JavaScript regression checks, start `bun run dev` or `bun run preview`, set `SOTTO_SITE_URL` to its loopback URL, and run `uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium` from the repository root. Set `SOTTO_SITE_CHECKS_DIR` to a temporary directory for visual review captures. These checks cover both locales, system appearances, phone and desktop widths, and normal and reduced motion. The captures cover both themes.
+The Site workflow serves the production build on loopback and runs the Chromium checks before deployment. For local checks of the demonstrations, the app band, keyboard, model filtering, responsive layout and no-JavaScript behavior, start `bun run dev` or `bun run preview`, set `SOTTO_SITE_URL` to its loopback URL, and run `uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium` from the repository root. Set `SOTTO_SITE_CHECKS_DIR` to a temporary directory for visual review captures. These checks cover both locales, system appearances, phone and desktop widths, and normal and reduced motion. The captures cover both themes.
 
 `src/components/` renders the markup. Sections read their strings through `translationsFor(Astro.currentLocale)` rather than receiving them as props.
 
@@ -110,7 +110,7 @@ The deploy job looks up the latest stable release with the workflow's read-only 
 
 These live in the Cloudflare and GitHub dashboards, not in this repository.
 
-1. Create the Worker once — `bun x wrangler@4.134.0 deploy` from `site/`, or let the first CI run create it.
+1. Create the Worker once — `bun x --bun wrangler@4.134.0 deploy` from `site/`, or let the first CI run create it.
 2. Attach the domain: **Workers & Pages → sotto-site → Settings → Domains & Routes → Add custom domain**. Cloudflare issues the certificate and writes the DNS record itself. `.today` is not in the HSTS preload list, so turn on **SSL/TLS → Edge Certificates → Always Use HTTPS**: without it a first visit over plain HTTP is served as-is, before the `Strict-Transport-Security` header from `_headers` has taken effect.
 3. Add `www` as a second custom domain, then redirect it: **Rules → Redirect Rules**, hostname equals `www.sotto.today`, 301 to `https://sotto.today` with the path preserved. `_redirects` cannot do this — it has no notion of hostnames — so the rule has to live at the zone level.
 4. Create a scoped API token — **My Profile → API Tokens**, template *Edit Cloudflare Workers*, restricted to this account and zone — and store it as the `CLOUDFLARE_API_TOKEN` repository secret, with the account ID as `CLOUDFLARE_ACCOUNT_ID`. Both are read by the `production` environment, which is where the branch protection belongs.

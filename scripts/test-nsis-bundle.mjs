@@ -42,7 +42,7 @@ fn main() {
   `);
   writeFileSync(config, JSON.stringify({
     productName: "Sotto NSIS fixture", identifier: "com.sotto.nsis-fixture",
-    build: { beforeBundleCommand: { script: "node check-target.cjs", cwd: temporary } },
+    build: { beforeBundleCommand: { script: "bun check-target.cjs", cwd: temporary } },
     bundle: { createUpdaterArtifacts: false, resources: [], windows: {
       nsis: { compression: "none", installerHooks: join(installer, "hooks.nsh") },
     } },

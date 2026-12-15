@@ -9,8 +9,8 @@ To run the individual checks, start at the repository root and use the following
 ```bash
 cd desktop
 bun install --frozen-lockfile
-bun x tsgo --noEmit
-bun x tsgo --noEmit -p ../tests/ui/tsconfig.json
+bun x --bun tsgo --noEmit
+bun x --bun tsgo --noEmit -p ../tests/ui/tsconfig.json
 bun run lint
 bun run test
 bun run i18n:check
@@ -39,7 +39,9 @@ CI runs formatting once on Linux and Clippy on Linux, Windows, and macOS so plat
 
 All changes to `main` go through pull requests. Rust CI runs its full checks on PRs and manual dispatches; after a merge, it only prepares native dependencies, builds the frontend, Rust application and test targets, and runs Clippy to warm the shared Cargo cache on all three operating systems. Clippy runs there because its dependency artifacts differ from a build's, and without them every PR re-checks all dependencies. Apart from the Windows setup check, push runs do not execute tests, download speech models, or repeat format and audit checks.
 
-PRs read the Cargo cache; only runs on `main` save it. Pushes and PRs confined to `site/` skip the application checks.
+PRs read the Cargo cache and only runs on `main` save it. Pushes and PRs confined to `site/` skip the application checks.
+
+[The native cache key](../scripts/native-cache-key.mjs) lets CI restore dependencies across Cargo alias edits. Changes to other Cargo settings, the Whisper toolchain, CMake patches or native Whisper inputs invalidate that restore prefix. The cache action still includes the full Cargo configuration in its exact key. Run `bun test ./scripts/native-cache-key.test.mjs` after changing those rules.
 
 A verified version-only push from Prepare Release skips the cache builds because its source checks already populated the cache. Push builds are named `Build shared cache`; PR and preparation checks retain `Build + test`. Release also reuses the successful preparation's UI tests after verifying the version-only diff; missing proof falls back to the ordinary checks.
 
@@ -49,25 +51,25 @@ Run the Python/Playwright suite for UI changes. [Browser UI testing](ui-testing.
 
 ## Release automation
 
-Run `node --test scripts/release-version.test.mjs scripts/check-release-changes.test.mjs scripts/check-prepared-release.test.mjs scripts/check-merged-pull-request.test.mjs` from the repository root when changing version preparation, scheduled release eligibility or reuse of source checks. These tests use temporary Git repositories, metadata copies and simulated GitHub API responses; they do not bump the working copy, push tags, or launch the application. PR CI also runs them and checks version consistency with `sh scripts/check-version.sh`.
+Run `bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs` from the repository root when changing version preparation, scheduled release eligibility or reuse of source checks. These tests use temporary Git repositories, metadata copies and simulated GitHub API responses; they do not bump the working copy, push tags, or launch the application. PR CI also runs them and checks version consistency with `sh scripts/check-version.sh`.
 
 On Windows, run these release tests from Git Bash or put Git for Windows' `bin` directory on `PATH`: the tests invoke `sh` to check version consistency.
 
 Validate workflow edits with `actionlint`. A local pass cannot verify GitHub repository permissions, the release App’s bypass permission, or signed artifact publication; those require a real Prepare Release run after the workflow is merged.
 
-For Windows packaging changes, run `node --test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs` on Windows. Temporary fixtures verify the portable ZIP, native preparation order, cache recovery and failure handling.
+For Windows packaging changes, run `bun test --timeout 30000 ./scripts/build-portable.test.mjs ./scripts/build-windows-installer.test.mjs ./scripts/build-setup.test.mjs ./scripts/finalize-windows-updater.test.mjs` on Windows. Temporary fixtures verify the portable ZIP, native preparation order, cache recovery and failure handling.
 
-Also run `node scripts/test-nsis-bundle.mjs` on Windows. It compiles the production NSIS template with and without an explicit target and checks CLI registration retries, relocation, ownership conflicts and removal. A temporary INI file and a stand-in executable let it exercise these cases, shortcut options and silent update arguments without registering Sotto or changing the user's `PATH`.
+Also run `bun scripts/test-nsis-bundle.mjs` on Windows. It compiles the production NSIS template with and without an explicit target and checks CLI registration retries, relocation, ownership conflicts and removal. A temporary INI file and a stand-in executable let it exercise these cases, shortcut options and silent update arguments without registering Sotto or changing the user's `PATH`.
 
 On macOS, PR CI builds a debug app, checks its nested signature and runs the bundled CLI. Unix tests exercise link creation in temporary directories. See [release checks](RELEASE.md#bundled-command-line) for manual verification on test accounts.
 
-Run `node --test scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks.
+Run `bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks.
 
 ## Prepared speech and real models
 
 Every PR runs deterministic tests without speech downloads, plus an explicitly selected real Whisper CPU smoke test on Windows, macOS and Linux. All three also run the Sherpa smoke test. Linux additionally runs the catalog test with `SOTTO_TEST_CATALOG_MODEL=gigaam-multilingual-v2` to exercise the adapter on public speech. The ignored marker keeps network/model downloads out of an ordinary local `cargo test`; the CI commands explicitly include those tests.
 
-Whisper uses the repository's portable [CPU instruction baseline](RELEASE.md#cpu-instruction-baseline), including in GPU builds. CI cache keys include its configuration. When adopting or changing that baseline in an existing local build directory, run `cargo clean -p whisper-rs-sys` before rebuilding (also `cargo clean --release -p whisper-rs-sys` for release builds): Cargo does not track edits inside the CMake toolchain file. From the repository root, run `node scripts/check-ggml-baseline.mjs desktop/src-tauri/target/debug` to check the compiled debug baseline, or pass the full target directory to check all compiled profiles. Test the benchmark's argument validation with `cargo test --locked --example model_benchmark` from `desktop/src-tauri`.
+Whisper uses the repository's portable [CPU instruction baseline](RELEASE.md#cpu-instruction-baseline), including in GPU builds. CI cache keys include its configuration. When adopting or changing that baseline in an existing local build directory, run `cargo clean -p whisper-rs-sys` before rebuilding (also `cargo clean --release -p whisper-rs-sys` for release builds): Cargo does not track edits inside the CMake toolchain file. From the repository root, run `bun scripts/check-ggml-baseline.mjs desktop/src-tauri/target/debug` to check the compiled debug baseline, or pass the full target directory to check all compiled profiles. Test the benchmark's argument validation with `cargo test --locked --example model_benchmark` from `desktop/src-tauri`.
 
 Reproduce the model tests locally from `desktop/src-tauri` when changing capture, resampling, model loading or inference:
 

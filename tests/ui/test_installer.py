@@ -28,7 +28,9 @@ def setup_server(tmp_path_factory, pytestconfig, browser):
             lambda out: vite_build(out, args, env=env),
         )
         args = ["preview", *args, "--outDir", str(dist)]
-    with _vite_server(work, args, env=env, log_prefix="setup-vite") as url:
+    with _vite_server(
+        work, args, pytestconfig, env=env, log_prefix="setup-vite"
+    ) as url:
         if dev:
             warm_dev_server(browser, url, ["/"])
         yield url

@@ -14,7 +14,7 @@ Open Help → Updates → What's new to read the installed version's release not
 
 ## The application does not build
 
-Use the Rust, Node.js and Bun versions pinned in `rust-toolchain.toml`, `.node-version` and `.bun-version`. Confirm that CMake, LLVM/libclang, and the platform-specific native toolchain are installed.
+Use the Rust and Bun versions pinned in `rust-toolchain.toml` and `.bun-version`. Confirm that CMake, LLVM/libclang, and the platform-specific native toolchain are installed.
 
 Run the frontend and Rust checks separately from their documented working directories in [Development](development.md), which also lists the Windows-specific MSVC, NSIS, WebView2, and `LIBCLANG_PATH` requirements.
 

@@ -41,9 +41,9 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
+          bun-version-file: .bun-version
       - name: Verify tag and refuse published releases
         id: ref
         env:
@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/check-version.sh "$RELEASE_TAG"
-          version=$(node -p "require('./desktop/package.json').version")
+          version=$(bun -p "require('./desktop/package.json').version")
           case "${version%%+*}" in
             *-*) echo 'prerelease=true' >> "$GITHUB_OUTPUT" ;;
             *) echo 'prerelease=false' >> "$GITHUB_OUTPUT" ;;
@@ -70,7 +70,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/check-prepared-release.mjs ]; then
-            node scripts/check-prepared-release.mjs
+            bun scripts/check-prepared-release.mjs
           else
             echo 'prepared=false' >> "$GITHUB_OUTPUT"
           fi
@@ -184,10 +184,15 @@ jobs:
           echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
           echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
 
+      - name: Compute native build cache key
+        id: native-cache
+        shell: bash
+        run: bun scripts/native-cache-key.mjs >> "$GITHUB_OUTPUT"
+
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           workspaces: desktop/src-tauri
-          key: ggml-baseline-${{ hashFiles('.cargo/config.toml', 'scripts/ggml-baseline.cmake', 'scripts/whisper-*.cmake', 'desktop/src-tauri/native/whisper/*') }}
+          key: ${{ steps.native-cache.outputs.key }}
           # A tag's cache can be restored only by that same tag, so a saved
           # copy (about 160 MB per platform and release) serves nothing but a
           # re-run, while it pushes the repository past its cache quota and gets
@@ -478,9 +483,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
+          bun-version-file: .bun-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sotto-linux-x86_64
@@ -507,7 +512,7 @@ jobs:
           gh release download "$RELEASE_TAG" --clobber
           # Both tauri-action matrix jobs have finished writing latest.json.
           # Finalize it here so a later macOS upload cannot restore the old NSIS URL.
-          version=$(node -p "require('../desktop/package.json').version")
+          version=$(bun -p "require('../desktop/package.json').version")
           archive="Sotto-$RELEASE_TAG-windows-x64-fallback.zip"
           fallback="Sotto_${version}_x64-setup.exe"
           members=("$fallback" "$fallback.sig" "Sotto-v${version}-windows-x64-setup.exe.sig")
@@ -520,7 +525,7 @@ jobs:
             for file in "${loose[@]}"; do unzip -p "$archive" "$file" | cmp - "$file"; done
             unzip -n "$archive" "${members[@]}"
           fi
-          node ../scripts/finalize-windows-updater.mjs . "$version" "$GH_REPO"
+          bun ../scripts/finalize-windows-updater.mjs . "$version" "$GH_REPO"
           gh release upload "$RELEASE_TAG" latest.json --clobber
           if (( ${#loose[@]} == ${#members[@]} )); then
             zip -MM "../$archive" "${members[@]}"

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'bun:test';
 import { initVoice } from '../src/scripts/voice.ts';
 
 test('voice animation draws only visible canvases and repaints on entry or paused resize', () => {

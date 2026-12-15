@@ -7,10 +7,13 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-pytestmark = pytest.mark.skipif(
-    "SOTTO_SITE_URL" not in os.environ,
-    reason="set SOTTO_SITE_URL to a running local website",
-)
+
+@pytest.fixture(scope="module", autouse=True)
+def require_site():
+    if not os.environ.get("SOTTO_SITE_URL"):
+        pytest.fail(
+            "Set SOTTO_SITE_URL to a running local website (see site/README.md)"
+        )
 
 
 FEATURES = ["voice", "cleanup", "models", "profile", "history", "file"]
@@ -108,7 +111,8 @@ def test_layout_features_and_catalog(browser, locale, width, appearance):
     page.locator('[data-filter="all"]').click()
     page.locator("[data-streaming-filter]").click()
     expect(page.locator(".model-card:visible")).to_have_count(total)
-    expect(page.locator('.desktop-nav a[href$="/privacy/"]')).to_have_count(1)
+    privacy = "/ru/privacy/" if locale == "ru" else "/privacy/"
+    expect(page.locator(f'footer a[href="{privacy}"]')).to_be_visible()
     page.locator(".faq-item summary").first.click()
     answer = page.locator(".faq-item p").first
     assert (
@@ -271,10 +275,12 @@ def test_features_walk_until_the_reader_picks_one(browser):
     bars = caps.locator('[data-cap="voice"] [data-ov-bar]')
     heights = "els => els.map((el) => el.style.height).join()"
     before = bars.evaluate_all(heights)
-    page.clock.run_for(400)
-    assert bars.evaluate_all(heights) != before
-    page.clock.run_for(5000)
-    expect(page.locator("#cap-tab-cleanup")).to_have_attribute("aria-selected", "true")
+    # The observer that starts animation runs independently of the fake clock.
+    run_until(page, lambda: bars.evaluate_all(heights) != before, limit=3000)
+    cleanup = page.locator("#cap-tab-cleanup")
+    run_until(
+        page, lambda: cleanup.get_attribute("aria-selected") == "true", limit=6000
+    )
 
     page.locator("#cap-tab-history").click()
     page.clock.run_for(12000)

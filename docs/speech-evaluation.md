@@ -115,11 +115,11 @@ Retain actual spoken restarts in ASR references even when the user requests thei
 
 The annotation page shows a playable recording, the full Ultra transcript with disputed spans, selectable alternatives and free corrections. Keep batches small. Previously selected chat answers may be loaded as drafts; they do not approve the surrounding words. The reviewer saves each complete recording after listening, or saves only resolved fragments when some speech remains unclear. Verbatim repeats stay in the ASR target; a later clean-text review can approve removing them.
 
-Build the separate page with the repository's Bun and Node versions and already installed desktop dependencies, from `desktop/`:
+Build the separate page with the repository's Bun version and already installed desktop dependencies, from `desktop/`:
 
 ```powershell
-bun x tsc -p ../scripts/speech_eval_web/tsconfig.json
-bun x vite build --config ../scripts/speech_eval_web/vite.config.mjs --configLoader native
+bun x --bun tsc -p ../scripts/speech_eval_web/tsconfig.json
+bun x --bun vite build --config ../scripts/speech_eval_web/vite.config.mjs --configLoader native
 Push-Location ../scripts/speech_eval_web
 ../../desktop/node_modules/.bin/oxlint -c ../../desktop/.oxlintrc.json src.tsx i18n.ts
 Pop-Location

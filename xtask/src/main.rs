@@ -159,11 +159,18 @@ fn run_parallel_check(root: &Path) -> Result<(), String> {
         let handles = vec![
             scope.spawn(|| {
                 let t0 = Instant::now();
-                let res = run_bun_captured(&desktop, &["x", "tsgo", "--noEmit"])
+                let res = run_bun_captured(&desktop, &["x", "--bun", "tsgo", "--noEmit"])
                     .and_then(|_| {
                         run_bun_captured(
                             &desktop,
-                            &["x", "tsgo", "--noEmit", "-p", "../tests/ui/tsconfig.json"],
+                            &[
+                                "x",
+                                "--bun",
+                                "tsgo",
+                                "--noEmit",
+                                "-p",
+                                "../tests/ui/tsconfig.json",
+                            ],
                         )
                     })
                     .map(|_| ());
@@ -175,7 +182,7 @@ fn run_parallel_check(root: &Path) -> Result<(), String> {
             }),
             scope.spawn(|| {
                 let t0 = Instant::now();
-                let res = run_bun_captured(&desktop, &["x", "vite", "build"])
+                let res = run_bun_captured(&desktop, &["x", "--bun", "vite", "build"])
                     .and_then(|_| check_bundle_size_captured(root, false).map(|_| ()));
                 TaskResult {
                     name: "vite + bundle",
@@ -261,11 +268,18 @@ fn run_all_checks(root: &Path) -> Result<(), String> {
         let handles = vec![
             scope.spawn(|| {
                 let t0 = Instant::now();
-                let res = run_bun_captured(&desktop, &["x", "tsgo", "--noEmit"])
+                let res = run_bun_captured(&desktop, &["x", "--bun", "tsgo", "--noEmit"])
                     .and_then(|_| {
                         run_bun_captured(
                             &desktop,
-                            &["x", "tsgo", "--noEmit", "-p", "../tests/ui/tsconfig.json"],
+                            &[
+                                "x",
+                                "--bun",
+                                "tsgo",
+                                "--noEmit",
+                                "-p",
+                                "../tests/ui/tsconfig.json",
+                            ],
                         )
                     })
                     .map(|_| ());
@@ -277,7 +291,7 @@ fn run_all_checks(root: &Path) -> Result<(), String> {
             }),
             scope.spawn(|| {
                 let t0 = Instant::now();
-                let res = run_bun_captured(&desktop, &["x", "vite", "build"])
+                let res = run_bun_captured(&desktop, &["x", "--bun", "vite", "build"])
                     .and_then(|_| check_bundle_size_captured(root, false).map(|_| ()));
                 TaskResult {
                     name: "vite + bundle",
@@ -289,7 +303,14 @@ fn run_all_checks(root: &Path) -> Result<(), String> {
                 let t0 = Instant::now();
                 let res = run_bun_captured(
                     &desktop,
-                    &["x", "vite", "build", "--config", "vite.setup.config.ts"],
+                    &[
+                        "x",
+                        "--bun",
+                        "vite",
+                        "build",
+                        "--config",
+                        "vite.setup.config.ts",
+                    ],
                 )
                 .and_then(|_| check_bundle_size_captured(root, true).map(|_| ()));
                 TaskResult {
@@ -418,12 +439,9 @@ fn run_scripts_tests_quiet(root: &Path) -> Result<(), String> {
             .map(|file| {
                 scope.spawn(move || {
                     let path_str = file.to_string_lossy().to_string();
-                    run_bun_captured(
-                        root,
-                        &["test", "--concurrent", "--timeout", "30000", &path_str],
-                    )
-                    .err()
-                    .map(|e| format!("{}: {e}", file.display()))
+                    run_bun_captured(root, &["test", "--timeout", "30000", &path_str])
+                        .err()
+                        .map(|e| format!("{}: {e}", file.display()))
                 })
             })
             .collect();
@@ -470,11 +488,8 @@ fn run_scripts_tests(root: &Path) -> Result<(), String> {
                         .to_string_lossy()
                         .to_string();
                     let path_str = file.to_string_lossy().to_string();
-                    let res = run_bun_captured(
-                        root,
-                        &["test", "--concurrent", "--timeout", "30000", &path_str],
-                    )
-                    .map(|_| ());
+                    let res = run_bun_captured(root, &["test", "--timeout", "30000", &path_str])
+                        .map(|_| ());
                     (label, t0.elapsed(), res)
                 })
             })

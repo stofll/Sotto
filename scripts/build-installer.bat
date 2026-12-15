@@ -56,7 +56,7 @@ if not defined SOTTO_SIGNING_PASSWORD_EXPORTED (
 )
 if not exist "%TAURI_SIGNING_PRIVATE_KEY_PATH%" (
     echo [build-installer] signing key not found: %TAURI_SIGNING_PRIVATE_KEY_PATH%
-    echo [build-installer] regenerate from desktop/: bun x tauri signer generate -w %%USERPROFILE%%\.tauri\sotto.key
+    echo [build-installer] regenerate from desktop/: bun x --bun tauri signer generate -w %%USERPROFILE%%\.tauri\sotto.key
     exit /b 1
 )
 

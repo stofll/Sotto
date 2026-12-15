@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 
 const checker = fileURLToPath(new URL('./check-ggml-baseline.mjs', import.meta.url));
 const toolchain = fileURLToPath(new URL('./ggml-baseline.cmake', import.meta.url));
@@ -12,9 +12,9 @@ const check = (root) => spawnSync(process.execPath, [checker, root], { encoding:
 // The flags cmake-rs passes for the Visual Studio generator: cc's, without /O.
 const stripped = '-nologo -MD -Brepro -W0';
 
-test('CMake replaces stale native flags and the checker rejects incompatible artifacts', (t) => {
+test('CMake replaces stale native flags and the checker rejects incompatible artifacts', () => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-baseline-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source');
   const target = join(root, 'target');
   // Exercise an explicit Cargo target triple as used by release builds.
@@ -53,9 +53,9 @@ test('CMake replaces stale native flags and the checker rejects incompatible art
   }
 });
 
-test('Visual Studio builds keep optimisation flags that cmake-rs strips', (t) => {
+test('Visual Studio builds keep optimisation flags that cmake-rs strips', () => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-baseline-msvc-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source');
   const build = join(root, 'target', 'release', 'build', 'whisper-rs-sys-test', 'out', 'build');
   mkdirSync(source, { recursive: true });
@@ -84,9 +84,9 @@ test('Visual Studio builds keep optimisation flags that cmake-rs strips', (t) =>
   assert.match(invalid.stderr, /expected \/O2 in CMAKE_C_FLAGS_RELEASE/);
 });
 
-test('unknown Whisper, CPU and Vulkan revisions keep the original build inputs', (t) => {
+test('unknown Whisper, CPU and Vulkan revisions keep the original build inputs', () => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-whisper-source-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const build = join(root, 'build');
   writeFileSync(join(root, 'whisper.cpp'), '// unrecognized revision\n');
   writeFileSync(join(root, 'ggml-vulkan.cpp'), '// unrecognized Vulkan revision\n');
@@ -113,9 +113,9 @@ test('unknown Whisper, CPU and Vulkan revisions keep the original build inputs',
   assert.equal(readFileSync(join(build, 'cpu.txt'), 'utf8'), cpuInputs.join(';'));
 });
 
-test('missing build artifacts cannot silently pass', (t) => {
+test('missing build artifacts cannot silently pass', () => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-baseline-empty-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const result = check(root);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /No compiled Whisper CMake cache found/);

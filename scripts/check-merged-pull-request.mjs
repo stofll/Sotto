@@ -12,7 +12,9 @@ export const REQUIRED_JOBS = {
     'Static gate — no sidecar_invoke / Python runtime', ...RUST_BUILDS,
   ],
   'ui-tests.yml': [
-    ...['production', 'dev'].flatMap((mode) => ['chromium', 'webkit'].map((browser) => `browser-tests (${mode}, ${browser})`)),
+    'browser-tests (production, chromium, all)',
+    ...['production, webkit', 'dev, chromium', 'dev, webkit'].flatMap((pair) =>
+      [1, 2].map((shard) => `browser-tests (${pair}, ${shard})`)),
     'browser-ui',
   ],
 };

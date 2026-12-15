@@ -9,8 +9,9 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from fnmatch import fnmatch
+from functools import cache
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -21,24 +22,111 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 ROOT = Path(__file__).resolve().parents[2]
 
+UI_TARGETS = {
+    "mode": ("production", "dev"),
+    "platform": ("windows", "macos"),
+    "exclude_browser": ("chromium", "webkit"),
+}
+
+# These suites have dedicated commands. Explicit file paths still collect them.
+collect_ignore = [
+    "test_readme_overlay_demo.py",
+    "test_readme_screenshots.py",
+    "test_site_browser.py",
+]
+
 
 def pytest_addoption(parser):
     parser.addoption(
+        "--strict-ui",
+        action="store_true",
+        help="Fail on skips other than declared browser, platform or build exclusions.",
+    )
+    parser.addoption(
+        "--ui-shard",
+        choices=["all", "1", "2"],
+        default="all",
+        help="Run the full selection or one of its two complementary halves.",
+    )
+    parser.addoption(
         "--ui-mode",
-        choices=["production", "dev"],
+        choices=UI_TARGETS["mode"],
         default="production",
         help="Test a fresh release build (default) or Vite's development server.",
     )
     parser.addoption(
+        "--ui-bundled",
+        action="store_true",
+        help="Bundle application modules in dev, except when testing source requests.",
+    )
+    parser.addoption(
         "--ui-build-platform",
-        choices=["windows", "macos"],
+        choices=UI_TARGETS["platform"],
         default="windows",
         help="Tauri frontend target platform for the build or dev server; "
         "does not emulate native OS behavior.",
     )
 
 
+class _OtherTarget(pytest.skip.Exception):
+    """The test belongs to a different cell of the browser matrix."""
+
+
+def pytest_runtest_setup(item):
+    target = item.get_closest_marker("ui_target")
+    if target is None:
+        return
+    # A typo or contradictory filters could otherwise skip every CI configuration.
+    if target.args or len(target.kwargs) != 1:
+        pytest.fail("Specify one ui_target condition")
+    ((key, value),) = target.kwargs.items()
+    if value not in UI_TARGETS.get(key, ()):
+        pytest.fail(f"Invalid ui_target: {key}={value}")
+    if key == "exclude_browser":
+        if item.callspec.params["browser_name"] == value:
+            raise _OtherTarget(f"Unsupported by Playwright {value}")
+    else:
+        option = "--ui-mode" if key == "mode" else "--ui-build-platform"
+        if item.config.getoption(option) != value:
+            raise _OtherTarget(f"Requires {key} {value}")
+
+
+def reject_skip(report, config):
+    if report.skipped and config.getoption("--strict-ui"):
+        report.outcome = "failed"
+        report.longrepr = f"Unexpected UI skip: {report.longrepr}"
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if not (call.excinfo and isinstance(call.excinfo.value, _OtherTarget)):
+        reject_skip(report, item.config)
+    return report
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    report = yield
+    reject_skip(report, collector.config)
+    return report
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    shard = config.getoption("--ui-shard")
+    if shard == "all":
+        return
+    # Adjacent cases usually share the same expensive browser interaction.
+    # Stripe those cases across runners, then let xdist group each half by file.
+    start = int(shard) - 1
+    config.hook.pytest_deselected(items=items[1 - start :: 2])
+    items[:] = items[start::2]
+
+
 def pytest_configure(config):
+    if config.getoption("--ui-bundled") and config.getoption("--ui-mode") != "dev":
+        raise pytest.UsageError("--ui-bundled requires --ui-mode dev")
     worker = getattr(config, "workerinput", None)
     if worker is not None:
         # pytest-playwright clears --output at session start; each worker needs
@@ -114,7 +202,7 @@ def shared_build(tmp_path_factory, name, build):
 
 def vite_build(out, args=(), env=None):
     subprocess.run(
-        ["node", "node_modules/vite/bin/vite.js", "build", *args, "--outDir", str(out)],
+        ["bun", "node_modules/vite/bin/vite.js", "build", *args, "--outDir", str(out)],
         cwd=ROOT / "desktop",
         env=env,
         check=True,
@@ -132,12 +220,15 @@ def build_env(pytestconfig=None):
 
 
 @contextmanager
-def _vite_server(work, args, *, env=None, log_prefix="vite"):
+def _vite_server(work, args, pytestconfig, *, env=None, log_prefix="vite"):
     env = dict(os.environ if env is None else env)
     # Dev servers sharing a dependency cache, with each other or with a running
     # `bun run dev`, swap optimized dependencies under one another (504s). Keep one
     # per worker between runs: a cold cache can outlast the first page load.
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    shard = pytestconfig.getoption("--ui-shard")
+    if shard != "all":
+        worker = f"{worker}-shard{shard}"
     env["SOTTO_VITE_CACHE_DIR"] = str(
         ROOT / "desktop/node_modules" / f".vite-tests-{log_prefix}-{worker}"
     )
@@ -148,7 +239,7 @@ def _vite_server(work, args, *, env=None, log_prefix="vite"):
         with (work / f"{log_prefix}-{port}.log").open("w+") as log:
             process = subprocess.Popen(
                 [
-                    "node",
+                    "bun",
                     "node_modules/vite/bin/vite.js",
                     *args,
                     "--host",
@@ -192,32 +283,59 @@ def warm_dev_server(browser, url, entries, init_script=None):
 
 
 @pytest.fixture(scope="session")
-def ui_server(tmp_path_factory, pytestconfig, browser):
+def ui_servers(tmp_path_factory, pytestconfig, browser):
     work = tmp_path_factory.mktemp("sotto-ui")
     harness = work / "harness.js"
     subprocess.run(
-        ["node", str(ROOT / "tests/ui/harness/build.mjs"), str(harness)], check=True
+        ["bun", str(ROOT / "tests/ui/harness/build.mjs"), str(harness)], check=True
     )
-    server_args = []
+    script = harness.read_text(encoding="utf-8")
     dev = pytestconfig.getoption("--ui-mode") == "dev"
-    # `tauri dev` also sets the platform, so both modes see the same target.
     env = build_env(pytestconfig)
-    if not dev:
-        dist = shared_build(
-            tmp_path_factory, "sotto-ui-dist", lambda out: vite_build(out, env=env)
-        )
-        server_args = ["preview", "--outDir", str(dist)]
-    # A probed port can be taken before Vite binds it; the shared server
-    # helper retries both application and setup previews on a fresh port.
-    with _vite_server(work, server_args, env=env) as url:
-        if dev:
-            warm_dev_server(
-                browser,
-                url,
-                ["/", "/overlay.html"],
-                harness.read_text() + "\nSottoHarness.install({});",
+    with ExitStack() as servers:
+        # Keep the mock and servers warm. Each test still gets its own document,
+        # browser context and React root with an independent IPC seed.
+        @cache
+        def start(bundled):
+            args = []
+            if not dev:
+                dist = shared_build(
+                    tmp_path_factory,
+                    "sotto-ui-dist",
+                    lambda out: vite_build(out, env=env),
+                )
+                args = ["preview", "--outDir", str(dist)]
+            elif bundled:
+                args = [
+                    "--config",
+                    "../tests/ui/vite.bundled.mjs",
+                    "--configLoader",
+                    "native",
+                ]
+            prefix = "bundled-vite" if bundled else "vite"
+            url = servers.enter_context(
+                _vite_server(work, args, pytestconfig, env=env, log_prefix=prefix)
             )
-        yield url, harness.read_text()
+            if dev:
+                warm_dev_server(
+                    browser,
+                    url,
+                    ["/", "/overlay.html"],
+                    script + "\nSottoHarness.install({});",
+                )
+            return url, script
+
+        yield start
+
+
+@pytest.fixture
+def ui_server(request, pytestconfig, ui_servers):
+    # Bundled dev may inline a lazy chunk after the first request. Network
+    # failure tests need the original module URL on every navigation.
+    bundled = pytestconfig.getoption("--ui-bundled")
+    if request.node.get_closest_marker("source_modules"):
+        bundled = False
+    return ui_servers(bundled)
 
 
 @pytest.fixture
@@ -404,7 +522,10 @@ def app(page, ui_server, pytestconfig, monkeypatch, browser_name):
             external.append(request_route.request.url)
             request_route.abort()
 
-    page.route("**/*", route)
+    # Let the driver pass local Vite imports through without a Python round trip.
+    # Production documents still need CSP injection. Both modes block other origins.
+    pattern = "**/*" if production else re.compile(rf"^(?!{re.escape(url)}/)")
+    page.route(pattern, route)
 
     opened = []
 

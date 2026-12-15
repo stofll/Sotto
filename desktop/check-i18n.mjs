@@ -5,8 +5,8 @@
 // silently breaks the link to the translation, and without a check that surfaces
 // for the user rather than in CI.
 //
-//   node check-i18n.mjs          — report, non-zero exit when any are missing
-//   node check-i18n.mjs --keys   — rewrite src/i18n/keys.json
+//   bun check-i18n.mjs          — report, non-zero exit when any are missing
+//   bun check-i18n.mjs --keys   — rewrite src/i18n/keys.json
 import ts from "typescript";
 import fs from "node:fs";
 import path from "node:path";

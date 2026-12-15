@@ -12,7 +12,7 @@ On a fresh installation the default is the current user's Local AppData folder f
 
 ## Development and preview
 
-Install frontend dependencies using the pinned Node and Bun versions in [Development](development.md). From desktop/:
+Install frontend dependencies using the pinned Bun version in [Development](development.md). From desktop/:
 
 ```powershell
 bun run setup:dev
@@ -73,13 +73,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 
 # From the repository root
-node --test scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
-node scripts/test-nsis-bundle.mjs
+bun test --timeout 30000 ./scripts/build-setup.test.mjs ./scripts/finalize-windows-updater.test.mjs
+bun scripts/test-nsis-bundle.mjs
 uv run --locked --project tests/ui pytest tests/ui/test_installer.py --browser chromium
 ```
 
 The UI tests use synthetic IPC and isolated browser profiles, including retry after a competing installation. Rust tests cover state transitions, duplicate requests, directory validation, payload integrity and cross-process installation locking with release on process exit; they do not install the application.
 
-On Windows, scripts/test-setup-options.py --makensis <path-to-makensis.exe> --utils <path-to-generated-utils.nsh> compiles a harmless NSIS fixture using the production shortcut functions and the pinned Tauri bundler's generated helpers. It runs the ignored native_nsis_options Rust test through the real command invocation, checks paths with spaces and Cyrillic, all four shortcut combinations, opt-outs on reinstall, preservation of unrelated shortcuts, standard defaults, invalid flags and silent updater invocation with restart arguments. `node scripts/test-nsis-bundle.mjs` first compiles the full production template with the pinned Tauri bundler around an inert executable, then runs that fixture test. All files and shortcuts are confined to temporary directories; no application registration is written.
+On Windows, scripts/test-setup-options.py --makensis <path-to-makensis.exe> --utils <path-to-generated-utils.nsh> compiles a harmless NSIS fixture using the production shortcut functions and the pinned Tauri bundler's generated helpers. It runs the ignored native_nsis_options Rust test through the real command invocation, checks paths with spaces and Cyrillic, all four shortcut combinations, opt-outs on reinstall, preservation of unrelated shortcuts, standard defaults, invalid flags and silent updater invocation with restart arguments. `bun scripts/test-nsis-bundle.mjs` first compiles the full production template with the pinned Tauri bundler around an inert executable, then runs that fixture test. All files and shortcuts are confined to temporary directories; no application registration is written.
 
 Before publishing a release, verify a real fresh installation, reinstall, previous-version update, previous-name migration, no-WebView2 fallback, offline failure, running-app handling and uninstall on isolated Windows 10/11 machines. Confirm user data survives and both Whisper and Sherpa load from the installed package.

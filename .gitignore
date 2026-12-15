@@ -13,7 +13,7 @@ ENV/
 .mypy_cache/
 .ruff_cache/
 
-# --- Node.js / Tauri frontend ---
+# --- Bun / Tauri frontend ---
 node_modules/
 dist/
 .vite/

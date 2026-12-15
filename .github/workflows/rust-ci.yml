@@ -83,10 +83,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: github.event_name == 'push'
         with:
-          node-version-file: .node-version
+          bun-version-file: .bun-version
 
       - name: Check release preparation
         if: github.event_name == 'push'
@@ -94,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BASE: ${{ github.event.before }}
-        run: node scripts/check-prepared-release.mjs
+        run: bun scripts/check-prepared-release.mjs
 
       # PR filtering needs only the API; release pushes need their committed
       # diff to prove the entire push contains only a version bump.
@@ -146,7 +146,7 @@ jobs:
   # ---------------------------------------------------------------
   # Formatting only. Clippy moved into build-test, where it already ran for
   # Windows and macOS. Keeping the Linux pass here meant standing up a whole
-  # second environment — apt dependencies, Node, Bun, a `bun run build` for
+  # second environment — apt dependencies, Bun, a `bun run build` for
   # `generate_context!()` and a cargo cache of its own — all of which
   # build-test builds for ubuntu anyway. Do not move clippy back here.
   #
@@ -234,6 +234,18 @@ jobs:
             libxdo-dev \
             libxkbcommon-dev
 
+      - name: Setup Bun
+        if: needs.changes.outputs.app != 'false'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Compute native build cache key
+        id: native-cache
+        if: needs.changes.outputs.app != 'false'
+        shell: bash
+        run: bun scripts/native-cache-key.mjs >> "$GITHUB_OUTPUT"
+
       - name: Cache cargo registry & target
         if: needs.changes.outputs.app != 'false'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
@@ -246,7 +258,7 @@ jobs:
           workspaces: |
             desktop/src-tauri -> target
             desktop/setup/src-tauri -> target
-          key: ggml-baseline-${{ hashFiles('.cargo/config.toml', 'scripts/ggml-baseline.cmake', 'scripts/whisper-*.cmake', 'desktop/src-tauri/native/whisper/*') }}
+          key: ${{ steps.native-cache.outputs.key }}
           cache-on-failure: false
           # Only main writes (a Prepare Release call runs on main too and saves
           # under the same key); see the note on the triggers above. A pull
@@ -265,12 +277,6 @@ jobs:
         if: needs.changes.outputs.app != 'false'
         shell: bash
         run: echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
-
-      - name: Setup Bun
-        if: needs.changes.outputs.app != 'false'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: .bun-version
 
       - name: Test xtask
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
@@ -302,7 +308,7 @@ jobs:
 
       - name: Windows packaging regressions
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
-        run: bun test --timeout 30000 scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
+        run: bun test --timeout 30000 ./scripts/build-portable.test.mjs ./scripts/build-windows-installer.test.mjs ./scripts/build-setup.test.mjs ./scripts/finalize-windows-updater.test.mjs
 
       - name: Compile Windows installer and test native options
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
@@ -374,7 +380,7 @@ jobs:
 
       # Clippy on all three operating systems, Linux included. The Linux pass
       # used to live in a separate lint job that stood up its own environment
-      # for it — apt dependencies, Node, Bun, a frontend build and its own
+      # for it — apt dependencies, Bun, a frontend build and its own
       # cargo cache — even though this job builds exactly that for ubuntu
       # anyway.
       #
@@ -416,7 +422,7 @@ jobs:
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         working-directory: desktop
         run: |
-          bun x tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          bun x --bun tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
           app=src-tauri/target/debug/bundle/macos/Sotto.app
           codesign --verify --deep --strict "$app"
           "$app/Contents/Helpers/sotto" --version
@@ -491,13 +497,22 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      # Hosted runners include Node even when setup-node is absent. Catch CLI
+      # shebangs that would otherwise silently fall back to that installation.
+      - name: Reject system Node in frontend checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-node"
+          printf '%s\n' '#!/bin/sh' 'echo "Unexpected system Node invocation: $1" >&2' 'exit 1' > "$RUNNER_TEMP/no-node/node"
+          chmod +x "$RUNNER_TEMP/no-node/node"
+          echo "$RUNNER_TEMP/no-node" >> "$GITHUB_PATH"
+
       - name: Install
         working-directory: desktop
         run: bun install --frozen-lockfile
 
       - name: Typecheck
         working-directory: desktop
-        run: bun x tsgo --noEmit
+        run: bun x --bun tsgo --noEmit
 
       - name: Lint (rules of hooks)
         working-directory: desktop
@@ -509,7 +524,7 @@ jobs:
       # only when a UI test fails and the cause is no longer visible.
       - name: Typecheck UI test harness
         working-directory: desktop
-        run: bun x tsgo --noEmit -p ../tests/ui/tsconfig.json
+        run: bun x --bun tsgo --noEmit -p ../tests/ui/tsconfig.json
 
       - name: Translation coverage
         working-directory: desktop
@@ -550,19 +565,19 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
+          bun-version-file: .bun-version
 
       - name: Release version regression tests
-        run: node --test scripts/release-version.test.mjs scripts/check-release-changes.test.mjs scripts/check-prepared-release.test.mjs scripts/check-merged-pull-request.test.mjs
+        run: bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs
 
       - name: CPU baseline regression tests
-        run: node --test scripts/check-ggml-baseline.test.mjs
+        run: bun test --timeout 30000 ./scripts/check-ggml-baseline.test.mjs ./scripts/native-cache-key.test.mjs
 
       - name: Native dependency inventory regressions
-        run: node --test scripts/generate-native-inventory.test.mjs
+        run: bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs
 
       - name: Speech evaluation tool regressions
         run: python3 -m unittest discover -s scripts -p '*speech_eval*.py'

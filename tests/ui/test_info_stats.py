@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from variants import variants
 
 
 def heatmap_rgba(page):
@@ -216,16 +217,21 @@ def test_stats_periods_and_refresh(app, page):
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize(
-    "accent",
-    ["#ffffff", "#000000", "#f2e14a", "#102040", "#ff00ff", "#e68a3d", "#3463d8"],
-)
 def test_heatmap_levels_remain_distinct_for_interface_colors(
-    app, page, theme, accent, output_path
+    app, page, theme, output_path
 ):
     today = datetime.now().astimezone().date()
+    accents = [
+        "#ffffff",
+        "#000000",
+        "#f2e14a",
+        "#102040",
+        "#ff00ff",
+        "#e68a3d",
+        "#3463d8",
+    ]
     ui = app(
-        config={"theme": theme, "ui_accent": accent},
+        config={"theme": theme, "ui_accent": accents[0]},
         stats={
             "daily_history": [
                 {
@@ -237,8 +243,28 @@ def test_heatmap_levels_remain_distinct_for_interface_colors(
         },
     )
     region = ui.nav("stats")
-    cells = region.locator(".heatmap-cell")
-    expect(cells).to_have_count(84)
+    config = ui.state()["config"]
+    with variants(output_path) as check:
+        for accent in accents:
+            with check(accent):
+                if accent != accents[0]:
+                    ui.emit("config-updated", {**config, "ui_accent": accent})
+                expect(page.locator("html")).to_have_css("--accent", accent)
+                expect(region.locator(".heatmap-cell")).to_have_count(84)
+                check_heatmap_contrast(page, theme, accent)
+                if (theme, accent) in {
+                    ("light", "#ffffff"),
+                    ("dark", "#000000"),
+                    ("light", "#f2e14a"),
+                    ("dark", "#102040"),
+                }:
+                    region.locator(".stats-bottom .chart-card").first.screenshot(
+                        path=str(Path(output_path) / f"heatmap-{accent[1:]}.png"),
+                        animations="disabled",
+                    )
+
+
+def check_heatmap_contrast(page, theme, accent):
     colors = heatmap_rgba(page)
     assert all(color[3] == 255 for color in colors)
     ratios = [contrast(colors[0], color) for color in colors[1:]]
@@ -250,16 +276,6 @@ def test_heatmap_levels_remain_distinct_for_interface_colors(
         colors,
         ratios,
     )
-    if (theme, accent) in {
-        ("light", "#ffffff"),
-        ("dark", "#000000"),
-        ("light", "#f2e14a"),
-        ("dark", "#102040"),
-    }:
-        Path(output_path).mkdir(parents=True, exist_ok=True)
-        region.locator(".stats-bottom .chart-card").first.screenshot(
-            path=str(Path(output_path) / "heatmap-extreme.png"), animations="disabled"
-        )
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

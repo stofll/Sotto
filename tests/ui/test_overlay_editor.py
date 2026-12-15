@@ -257,6 +257,7 @@ def test_captions_long_error_keeps_close_inside_window(
         ("OverlayRing", {"shell": "ring", "slots": {"hole": "timer"}}),
     ],
 )
+@pytest.mark.source_modules
 def test_recipe_module_failure_keeps_cancel_available(
     app, page, pytestconfig, module, recipe
 ):

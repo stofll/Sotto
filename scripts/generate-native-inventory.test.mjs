@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import { test } from 'bun:test';
 import { nativeInventory } from './generate-native-inventory.mjs';
 
 const cargo = readFileSync(new URL('../desktop/src-tauri/Cargo.lock', import.meta.url), 'utf8');

@@ -3,21 +3,12 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 from readme_models import catalog
+from variants import variants
 
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "parakeet-ultra",
-        "gigaam-multilingual",
-        "gigaam-multilingual-large",
-        "gigaam-multilingual-v2",
-        "qwen3-asr-0.6b",
-    ],
-)
 def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
-    app, page, locale, model_id
+    app, page, locale, output_path
 ):
     models, _ = catalog()
     for model in models:
@@ -28,16 +19,31 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
         models=models,
     )
     ui.nav("models")
-    card = page.get_by_test_id(f"model-{model_id}")
-    card.focus()
-    expect(card).to_be_focused()
-    card.press("Enter")
-    page.get_by_role("dialog").get_by_role(
-        "button", name="Выбрать" if locale == "ru" else "Use", exact=True
-    ).click()
-    ui.saved("model", model_id)
-    expect(card).to_have_attribute("aria-pressed", "true")
-    assert ui.state()["config"]["language"] == "ru"
+
+    def select(model_id):
+        card = page.get_by_test_id(f"model-{model_id}")
+        card.focus()
+        expect(card).to_be_focused()
+        card.press("Enter")
+        page.get_by_role("dialog").get_by_role(
+            "button", name="Выбрать" if locale == "ru" else "Use", exact=True
+        ).click()
+        ui.saved("model", model_id)
+        expect(card).to_have_attribute("aria-pressed", "true")
+        assert ui.state()["config"]["language"] == "ru"
+
+    with variants(output_path) as check:
+        for model_id in [
+            "parakeet-ultra",
+            "gigaam-multilingual",
+            "gigaam-multilingual-large",
+            "gigaam-multilingual-v2",
+            "qwen3-asr-0.6b",
+        ]:
+            with check(model_id):
+                select(model_id)
+                # Restore the original selection through the same keyboard flow.
+                select("gigaam-v3")
 
 
 def test_unknown_speed_uses_hatching(app, page):
@@ -102,31 +108,55 @@ def test_delete_model_updates_catalog(app, page):
     expect(page.get_by_role("dialog", name="Скачать модель?")).to_be_visible()
 
 
+CACHE_BYTES = {
+    "gigaam-multilingual-v2": 787823851,
+    "nemotron-streaming": 657601403,
+    "zipformer-ru": 70876638,
+    "zipformer-ru-streaming": 26214060,
+    "parakeet-ultra": 612266760,
+    "parakeet-streaming-en": 654046391,
+    "qwen3-asr-0.6b": 755914231,
+}
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("locale", ["ru", "en"])
-@pytest.mark.parametrize(
-    "model_id,cache_bytes",
-    [
-        ("gigaam-multilingual-v2", 787823851),
-        ("nemotron-streaming", 657601403),
-        ("zipformer-ru", 70876638),
-        ("zipformer-ru-streaming", 26214060),
-        ("parakeet-ultra", 612266760),
-        ("parakeet-streaming-en", 654046391),
-        ("qwen3-asr-0.6b", 755914231),
-    ],
-)
 def test_load_cache_is_opt_in_and_independent_of_model_selection(
-    app, page, theme, locale, model_id, cache_bytes
+    app, page, theme, locale, output_path
 ):
     models, _ = catalog()
-    model = next(m for m in models if m["id"] == model_id)
-    model.update(
-        downloaded=True,
-        load_cache={"state": "absent", "bytes": cache_bytes, "insufficient": False},
-    )
+    by_id = {model["id"]: model for model in models}
+    for model_id, size in CACHE_BYTES.items():
+        by_id[model_id].update(
+            downloaded=True,
+            load_cache={"state": "absent", "bytes": size, "insufficient": False},
+        )
     ui = app(config={"theme": theme, "ui_language": locale}, models=models)
     ui.nav("models")
+    selected = ui.state()["config"]["model"]
+    assert not cache_actions(ui)
+    with variants(output_path) as check:
+        for model_id, cache_bytes in CACHE_BYTES.items():
+            with check(model_id):
+                before = cache_actions(ui)
+                check_cache_cycle(ui, page, locale, model_id, cache_bytes, before)
+                assert cache_actions(ui) == before + [
+                    (model_id, "prepare"),
+                    (model_id, "remove"),
+                ]
+                assert ui.state()["config"]["model"] == selected
+        assert not ui.calls("delete_model")
+        assert not ui.calls("set_model")
+
+
+def cache_actions(ui):
+    return [
+        (call["args"]["model"], call["args"]["action"])
+        for call in ui.calls("model_cache_action")
+    ]
+
+
+def check_cache_cycle(ui, page, locale, model_id, cache_bytes, expected):
     card = page.get_by_test_id(f"model-{model_id}")
     menu = card.locator(".model-card2__more")
     create = "Подготовить кэш" if locale == "ru" else "Prepare cache"
@@ -139,7 +169,7 @@ def test_load_cache_is_opt_in_and_independent_of_model_selection(
     expect(dialog).to_contain_text(f"{cache_bytes / 2**20:.1f}")
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
-    assert not ui.calls("model_cache_action")
+    assert cache_actions(ui) == expected
     menu.click()
     item.click()
     dialog.get_by_role("button", name=create).click()
@@ -147,10 +177,11 @@ def test_load_cache_is_opt_in_and_independent_of_model_selection(
     menu.click()
     page.get_by_role("menuitem", name=remove).click()
     dialog.get_by_role("button", name=remove).click()
+    expect(card).not_to_contain_text("Кэш" if locale == "ru" else "Cached")
     menu.click()
     expect(item).to_be_visible()
-    assert not ui.calls("delete_model")
-    assert not ui.calls("set_model")
+    page.keyboard.press("Escape")
+    expect(item).not_to_be_visible()
 
 
 def test_cache_insufficient_space_and_unsupported_model(app, page):

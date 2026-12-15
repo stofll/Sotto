@@ -7,11 +7,10 @@ REM ================================================================
 REM
 REM Prerequisites (one-time):
 REM   1. Rust:       winget install Rustlang.Rustup   (or https://rustup.rs)
-REM   2. Node.js:    winget install OpenJS.NodeJS.LTS
-REM   3. Bun:        use the version in .bun-version
-REM   4. CMake:      required by whisper-rs-sys build script
-REM   5. LLVM:       required by bindgen (set LIBCLANG_PATH)
-REM   6. MSVC:       Visual Studio Build Tools 2022
+REM   2. Bun:        use the version in .bun-version
+REM   3. CMake:      required by whisper-rs-sys build script
+REM   4. LLVM:       required by bindgen (set LIBCLANG_PATH)
+REM   5. MSVC:       Visual Studio Build Tools 2022
 REM
 REM Run:
 REM   desktop\run_desktop.cmd

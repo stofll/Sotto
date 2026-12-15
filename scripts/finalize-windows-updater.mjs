@@ -30,7 +30,7 @@ export function withSetupUpdater(manifest, { version, repository, signature, exe
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [directory, version, repository] = process.argv.slice(2);
-  if (!directory || !version || !repository) throw new Error("Usage: node scripts/finalize-windows-updater.mjs <assets> <version> <owner/repo>");
+  if (!directory || !version || !repository) throw new Error("Usage: bun scripts/finalize-windows-updater.mjs <assets> <version> <owner/repo>");
   const manifestPath = join(directory, "latest.json");
   const setup = join(directory, `Sotto-v${version}-windows-x64-setup.exe`);
   const manifest = withSetupUpdater(JSON.parse(readFileSync(manifestPath, "utf8")), {

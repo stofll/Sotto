@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from variants import variants
 
 ENTRIES = [
     {
@@ -264,11 +265,9 @@ def test_history_reprocess_failure_can_retry(app, page):
     assert not ui.calls("apply_history_ai_processing")
 
 
-def test_history_plays_a_saved_recording(app, page, browser_name):
-    if browser_name == "webkit":
-        # Playwright's WebKit build has no audio playback: play() rejects any
-        # WAV with NotSupportedError. The failed-load path is covered below.
-        pytest.skip("Playwright WebKit cannot play audio")
+# Playwright WebKit rejects WAV playback. The failed-load path runs on both engines.
+@pytest.mark.ui_target(exclude_browser="webkit")
+def test_history_plays_a_saved_recording(app, page):
     recorded = {**ENTRIES[0], "has_recording": True}
     ui = app(history=[recorded, ENTRIES[1]])
     ui.nav("history")
@@ -492,21 +491,56 @@ TURNED_DOWN = {
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
-@pytest.mark.parametrize("result", ["rejected", "partial", "legacy"])
 def test_history_llm_stage_shows_and_copies_rejected_answer(
-    app, page, locale, theme, result, output_path
+    app, page, locale, theme, output_path
 ):
-    entry = {**TURNED_DOWN, "ai_processing": {**TURNED_DOWN["ai_processing"]}}
-    if result == "partial":
-        entry["ai_processing"].update(
-            used=True, fallback=False, skipped_reason="", parts={"total": 2, "used": 1}
-        )
-    elif result == "legacy":
-        entry.pop("raw_text")
-        entry.pop("formatted_text")
-    ui = app(history=[entry], config={"ui_language": locale, "theme": theme})
+    entries = {}
+    for entry_id, result in enumerate(["rejected", "partial", "legacy"], start=8):
+        ai = {**TURNED_DOWN["ai_processing"]}
+        # Distinct text catches a copy from another row or a stale clipboard.
+        ai["rejected_text"] += f" ({result})"
+        entry = {**TURNED_DOWN, "id": entry_id, "ai_processing": ai}
+        if result == "partial":
+            ai.update(
+                used=True,
+                fallback=False,
+                skipped_reason="",
+                parts={"total": 2, "used": 1},
+            )
+        elif result == "legacy":
+            entry.pop("raw_text")
+            entry.pop("formatted_text")
+        entries[result] = entry
+
+    ui = app(
+        history=list(entries.values()), config={"ui_language": locale, "theme": theme}
+    )
     ui.nav("history")
-    card = page.get_by_test_id("history-entry-8")
+    page.evaluate("""() => {
+      window.copiedStages = [];
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: async text => { window.copiedStages.push(text); },
+      }});
+    }""")
+    with variants(output_path) as check:
+        for result, entry in entries.items():
+            with check(result):
+                page.evaluate("window.copiedStages = []")
+                card = page.get_by_test_id(f"history-entry-{entry['id']}")
+                copy_llm_stage(
+                    page, card, locale, Path(output_path) / f"{result}-llm-stage.png"
+                )
+                page.wait_for_function("window.copiedStages.length > 0")
+                assert page.evaluate("window.copiedStages") == [
+                    entry["ai_processing"]["rejected_text"]
+                ]
+                assert not ui.calls("apply_history_ai_processing")
+        assert {row["id"]: row["text"] for row in ui.state()["history"]} == {
+            entry["id"]: entry["text"] for entry in entries.values()
+        }
+
+
+def copy_llm_stage(page, card, locale, screenshot):
     card.get_by_role(
         "button", name="Подробнее" if locale == "ru" else "Details", exact=True
     ).click()
@@ -522,11 +556,6 @@ def test_history_llm_stage_shows_and_copies_rejected_answer(
     expect(
         card.get_by_role("note").locator("..").get_by_text("Посмотри", exact=False)
     ).to_be_visible()
-    page.evaluate("""() => {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
-        writeText: async text => { window.copiedStage = text; },
-      }});
-    }""")
     copy = card.get_by_role(
         "button",
         name="Копировать текст этапа" if locale == "ru" else "Copy stage text",
@@ -534,14 +563,8 @@ def test_history_llm_stage_shows_and_copies_rejected_answer(
     )
     copy.focus()
     expect(copy).to_be_focused()
-    card.screenshot(path=str(Path(output_path) / "rejected-llm-stage.png"))
+    card.screenshot(path=str(screenshot))
     page.keyboard.press("Enter")
-    page.wait_for_function("window.copiedStage !== undefined")
-    assert (
-        page.evaluate("window.copiedStage") == entry["ai_processing"]["rejected_text"]
-    )
-    assert ui.state()["history"][0]["text"] == entry["text"]
-    assert not ui.calls("apply_history_ai_processing")
 
 
 def test_history_offers_an_answer_a_check_turned_down(app, page):

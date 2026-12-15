@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 import { compareReleaseVersions, nextVersion, releaseChannel, updateVersions, verifyReleaseCommit, versionFiles } from './release-version.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
@@ -13,9 +13,9 @@ function git(root, ...args) {
   return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function fixture(t) {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'sotto-release-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   for (const path of [...versionFiles, 'scripts/release-version.mjs', 'scripts/check-version.sh']) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     copyFileSync(join(repo, path), join(root, path));
@@ -77,8 +77,8 @@ test('release channel and precedence distinguish beta numbers from the stable ve
   for (const value of ['0.2.1-beta.0', '0.2.1-beta.01', '0.2.1-beta', '0.2.1-rc.1']) assert.throws(() => releaseChannel(value));
 });
 
-test('all version sources can enter and leave beta without unrelated edits', (t) => {
-  const root = fixture(t);
+test('all version sources can enter and leave beta without unrelated edits', () => {
+  const root = fixture();
   const original = snapshot(root);
   updateVersions(root, '0.0.6-beta.1');
   execFileSync('sh', ['scripts/check-version.sh', 'v0.0.6-beta.1'], { cwd: root });
@@ -96,8 +96,8 @@ test('rejects reused versions, downgrades, prereleases, and malformed input', ()
   assert.throws(() => nextVersion('0.0.5-rc.1', [], 'patch'));
 });
 
-test('updates all four sources, preserving every other byte and dependency version', (t) => {
-  const root = fixture(t);
+test('updates all four sources, preserving every other byte and dependency version', () => {
+  const root = fixture();
   const before = snapshot(root);
   updateVersions(root, '0.1.0');
   const after = snapshot(root);
@@ -116,7 +116,7 @@ test('updates all four sources, preserving every other byte and dependency versi
   assert.notEqual(spawnSync('sh', ['scripts/check-version.sh', 'v0.0.5'], { cwd: root }).status, 0);
 });
 
-test('mismatched or missing source fields fail before writing any file', (t) => {
+test('mismatched or missing source fields fail before writing any file', () => {
   for (const corrupt of [
     (root) => {
       const path = join(root, versionFiles[3]);
@@ -127,7 +127,7 @@ test('mismatched or missing source fields fail before writing any file', (t) => 
       writeFileSync(path, readFileSync(path, 'utf8').replace('name = "sotto"', 'name = "missing"'));
     },
   ]) {
-    const root = fixture(t);
+    const root = fixture();
     corrupt(root);
     const before = snapshot(root);
     assert.throws(() => updateVersions(root, '0.1.0'));
@@ -135,8 +135,8 @@ test('mismatched or missing source fields fail before writing any file', (t) => 
   }
 });
 
-test('a section before [package] cannot supply the application version', (t) => {
-  const root = fixture(t);
+test('a section before [package] cannot supply the application version', () => {
+  const root = fixture();
   const manifest = join(root, versionFiles[0]);
   // A workspace or profile table ahead of [package] must not be mistaken for
   // the application version by either the updater or the checker.
@@ -151,16 +151,16 @@ test('a section before [package] cannot supply the application version', (t) => 
   execFileSync('sh', ['scripts/check-version.sh', 'v0.1.0'], { cwd: root });
 });
 
-test('repeated synchronization is idempotent', (t) => {
-  const root = fixture(t);
+test('repeated synchronization is idempotent', () => {
+  const root = fixture();
   updateVersions(root, '0.1.0');
   const before = snapshot(root);
   updateVersions(root, '0.1.0');
   assert.deepEqual(snapshot(root), before);
 });
 
-test('CLI uses fetched tags and writes the selected version to GitHub outputs', (t) => {
-  const root = fixture(t);
+test('CLI uses fetched tags and writes the selected version to GitHub outputs', () => {
+  const root = fixture();
   execFileSync('git', ['init', '-q'], { cwd: root });
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture'], { cwd: root });
@@ -184,8 +184,8 @@ test('CLI uses fetched tags and writes the selected version to GitHub outputs', 
   assert.equal(readFileSync(output, 'utf8'), 'version=0.0.8\ntag=v0.0.8\n');
 });
 
-test('release commit guard rejects dependency edits, unrelated files, and mode changes', (t) => {
-  const root = fixture(t);
+test('release commit guard rejects dependency edits, unrelated files, and mode changes', () => {
+  const root = fixture();
   git(root, 'init', '-q');
   git(root, 'add', '.');
   git(root, 'commit', '-qm', 'Source');
@@ -215,8 +215,8 @@ test('release commit guard rejects dependency edits, unrelated files, and mode c
   }
 });
 
-test('CLI prepares a beta tag and can promote the same source to stable metadata', (t) => {
-  const root = fixture(t);
+test('CLI prepares a beta tag and can promote the same source to stable metadata', () => {
+  const root = fixture();
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'add', '.');
   git(root, 'commit', '-qm', 'Source');
@@ -239,11 +239,11 @@ test('CLI prepares a beta tag and can promote the same source to stable metadata
   assert.doesNotThrow(() => verifyReleaseCommit(root, beta, '0.0.6'));
 });
 
-test('atomic push publishes both refs or neither on concurrent main changes and tag collisions', (t) => {
+test('atomic push publishes both refs or neither on concurrent main changes and tag collisions', () => {
   for (const scenario of ['success', 'main-moved', 'tag-exists']) {
-    const root = fixture(t);
+    const root = fixture();
     const remote = mkdtempSync(join(tmpdir(), 'sotto-release-remote-'));
-    t.after(() => rmSync(remote, { recursive: true, force: true }));
+    onTestFinished(() => rmSync(remote, { recursive: true, force: true }));
     git(remote, 'init', '--bare', '-q');
     git(root, 'init', '-q', '-b', 'main');
     git(root, 'add', '.');
