@@ -6,6 +6,13 @@ from readme_models import catalog
 from variants import variants
 
 
+def dismiss_open_overlay(page):
+    for role in ("dialog", "menu"):
+        locator = page.get_by_role(role)
+        if locator.count() and locator.first.is_visible():
+            page.keyboard.press("Escape")
+
+
 @pytest.mark.parametrize("locale", ["ru", "en"])
 def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
     app, page, locale, output_path
@@ -19,9 +26,9 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
         models=models,
     )
     ui.nav("models")
-    selections = []
 
     def select(model_id):
+        before = len(ui.calls("set_model"))
         card = page.get_by_test_id(f"model-{model_id}")
         card.focus()
         expect(card).to_be_focused()
@@ -30,8 +37,9 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
             "button", name="Выбрать" if locale == "ru" else "Use", exact=True
         ).click()
         ui.saved("model", model_id)
-        selections.append(model_id)
-        assert [call["args"]["model"] for call in ui.calls("set_model")] == selections
+        assert [call["args"]["model"] for call in ui.calls("set_model")[before:]] == [
+            model_id
+        ]
         expect(card).to_have_attribute("aria-pressed", "true")
         assert ui.state()["config"]["language"] == "ru"
 
@@ -44,9 +52,12 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
             "qwen3-asr-0.6b",
         ]:
             with check(model_id):
-                select(model_id)
-                # Restore the original selection through the same keyboard flow.
-                select("gigaam-v3")
+                try:
+                    select(model_id)
+                    # Restore the original selection through the same keyboard flow.
+                    select("gigaam-v3")
+                finally:
+                    dismiss_open_overlay(page)
 
 
 def test_unknown_speed_uses_hatching(app, page):
@@ -143,13 +154,16 @@ def test_load_cache_is_opt_in_and_independent_of_model_selection(
     with variants(output_path) as check:
         for model_id, cache_bytes in CACHE_BYTES.items():
             with check(model_id):
-                before = cache_actions(ui)
-                check_cache_cycle(ui, page, locale, model_id, cache_bytes, before)
-                assert cache_actions(ui) == before + [
-                    (model_id, "prepare"),
-                    (model_id, "remove"),
-                ]
-                assert ui.state()["config"]["model"] == selected
+                try:
+                    before = cache_actions(ui)
+                    check_cache_cycle(ui, page, locale, model_id, cache_bytes, before)
+                    assert cache_actions(ui) == before + [
+                        (model_id, "prepare"),
+                        (model_id, "remove"),
+                    ]
+                    assert ui.state()["config"]["model"] == selected
+                finally:
+                    dismiss_open_overlay(page)
         assert not ui.calls("delete_model")
         assert not ui.calls("set_model")
 

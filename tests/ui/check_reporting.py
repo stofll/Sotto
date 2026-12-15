@@ -28,12 +28,18 @@ def test_strict_skips(suite):
 
         @pytest.mark.ui_target(platform="macso")
         def test_typo(): pass
+
+        @pytest.mark.ui_target(platform="windows")
+        @pytest.mark.ui_target(mode="dev")
+        def test_stacked(): pass
     """)
     run = suite.runpytest_subprocess(
         "--strict-ui", "--ui-build-platform=windows", "-n1"
     )
-    run.assert_outcomes(skipped=1, errors=2, failed=1)
-    run.stdout.fnmatch_lines(["*Invalid ui_target*macso*"])
+    run.assert_outcomes(skipped=1, errors=3, failed=1)
+    run.stdout.fnmatch_lines(
+        ["*Invalid ui_target*macso*", "*Specify one ui_target condition*"]
+    )
     assert run.ret == pytest.ExitCode.TESTS_FAILED
 
 
@@ -67,3 +73,21 @@ def test_failed_variants_do_not_hide_later_results(suite):
         ("second", "passed"),
         ("third", "failed"),
     ]
+
+
+def test_outer_error_keeps_earlier_variant_failures(suite):
+    suite.makepyfile("""
+        from variants import variants
+
+        def test_group(output_path):
+            with variants(output_path) as check:
+                with check("first"):
+                    assert False, "first failed"
+                raise RuntimeError("outer failure")
+    """)
+    run = suite.runpytest_subprocess("--strict-ui", "--output=artifacts", "-n1")
+    run.assert_outcomes(failed=1)
+    run.stdout.fnmatch_lines(["*UI variant: first*", "*outer failure*"])
+    (report,) = (suite.path / "artifacts").rglob("variants.json")
+    rows = json.loads(report.read_text(encoding="utf-8"))
+    assert [(row["name"], row["outcome"]) for row in rows] == [("first", "failed")]

@@ -73,22 +73,27 @@ def test_cleanup_switches_recover_and_persist(app, page, locale, theme, output_p
         for entry in CLEANUP_SWITCHES:
             with check(f"retry {entry['key']}"):
                 key = entry["key"]
+                before = {
+                    k: ui.state()["config"]["text_formatting"][k] for k in expected
+                }
                 switch = page.get_by_role("button", name=entry[locale], exact=True)
                 expect(switch).to_have_attribute("aria-pressed", "true")
                 reason = f"Synthetic save failure for {key}"
                 ui.queue("save_config", {"error": reason})
-                switch.click()
-                alert = page.get_by_role("alert")
-                expect(alert).to_contain_text(reason)
-                expect(switch).to_have_attribute("aria-pressed", "true")
-                switch.focus()
-                expect(switch).to_be_focused()
-                page.keyboard.press("Space")
-                expect(switch).to_have_attribute("aria-pressed", "false")
-                expect(alert).not_to_be_visible()
-                expected[key] = False
-                saved = ui.state()["config"]["text_formatting"]
-                assert {k: saved[k] for k in expected} == expected
+                try:
+                    switch.click()
+                    alert = page.get_by_role("alert")
+                    expect(alert).to_contain_text(reason)
+                    expect(switch).to_have_attribute("aria-pressed", "true")
+                    switch.focus()
+                    expect(switch).to_be_focused()
+                    page.keyboard.press("Space")
+                    expect(switch).to_have_attribute("aria-pressed", "false")
+                    expect(alert).not_to_be_visible()
+                    saved = ui.state()["config"]["text_formatting"]
+                    assert {k: saved[k] for k in expected} == {**before, key: False}
+                finally:
+                    ui.clear_queue("save_config")
 
         page.reload()
         ui.nav("text")

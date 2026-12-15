@@ -71,7 +71,8 @@ jobs:
   build:
     name: Typecheck, build and test
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Allow separate headroom for apt-backed browser dependency installation.
+    timeout-minutes: 25
     outputs:
       source_sha: ${{ steps.source.outputs.sha }}
     steps:
@@ -90,26 +91,39 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+      - name: Reject system Node in site checks
+        working-directory: .
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-node"
+          printf '%s\n' '#!/bin/sh' 'echo "Unexpected system Node invocation: $*" >&2' 'exit 1' > "$RUNNER_TEMP/no-node/node"
+          chmod +x "$RUNNER_TEMP/no-node/node"
+          echo "$RUNNER_TEMP/no-node" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - name: Audit site dependencies
         run: bun audit --audit-level=moderate
       - run: bun run typecheck
       - run: bun run build
       - run: bun run test
+      - name: Install Python test environment
+        working-directory: .
+        run: |
+          python3 -m venv "$RUNNER_TEMP/site-bootstrap"
+          "$RUNNER_TEMP/site-bootstrap/bin/pip" install uv==0.13.5
+          echo "$RUNNER_TEMP/site-bootstrap/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/site-bootstrap/bin/uv" sync --locked --project tests/ui --python 3.12
+      - name: Install Chromium
+        working-directory: .
+        timeout-minutes: 15
+        run: uv run --locked --project tests/ui playwright install --with-deps chromium
       - name: Test the built site in Chromium
         working-directory: .
         env:
           SOTTO_SITE_URL: http://127.0.0.1:4173
           SOTTO_SITE_CHECKS_DIR: ${{ runner.temp }}/site-screenshots
         run: |
-          python3 -m venv "$RUNNER_TEMP/site-bootstrap"
-          "$RUNNER_TEMP/site-bootstrap/bin/pip" install uv==0.13.5
-          export PATH="$RUNNER_TEMP/site-bootstrap/bin:$PATH"
-          uv sync --locked --project tests/ui --python 3.12
-          uv run --locked --project tests/ui playwright install --with-deps chromium
           python3 -m http.server 4173 --bind 127.0.0.1 --directory site/dist > "$RUNNER_TEMP/site.log" 2>&1 &
           server=$!
-          trap 'kill "$server"' EXIT
+          trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS "$SOTTO_SITE_URL/" -o /dev/null
           uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium --strict-ui --junitxml=test-results/site.xml
       - name: Upload site test report and screenshots
@@ -120,6 +134,7 @@ jobs:
           path: |
             test-results/
             ${{ runner.temp }}/site-screenshots/
+            ${{ runner.temp }}/site.log
           if-no-files-found: ignore
           retention-days: 7
 

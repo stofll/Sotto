@@ -25,19 +25,16 @@ afterEach(async () => {
   clearMocks();
   localStorage.clear();
   await setLocale("ru");
-  document.documentElement.removeAttribute("data-theme");
 });
 
 async function openCleanup(
   initial: Partial<TextFormattingConfig> = {},
   locale: Locale = "ru",
-  theme: "dark" | "light" = "dark",
 ) {
   await setLocale(locale);
-  document.documentElement.dataset.theme = theme;
   const user = userEvent.setup();
   let current: ConfigResult = structuredClone({
-    ...config, theme, ui_language: locale, text_formatting: { ...config.text_formatting, ...initial },
+    ...config, ui_language: locale, text_formatting: { ...config.text_formatting, ...initial },
   });
   const save = vi.fn<SaveConfigChange>(async change => {
     const patch = typeof change === "function" ? change(current) : change;
@@ -82,27 +79,25 @@ it("keeps pause cleanup off when a legacy profile lacks the flag", async () => {
 });
 
 describe.each(["ru", "en"] as const)("cleanup in %s", locale => {
-  describe.each(["dark", "light"] as const)("%s theme", theme => {
-    it.each(switches)("retries $key without writing other flags", async entry => {
-      const { user, save, remount } = await openCleanup({ [entry.key]: true }, locale, theme);
-      const name = entry[locale];
-      const toggle = screen.getByRole("button", { name, pressed: true });
-      const patch = { text_formatting: { [entry.key]: false } };
+  it.each(switches)("retries $key without writing other flags", async entry => {
+    const { user, save, remount } = await openCleanup({ [entry.key]: true }, locale);
+    const name = entry[locale];
+    const toggle = screen.getByRole("button", { name, pressed: true });
+    const patch = { text_formatting: { [entry.key]: false } };
 
-      // The window reports a rejected write by returning null and keeping the last config.
-      save.mockResolvedValueOnce(null);
-      await user.click(toggle);
-      expect(save).toHaveBeenCalledExactlyOnceWith(patch);
-      expect(toggle.getAttribute("aria-pressed")).toBe("true");
-      expect(document.activeElement).toBe(toggle);
+    // The window reports a rejected write by returning null and keeping the last config.
+    save.mockResolvedValueOnce(null);
+    await user.click(toggle);
+    expect(save).toHaveBeenCalledExactlyOnceWith(patch);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(document.activeElement).toBe(toggle);
 
-      await user.keyboard(" ");
-      expect(save).toHaveBeenCalledTimes(2);
-      expect(save).toHaveBeenLastCalledWith(patch);
-      expect(toggle.getAttribute("aria-pressed")).toBe("false");
-      remount();
-      expect(screen.getByRole("button", { name, pressed: false })).not.toBe(toggle);
-    });
+    await user.keyboard(" ");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith(patch);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    remount();
+    expect(screen.getByRole("button", { name, pressed: false })).not.toBe(toggle);
   });
 });
 

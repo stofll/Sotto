@@ -73,13 +73,13 @@ class _OtherTarget(pytest.skip.Exception):
 
 
 def pytest_runtest_setup(item):
-    target = item.get_closest_marker("ui_target")
-    if target is None:
+    targets = list(item.iter_markers("ui_target"))
+    if not targets:
         return
     # A typo or contradictory filters could otherwise skip every CI configuration.
-    if target.args or len(target.kwargs) != 1:
+    if len(targets) != 1 or targets[0].args or len(targets[0].kwargs) != 1:
         pytest.fail("Specify one ui_target condition")
-    ((key, value),) = target.kwargs.items()
+    ((key, value),) = targets[0].kwargs.items()
     if value not in UI_TARGETS.get(key, ()):
         pytest.fail(f"Invalid ui_target: {key}={value}")
     if key == "exclude_browser":
@@ -313,16 +313,18 @@ def ui_servers(tmp_path_factory, pytestconfig, browser):
                     "native",
                 ]
             prefix = "bundled-vite" if bundled else "vite"
-            url = servers.enter_context(
-                _vite_server(work, args, pytestconfig, env=env, log_prefix=prefix)
-            )
-            if dev:
-                warm_dev_server(
-                    browser,
-                    url,
-                    ["/", "/overlay.html"],
-                    script + "\nSottoHarness.install({});",
+            with ExitStack() as local:
+                url = local.enter_context(
+                    _vite_server(work, args, pytestconfig, env=env, log_prefix=prefix)
                 )
+                if dev:
+                    warm_dev_server(
+                        browser,
+                        url,
+                        ["/", "/overlay.html"],
+                        script + "\nSottoHarness.install({});",
+                    )
+                servers.push(local.pop_all())
             return url, script
 
         yield start
@@ -383,6 +385,9 @@ class App:
         self.page.evaluate(
             "([c,a]) => window.__sottoTest.queue(c,a)", [command, list(answers)]
         )
+
+    def clear_queue(self, command):
+        self.page.evaluate("c => window.__sottoTest.clearQueue(c)", command)
 
     def emit(self, event, payload=None):
         self.page.wait_for_function(

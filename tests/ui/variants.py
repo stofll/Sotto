@@ -32,6 +32,10 @@ def variants(output_path):
 
     try:
         yield check
+    except Exception as error:
+        if failures:
+            raise ExceptionGroup("Failed UI variants", [*failures, error]) from None
+        raise
     finally:
         path = Path(output_path) / "variants.json"
         path.parent.mkdir(parents=True, exist_ok=True)

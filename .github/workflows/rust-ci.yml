@@ -502,7 +502,7 @@ jobs:
       - name: Reject system Node in frontend checks
         run: |
           mkdir -p "$RUNNER_TEMP/no-node"
-          printf '%s\n' '#!/bin/sh' 'echo "Unexpected system Node invocation: $1" >&2' 'exit 1' > "$RUNNER_TEMP/no-node/node"
+          printf '%s\n' '#!/bin/sh' 'echo "Unexpected system Node invocation: $*" >&2' 'exit 1' > "$RUNNER_TEMP/no-node/node"
           chmod +x "$RUNNER_TEMP/no-node/node"
           echo "$RUNNER_TEMP/no-node" >> "$GITHUB_PATH"
 

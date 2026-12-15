@@ -121,7 +121,7 @@ Build the separate page with the repository's Bun version and already installed 
 bun x --bun tsc -p ../scripts/speech_eval_web/tsconfig.json
 bun x --bun vite build --config ../scripts/speech_eval_web/vite.config.mjs --configLoader native
 Push-Location ../scripts/speech_eval_web
-../../desktop/node_modules/.bin/oxlint -c ../../desktop/.oxlintrc.json src.tsx i18n.ts
+bun ../../desktop/node_modules/.bin/oxlint -c ../../desktop/.oxlintrc.json src.tsx i18n.ts
 Pop-Location
 ```
 

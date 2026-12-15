@@ -10,7 +10,7 @@ export function nativeCacheKey(root) {
     'scripts/ggml-baseline.cmake',
     ...new Bun.Glob('scripts/whisper-*.cmake').scanSync(root),
     ...new Bun.Glob('desktop/src-tauri/native/whisper/*').scanSync(root),
-  ].sort();
+  ].map(path => path.replaceAll('\\', '/')).sort();
   const inputs = files.map(path => [path, Bun.SHA256.hash(readFileSync(join(root, path)), 'hex')]);
   return Bun.SHA256.hash(JSON.stringify([config, inputs]), 'hex');
 }

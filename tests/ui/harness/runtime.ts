@@ -221,6 +221,7 @@ export function install(seed: any = {}) {
       return emit(event, payload);
     },
     queue(command: string, answers: any[]) { (queues[command] ??= []).push(...answers); },
+    clearQueue(command: string) { delete queues[command]; },
     pending: (command: string) => pending.has(command),
     settle(command: string, answer: any) {
       const request = pending.get(command);
