@@ -26,7 +26,7 @@ export function parseArgs(args) {
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
     if (!["--payload", "--sha256", "--output"].includes(args[i]) || !args[i + 1] || args[i + 1].startsWith("--")) {
-      throw new Error("Usage: pnpm setup:package --payload <NSIS.exe> --sha256 <hash> --output <Setup.exe>");
+      throw new Error("Usage: bun run setup:package --payload <NSIS.exe> --sha256 <hash> --output <Setup.exe>");
     }
     if (options[args[i]]) throw new Error("Duplicate argument");
     options[args[i]] = args[i + 1];

@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           sh scripts/check-version.sh "$RELEASE_TAG"
-          version=$(bun -p "require('./desktop/package.json').version")
+          version=$(node -p "require('./desktop/package.json').version")
           case "${version%%+*}" in
             *-*) echo 'prerelease=true' >> "$GITHUB_OUTPUT" ;;
             *) echo 'prerelease=false' >> "$GITHUB_OUTPUT" ;;
@@ -277,7 +277,7 @@ jobs:
         working-directory: desktop/src-tauri
         shell: bash
         run: |
-          bun --cwd .. run build
+          bun run --cwd .. build
           cargo build --release --locked --features gpu-metal
           sh ../../scripts/check-macos-native-libs.sh "$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/Sotto"
 

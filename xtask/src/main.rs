@@ -1,8 +1,7 @@
-use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -65,8 +64,8 @@ fn print_usage() {
         "Usage: cargo xtask <command> [args]\n\
          \n\
          Commands:\n\
-         \x20 dev [tauri args]         Prepare Sherpa runtime and run `cargo tauri dev`\n\
-         \x20 build [--frontend-only]  Build frontend or prepare Sherpa + `cargo tauri build`\n\
+         \x20 dev [tauri args]         Prepare Sherpa runtime and run `bun run tauri dev`\n\
+         \x20 build [--frontend-only]  Build frontend or prepare Sherpa + `bun run tauri build`\n\
          \x20 bundle [--setup]         Check startup JS bundle budgets in desktop/dist\n\
          \x20 i18n [--keys]            Check i18n keys and eager t() calls via Bun\n\
          \x20 check [--all]            Run desktop checks in parallel (--all adds setup, site, scripts)\n\
@@ -574,235 +573,14 @@ fn check_bundle_size(root: &Path, setup: bool) -> Result<(), String> {
 }
 
 fn check_bundle_size_captured(root: &Path, setup: bool) -> Result<String, String> {
-    let budgets: &[(&str, f64)] = if setup {
-        &[("index.html", 330.0)]
-    } else {
-        &[("index.html", 570.0), ("overlay.html", 330.0)]
-    };
-
-    let dist_dir = if setup {
-        root.join("desktop").join("setup").join("dist")
-    } else {
-        root.join("desktop").join("dist")
-    };
-
-    let mut out = String::new();
-    let mut failed = false;
-    for (page, budget_kb) in budgets {
-        let page_path = dist_dir.join(page);
-        let html = match fs::read_to_string(&page_path) {
-            Ok(content) => content,
-            Err(_) => {
-                out.push_str(&format!(
-                    "✗ {page}: missing in {} — run frontend build first\n",
-                    dist_dir.display()
-                ));
-                failed = true;
-                continue;
-            }
-        };
-
-        let assets = extract_js_assets(&html);
-        if assets.is_empty() {
-            out.push_str(&format!("✗ {page}: no JS assets found in entry HTML\n"));
-            failed = true;
-            continue;
-        }
-
-        let mut total_bytes: u64 = 0;
-        let mut sizes = Vec::with_capacity(assets.len());
-        for asset in &assets {
-            let asset_path = dist_dir.join(asset);
-            let len = fs::metadata(&asset_path)
-                .map_err(|e| format!("failed to stat {}: {e}", asset_path.display()))?
-                .len();
-            total_bytes += len;
-            sizes.push((asset.as_str(), len as f64 / 1000.0));
-        }
-
-        let kb = total_bytes as f64 / 1000.0;
-        let mark = if kb > *budget_kb { "✗" } else { "✓" };
-        out.push_str(&format!(
-            "{mark} {page}: {kb:.1} kB JS / budget {budget_kb:.0} kB ({} chunk(s))\n",
-            assets.len()
-        ));
-        if kb > *budget_kb {
-            for (asset, asset_kb) in sizes {
-                out.push_str(&format!("    {asset_kb:.1} kB  {asset}\n"));
-            }
-            failed = true;
-        }
-    }
-
-    if failed {
-        return Err(format!("startup JS bundle exceeded budget\n{out}"));
-    }
-    Ok(out)
-}
-
-fn extract_js_assets(html: &str) -> Vec<String> {
-    let mut refs = BTreeSet::new();
-    for tag in html.split('<').skip(1) {
-        let Some((head, _)) = tag.split_once('>') else {
-            continue;
-        };
-        let lower = head.to_ascii_lowercase();
-        if lower.starts_with("script") {
-            if let Some(src) = extract_attr(head, "src") {
-                if let Some(asset) = src.strip_prefix('/') {
-                    if asset.ends_with(".js") {
-                        refs.insert(asset.to_string());
-                    }
-                }
-            }
-        } else if lower.starts_with("link") && lower.contains("rel=\"modulepreload\"") {
-            if let Some(href) = extract_attr(head, "href") {
-                if let Some(asset) = href.strip_prefix('/') {
-                    if asset.ends_with(".js") {
-                        refs.insert(asset.to_string());
-                    }
-                }
-            }
-        }
-    }
-    refs.into_iter().collect()
-}
-
-fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let pattern = format!("{name}=\"");
-    let start = tag.find(&pattern)? + pattern.len();
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+    let script = if setup { "setup:check" } else { "bundle:check" };
+    run_bun_captured(&root.join("desktop"), &["run", script])
 }
 
 fn run_tauri(root: &Path, subcommand: &str, args: &[String]) -> Result<(), String> {
-    let desktop = root.join("desktop");
-    let mut cmd = Command::new("bun");
-    cmd.arg("x")
-        .arg("tauri")
-        .arg(subcommand)
-        .args(args)
-        .current_dir(&desktop);
-
-    if subcommand == "build" || subcommand == "bundle" {
-        if let Some(target) = parse_target_arg(args) {
-            if target != "universal-apple-darwin" {
-                cmd.env("CARGO_BUILD_TARGET", target);
-            }
-        }
-    }
-
-    if subcommand == "dev" || subcommand == "build" {
-        if let Some(lib_dir) = prepare_sherpa_runtime(root)? {
-            cmd.env("SHERPA_ONNX_LIB_DIR", lib_dir);
-        }
-    }
-
-    let status = cmd
-        .status()
-        .map_err(|e| format!("failed to run `cargo tauri {subcommand}`: {e}"))?;
-    if !status.success() {
-        return Err(format!("`cargo tauri {subcommand}` exited with {status}"));
-    }
-    Ok(())
-}
-
-fn parse_target_arg(args: &[String]) -> Option<&str> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--target" || arg == "-t" {
-            return iter.next().map(String::as_str);
-        }
-        if let Some(val) = arg.strip_prefix("--target=") {
-            return Some(val);
-        }
-    }
-    None
-}
-
-fn prepare_sherpa_runtime(root: &Path) -> Result<Option<String>, String> {
-    let scripts = root.join("scripts");
-    let (program, args): (&str, Vec<String>) = match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => (
-            "sh",
-            vec![
-                scripts
-                    .join("fetch-sherpa-runtime.sh")
-                    .display()
-                    .to_string(),
-                "osx-arm64-static".into(),
-            ],
-        ),
-        ("linux", "x86_64") => (
-            "sh",
-            vec![
-                scripts
-                    .join("fetch-sherpa-runtime.sh")
-                    .display()
-                    .to_string(),
-                "linux-x64-shared".into(),
-            ],
-        ),
-        ("windows", "x86_64") => {
-            let fetch = scripts.join("fetch-sherpa-runtime.ps1");
-            let stage = root
-                .join("desktop")
-                .join("src-tauri")
-                .join("prepare-native-libs.ps1");
-            let script = format!(
-                "$ErrorActionPreference = 'Stop'; \
-                 $libDir = & '{}' -Target win-x64-shared; \
-                 & '{}' -LibraryDirectory $libDir; $libDir",
-                fetch.display(),
-                stage.display()
-            );
-            (
-                "powershell.exe",
-                vec![
-                    "-NoProfile".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-Command".into(),
-                    script,
-                ],
-            )
-        }
-        ("linux", _) => return Ok(None),
-        (os, arch) => {
-            return Err(format!(
-                "no verified Sherpa runtime is pinned for {os}/{arch}"
-            ))
-        }
-    };
-
-    let mut cmd = Command::new(program);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    if cfg!(windows) {
-        cmd.env_remove("PSModulePath");
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| format!("failed to prepare Sherpa runtime via {program}: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Sherpa runtime preparation failed ({})",
-            output.status
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let lines: Vec<&str> = stdout.trim().lines().collect();
-    let Some(lib_dir) = lines.last() else {
-        return Err("Sherpa runtime preparation returned no library directory".into());
-    };
-    for line in &lines[..lines.len().saturating_sub(1)] {
-        println!("{line}");
-    }
-    Ok(Some((*lib_dir).to_string()))
+    let mut command = vec!["run", "tauri", subcommand];
+    command.extend(args.iter().map(String::as_str));
+    run_bun_inherit(&root.join("desktop"), &command)
 }
 
 #[cfg(test)]
@@ -810,28 +588,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extracts_script_and_modulepreload_assets() {
-        let html = r#"
-            <script type="module" crossorigin src="/assets/index-abc.js"></script>
-            <link rel="modulepreload" crossorigin href="/assets/vendor-123.js">
-            <link rel="stylesheet" href="/assets/index.css">
-        "#;
-        assert_eq!(
-            extract_js_assets(html),
-            vec!["assets/index-abc.js", "assets/vendor-123.js"]
+    fn bundle_check_reports_oversized_setup_assets() {
+        let root = env::temp_dir().join(format!("sotto-bundle-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let desktop = root.join("desktop");
+        let dist = desktop.join("setup/dist");
+        fs::create_dir_all(&dist).unwrap();
+        for file in ["package.json", "check-bundle-size.mjs"] {
+            fs::copy(
+                repo_root().unwrap().join("desktop").join(file),
+                desktop.join(file),
+            )
+            .unwrap();
+        }
+        fs::write(
+            dist.join("index.html"),
+            r#"<script src="/main.js"></script><link rel="modulepreload" href="/shared.js">"#,
+        )
+        .unwrap();
+        fs::write(dist.join("main.js"), vec![0; 200_000]).unwrap();
+        fs::write(dist.join("shared.js"), vec![0; 200_000]).unwrap();
+        let result = check_bundle_size_captured(&root, true);
+        fs::remove_dir_all(&root).unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("400.0 kB") && error.contains("shared.js"),
+            "{error}"
         );
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
-    fn parses_target_flag_forms() {
-        assert_eq!(
-            parse_target_arg(&["--target".into(), "aarch64-apple-darwin".into()]),
-            Some("aarch64-apple-darwin")
+    fn tauri_preserves_windows_runtime_paths_and_build_arguments() {
+        let root = env::temp_dir().join(format!("sotto O'Brien Тест-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let scripts = root.join("scripts");
+        let desktop = root.join("desktop");
+        let cli = desktop.join("node_modules/@tauri-apps/cli");
+        fs::create_dir_all(&cli).unwrap();
+        fs::create_dir(desktop.join("src-tauri")).unwrap();
+        fs::create_dir(&scripts).unwrap();
+        fs::copy(
+            repo_root().unwrap().join("desktop/package.json"),
+            desktop.join("package.json"),
+        )
+        .unwrap();
+        fs::copy(
+            repo_root().unwrap().join("scripts/verified-tauri.mjs"),
+            scripts.join("verified-tauri.mjs"),
+        )
+        .unwrap();
+        fs::write(
+            scripts.join("fetch-sherpa-runtime.ps1"),
+            "param($Target)\nJoin-Path $PSScriptRoot 'runtime'",
+        )
+        .unwrap();
+        fs::write(
+            desktop.join("src-tauri/prepare-native-libs.ps1"),
+            "param($LibraryDirectory)\nif (!$LibraryDirectory) { throw 'Missing runtime' }",
+        )
+        .unwrap();
+        fs::write(
+            cli.join("tauri.js"),
+            r#"const assert = require("node:assert/strict");
+            assert.equal(process.env.SHERPA_ONNX_LIB_DIR, require("node:path").resolve("../scripts/runtime"));
+            const target = "x86_64-pc-windows-msvc";
+            assert.equal(process.env.CARGO_BUILD_TARGET, target);
+            assert.deepEqual(process.argv.slice(2), ["build", "--target", target, "--", "--locked"]);
+            require("node:fs").writeFileSync("cli-ran", "ok");"#,
+        )
+        .unwrap();
+        let result = run_tauri(
+            &root,
+            "build",
+            &[
+                "--target".into(),
+                "x86_64-pc-windows-msvc".into(),
+                "--".into(),
+                "--locked".into(),
+            ],
         );
-        assert_eq!(
-            parse_target_arg(&["--target=x86_64-pc-windows-msvc".into()]),
-            Some("x86_64-pc-windows-msvc")
-        );
-        assert_eq!(parse_target_arg(&["--debug".into()]), None);
+        let ran = desktop.join("cli-ran").is_file();
+        fs::remove_dir_all(&root).unwrap();
+        result.unwrap();
+        assert!(ran, "Bun exited successfully without running Tauri");
     }
 }

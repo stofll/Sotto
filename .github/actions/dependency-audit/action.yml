@@ -18,12 +18,12 @@ runs:
     - name: Audit frontend lockfile
       shell: bash
       working-directory: desktop
-      run: bun audit --audit-level=high
+      run: bun audit --audit-level=high --json
 
     - name: Audit landing page lockfile
       shell: bash
       working-directory: site
-      run: bun audit --audit-level=high
+      run: bun audit --audit-level=high --json
 
     - name: Install Python dependency tool
       uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

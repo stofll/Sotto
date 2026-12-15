@@ -97,7 +97,7 @@ if (process.argv.includes("--keys")) {
 
 const indexed = JSON.parse(fs.readFileSync("src/i18n/keys.json", "utf8"));
 const staleIndex = indexed.length !== used.size || new Set(indexed).size !== used.size || indexed.some((key) => !used.has(key));
-if (staleIndex) console.error("keys.json is stale; run bun run i18n:keys");
+if (staleIndex) console.error("keys.json is stale. Run cargo xtask i18n --keys from the repository root or bun run i18n:keys from desktop/.");
 
 // Parse the dictionary without executing it. Comments and whitespace between
 // a plural key and its value have no effect on the initializer's type.

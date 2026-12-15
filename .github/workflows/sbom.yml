@@ -135,7 +135,7 @@ jobs:
                 const meta = readPkg(path.join("node_modules", name));
                 if (!meta) continue;
                 seen.set(name, meta);
-                for (const dep of Object.keys(meta.dependencies || {})) {
+                for (const dep of Object.keys({ ...meta.dependencies, ...meta.optionalDependencies })) {
                   if (!seen.has(dep)) queue.push(dep);
                 }
               }
@@ -156,7 +156,7 @@ jobs:
               return grouped;
             };
             const outDir = path.join(process.env.GITHUB_WORKSPACE, "sbom");
-            fs.writeFileSync(path.join(outDir, "licenses-npm-prod.json"), JSON.stringify(collect(pkg.dependencies), null, 2) + "\n");
+            fs.writeFileSync(path.join(outDir, "licenses-npm-prod.json"), JSON.stringify(collect({ ...pkg.dependencies, ...pkg.optionalDependencies }), null, 2) + "\n");
             fs.writeFileSync(path.join(outDir, "licenses-npm-dev.json"), JSON.stringify(collect(pkg.devDependencies), null, 2) + "\n");
           '
 

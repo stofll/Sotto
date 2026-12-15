@@ -49,7 +49,8 @@ If a subtree needs different rules, place an `AGENTS.md` there and keep those ru
 ## Setup and verification
 
 - Take Bun and Rust versions from `.bun-version` and `rust-toolchain.toml`. Use Bun (`bun.lock`) and preserve the checked-in lockfiles; update them when intentionally changing dependencies.
-- Run frontend commands in `desktop/`: `bun install --frozen-lockfile` for setup, `bun run tauri dev` (or `cargo xtask dev`) for the full app, or `bun run dev` for frontend-only work. From the repo root, `cargo xtask check` runs `tsgo` (including `tests/ui/tsconfig.json`), `vite build`, bundle budgets, `i18n`, `oxlint`, and `vitest` in parallel (`cargo xtask check --all` adds `setup`, `site`, and `scripts` tests). Native prerequisites are in the development guide.
+- In `desktop/`, run `bun install --frozen-lockfile` for setup, `bun run tauri dev` for the full app or `bun run dev` for frontend-only work. Native prerequisites are in the development guide.
+- Run all `cargo xtask` commands from the repository root. Use `cargo xtask dev` for the full app and `cargo xtask check` for parallel frontend checks. See [Testing](docs/testing.md) for `cargo xtask check --all`.
 - Use [docs/testing.md](docs/testing.md) as the checklist rather than maintaining another full copy here. [.github/workflows/rust-ci.yml](.github/workflows/rust-ci.yml) defines the actual CI jobs, platform matrix, and preparation steps.
 - For UI text/i18n changes, also run `bun run i18n:check` from `desktop/` (or `cargo xtask i18n` from the repo root).
 - Before native checks on a clean checkout, build the frontend with `bun run build` from `desktop/`. On Windows, follow CI's Sherpa runtime preparation before direct Cargo builds/tests; plain Cargo does not run Tauri's bundling hook. Run Cargo commands in `desktop/src-tauri/`, using `--locked` where CI does.

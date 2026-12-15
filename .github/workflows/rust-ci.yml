@@ -146,7 +146,7 @@ jobs:
   # ---------------------------------------------------------------
   # Formatting only. Clippy moved into build-test, where it already ran for
   # Windows and macOS. Keeping the Linux pass here meant standing up a whole
-  # second environment — apt dependencies, Node, pnpm, a `pnpm build` for
+  # second environment — apt dependencies, Node, Bun, a `bun run build` for
   # `generate_context!()` and a cargo cache of its own — all of which
   # build-test builds for ubuntu anyway. Do not move clippy back here.
   #
@@ -272,6 +272,10 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      - name: Test xtask
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        run: cargo test --locked --manifest-path xtask/Cargo.toml
+
       - name: Install frontend deps
         if: needs.changes.outputs.app != 'false'
         working-directory: desktop
@@ -370,7 +374,7 @@ jobs:
 
       # Clippy on all three operating systems, Linux included. The Linux pass
       # used to live in a separate lint job that stood up its own environment
-      # for it — apt dependencies, Node, pnpm, a frontend build and its own
+      # for it — apt dependencies, Node, Bun, a frontend build and its own
       # cargo cache — even though this job builds exactly that for ubuntu
       # anyway.
       #
@@ -429,6 +433,7 @@ jobs:
       - name: Test
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
+        shell: bash
         run: |
           cargo nextest run --locked --workspace
           cargo test --locked --workspace --doc
