@@ -11,6 +11,10 @@ dependencies = [
 
 [tool.pytest.ini_options]
 testpaths = ["."]
+markers = [
+    "source_modules: exercise individual module requests on the ordinary dev server",
+    "ui_target(platform, mode, exclude_browser): restrict a test to matching CI targets",
+]
 addopts = "--tracing=retain-on-failure --screenshot=only-on-failure --output=test-results"
 
 [dependency-groups]

@@ -700,6 +700,22 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_release_allows_a_new_press_after_half_a_second_of_quiet() {
+        let now = Instant::now();
+        let mut stopped = Vec::new();
+        {
+            let mut key = ShortcutPress::new(|id| stopped.push(id));
+            key.press(now, 0, || None);
+            key.press(now + std::time::Duration::from_millis(499), 0, || {
+                panic!("repeat")
+            });
+            key.press(now + std::time::Duration::from_millis(999), 0, || Some(42));
+            key.release();
+        }
+        assert_eq!(stopped, [42]);
+    }
+
+    #[test]
     fn toggle_or_refused_start_never_stops_a_different_session() {
         let now = Instant::now();
         let mut key = ShortcutPress::new(|_| panic!("wrong session"));
@@ -1171,6 +1187,19 @@ mod tests {
             "win+l",
         ] {
             assert!(reserved(combo, "windows"), "{combo}");
+            assert!(!reserved(combo, "macos"), "{combo}");
+        }
+        for combo in [
+            "ctrl+tab",
+            "ctrl+q",
+            "ctrl+h",
+            "ctrl+m",
+            "ctrl+space",
+            "alt+l",
+        ] {
+            assert!(!reserved(combo, "windows"), "{combo}");
+        }
+        for combo in ["cmd+y", "alt+q"] {
             assert!(!reserved(combo, "macos"), "{combo}");
         }
         for combo in [

@@ -107,6 +107,12 @@ class QualityMetricsTests(unittest.TestCase):
         bad=self.quality('where it remains',reference,input_text=reference['asr_text'])
         self.assertEqual(bad['correct_input_damage'],1)
 
+    def test_zero_editing_time_counts_as_a_review(self):
+        result = self.quality('text', dict(asr_text=None, status='unreviewed'), dict(editing_seconds=0))
+        timing = aggregate_quality([result])['editing_time']
+        self.assertEqual(timing['reviewed_records'], 1)
+        self.assertEqual(timing['seconds_per_audio_minute'], 0)
+
     def test_manual_time_rejects_nonfinite_and_negative_values(self):
         for value in [-1,float('nan'),float('inf')]:
             with self.assertRaises(ValueError):

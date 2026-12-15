@@ -223,6 +223,7 @@ def test_emergency_copy_stays_visible_until_dismissed(app, page):
     ui.emit(
         "paste-failed", {"session_id": 1, "message": message, "emergency_copy": True}
     )
+    expect(page.locator(".sidebar-footer")).to_contain_text("Ошибка")
     ui.emit("recording-started", 2)
     notice = page.locator(".window-banner").filter(has_text=message)
     expect(notice).to_be_visible()
@@ -1050,12 +1051,17 @@ def test_preview_offset_uses_window_scale_throughout_range(app, page, form, anch
                 field.fill(str(offset))
                 field.press("Tab")
                 expect(field).to_be_enabled()
-            screen.scroll_into_view_if_needed()
-            expect(mini).to_have_js_property("clientWidth", window_width)
-            bounds, box = screen.evaluate(
-                "e => [e.getBoundingClientRect().toJSON(), "
-                "e.querySelector('.overlay-mini').getBoundingClientRect().toJSON()]"
-            )
+            # Scroll once after a resize. Subsequent offsets are relative to the
+            # same preview, so take all three measurements in one browser frame.
+            if offset == 0:
+                screen.scroll_into_view_if_needed()
+                expect(mini).to_have_js_property("clientWidth", window_width)
+            bounds, box, client_width = screen.evaluate("""screen => {
+                const mini = screen.querySelector('.overlay-mini');
+                return [screen.getBoundingClientRect().toJSON(),
+                        mini.getBoundingClientRect().toJSON(), mini.clientWidth];
+            }""")
+            assert client_width == window_width
             scale = bounds["width"] / 1920
             assert box["width"] == pytest.approx(window_width * scale, abs=0.1)
             assert box["height"] == pytest.approx(window_height * scale, abs=0.1)
@@ -1223,9 +1229,8 @@ def test_audio_recordings_are_opt_in_with_a_keep_limit(app, page):
     )
 
 
-def test_capture_accepts_current_shortcut_consumed_by_the_os(app, page, pytestconfig):
-    if pytestconfig.getoption("--ui-build-platform") != "windows":
-        pytest.skip("Only Windows consumes the registered shortcut during capture")
+@pytest.mark.ui_target(platform="windows")
+def test_capture_accepts_current_shortcut_consumed_by_the_os(app, page):
     ui = app(config={"hotkey": "f8"})
     page.locator(".hotkey-display__edit").click()
     page.get_by_role("button", name="Записать", exact=True).click()

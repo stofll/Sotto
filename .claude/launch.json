@@ -3,20 +3,21 @@
   "configurations": [
     {
       "name": "sotto-ui",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
         "run",
-        "dev",
-        "--prefix",
-        "desktop"
+        "--cwd",
+        "desktop",
+        "dev"
       ],
       "port": 1420
     },
     {
       "name": "site",
-      "runtimeExecutable": "pnpm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
-        "--dir",
+        "run",
+        "--cwd",
         "site",
         "dev",
         "--host",

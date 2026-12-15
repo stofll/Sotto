@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import test from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 import { checkPreparedRelease } from './check-prepared-release.mjs';
 import { updateVersions, versionFiles } from './release-version.mjs';
 
@@ -17,9 +17,9 @@ function git(root, ...args) {
   }).trim();
 }
 
-function fixture(t, { marker = 'Release-Preparation: 123', version = '0.1.0' } = {}) {
+function fixture({ marker = 'Release-Preparation: 123', version = '0.1.0' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'sotto-prepared-release-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   for (const path of versionFiles) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     copyFileSync(join(checkout, path), join(root, path));
@@ -50,9 +50,9 @@ function fixture(t, { marker = 'Release-Preparation: 123', version = '0.1.0' } =
   return { root, source, run, job, requests, check, waits: () => waits };
 }
 
-test('reuses successful preparation for stable and beta tags and the exact version push', async (t) => {
+test('reuses successful preparation for stable and beta tags and the exact version push', async () => {
   for (const version of ['0.1.0', '0.1.0-beta.1']) {
-    const f = fixture(t, { version });
+    const f = fixture({ version });
     assert.equal(await f.check(), true);
     assert.equal(await f.check({ before: f.source }), true);
     assert.equal(await f.check({ before: 'a'.repeat(40) }), false);
@@ -62,24 +62,24 @@ test('reuses successful preparation for stable and beta tags and the exact versi
   }
 });
 
-test('ordinary commits and legacy tags keep checks without querying Actions', async (t) => {
+test('ordinary commits and legacy tags keep checks without querying Actions', async () => {
   for (const marker of ['', 'Release-Preparation: invalid', 'Release-Preparation: 123\nRelease-Preparation: 456']) {
-    const f = fixture(t, { marker });
+    const f = fixture({ marker });
     assert.equal(await f.check(), false);
     assert.deepEqual(f.requests, []);
   }
 });
 
-test('verifies the two-commit shallow checkout used by both workflows', async (t) => {
-  const f = fixture(t);
+test('verifies the two-commit shallow checkout used by both workflows', async () => {
+  const f = fixture();
   const shallow = join(f.root, 'shallow');
   git(f.root, 'clone', '--depth=2', pathToFileURL(f.root).href, shallow);
   assert.equal(git(shallow, 'rev-parse', '--is-shallow-repository'), 'true');
   assert.equal(await f.check({ root: shallow, before: f.source }), true);
 });
 
-test('CLI keeps checks for a legacy tag and appends its decision without modifying Git', (t) => {
-  const f = fixture(t, { marker: '' });
+test('CLI keeps checks for a legacy tag and appends its decision without modifying Git', () => {
+  const f = fixture({ marker: '' });
   const output = join(f.root, 'outputs');
   const head = git(f.root, 'rev-parse', 'HEAD');
   writeFileSync(output, 'existing=value\n');
@@ -91,9 +91,9 @@ test('CLI keeps checks for a legacy tag and appends its decision without modifyi
   assert.equal(git(f.root, 'diff', '--name-only', 'HEAD'), '');
 });
 
-test('a claimed preparation cannot hide code or dependency changes', async (t) => {
+test('a claimed preparation cannot hide code or dependency changes', async () => {
   for (const path of ['source.rs', 'desktop/package.json']) {
-    const f = fixture(t);
+    const f = fixture();
     writeFileSync(join(f.root, path), path.endsWith('.json') ? '{"version":"0.1.0","dependencies":{"extra":"1.0.0"}}\n' : 'changed\n');
     git(f.root, 'add', '.');
     git(f.root, 'commit', '--amend', '--no-edit', '-q');
@@ -102,8 +102,8 @@ test('a claimed preparation cannot hide code or dependency changes', async (t) =
   }
 });
 
-test('rejects merge commits even when their first-parent diff is version-only', async (t) => {
-  const f = fixture(t);
+test('rejects merge commits even when their first-parent diff is version-only', async () => {
+  const f = fixture();
   const other = git(f.root, 'commit-tree', `${f.source}^{tree}`, '-p', f.source, '-m', 'Other');
   const merge = git(f.root, 'commit-tree', 'HEAD^{tree}', '-p', f.source, '-p', other, '-m', 'Release-Preparation: 123');
   git(f.root, 'update-ref', 'HEAD', merge);
@@ -111,19 +111,20 @@ test('rejects merge commits even when their first-parent diff is version-only', 
   assert.deepEqual(f.requests, []);
 });
 
-test('requires the matching repository, source, branch, workflow and release event', async (t) => {
-  const f = fixture(t);
+test('requires the matching repository, source, branch, workflow and release event', async () => {
+  const f = fixture();
   for (const override of [
     { id: 456 }, { head_sha: 'a'.repeat(40) }, { head_branch: 'feature' },
     { path: '.github/workflows/rust-ci.yml' }, { event: 'pull_request' }, { event: 'push' },
     { repository: { full_name: 'other/repo' } }, { head_repository: { full_name: 'fork/repo' } },
   ]) {
-    assert.equal(await f.check({ api: async () => [{ ...f.run, ...override }] }), false);
+    const api = async (endpoint) => endpoint.includes('/jobs?') ? [{ jobs: [f.job] }] : [{ ...f.run, ...override }];
+    assert.equal(await f.check({ api }), false, JSON.stringify(override));
   }
 });
 
-test('never substitutes failed, cancelled or skipped preparation for checks', async (t) => {
-  const f = fixture(t);
+test('never substitutes failed, cancelled or skipped preparation for checks', async () => {
+  const f = fixture();
   for (const conclusion of ['failure', 'cancelled', 'skipped', 'neutral', null]) {
     f.run.conclusion = conclusion;
     assert.equal(await f.check(), false);
@@ -138,8 +139,8 @@ test('never substitutes failed, cancelled or skipped preparation for checks', as
   assert.equal(await f.check(), false);
 });
 
-test('requires the successful version job, including when job results are paginated', async (t) => {
-  const f = fixture(t);
+test('requires the successful version job, including when job results are paginated', async () => {
+  const f = fixture();
   for (const jobs of [[], [{ ...f.job, name: 'Check release changes' }], [f.job, f.job]]) {
     assert.equal(await f.check({ api: async (endpoint) => endpoint.includes('/jobs?') ? [{ jobs }] : [f.run] }), false);
   }
@@ -151,8 +152,8 @@ test('requires the successful version job, including when job results are pagina
   } }), true);
 });
 
-test('waits for the originating run to finish after its atomic push', async (t) => {
-  const f = fixture(t);
+test('waits for the originating run to finish after its atomic push', async () => {
+  const f = fixture();
   f.run.status = 'in_progress';
   f.run.conclusion = null;
   assert.equal(await f.check({ wait: async () => {
@@ -162,8 +163,8 @@ test('waits for the originating run to finish after its atomic push', async (t) 
   assert.equal(f.requests.length, 3);
 });
 
-test('pending preparation has a bounded wait and then keeps checks', async (t) => {
-  const f = fixture(t);
+test('pending preparation has a bounded wait and then keeps checks', async () => {
+  const f = fixture();
   f.run.status = 'in_progress';
   f.run.conclusion = null;
   assert.equal(await f.check(), false);
@@ -171,8 +172,8 @@ test('pending preparation has a bounded wait and then keeps checks', async (t) =
   assert.equal(f.requests.length, 12);
 });
 
-test('API failures and malformed responses keep checks', async (t) => {
-  const f = fixture(t);
+test('API failures and malformed responses keep checks', async () => {
+  const f = fixture();
   assert.equal(await f.check({ api: async () => { throw new Error('API unavailable'); } }), false);
   assert.equal(await f.check({ api: async () => [] }), false);
   assert.equal(await f.check({ api: async (endpoint) => endpoint.includes('/jobs?') ? [{}] : [f.run] }), false);

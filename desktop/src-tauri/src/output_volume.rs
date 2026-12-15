@@ -210,7 +210,11 @@ enum Request {
 /// restore overtaking its duck would leave the volume down for good.
 #[cfg(windows)]
 fn submit(request: Request) {
+    #[cfg(not(test))]
     let tx = worker();
+    // Keep unit tests on the same bounded send path without starting COM.
+    #[cfg(test)]
+    let tx = tests::REQUESTS.with(|(tx, _)| tx.clone());
     // Dropping a duck is harmless. Dropping a restore is not — but the queue
     // only fills if the worker is wedged, and then a blocking send would
     // wedge the caller too.
@@ -509,6 +513,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(windows)]
+    thread_local! {
+        pub(super) static REQUESTS: (
+            std::sync::mpsc::SyncSender<Request>,
+            std::sync::mpsc::Receiver<Request>,
+        ) = std::sync::mpsc::sync_channel(4);
+    }
+
     #[test]
     fn ducking_is_off_by_default() {
         assert_eq!(target_level(&json!({})), None);
@@ -550,16 +562,37 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn restore_without_duck_is_harmless() {
-        // Called on every stop path, including ones where ducking was off.
+    fn stopping_always_queues_a_restore_after_any_requested_duck() {
+        duck(&json!({ "duck_output_while_recording": false }));
         restore();
+        duck(&json!({ "duck_output_while_recording": true, "duck_output_level": 0.25 }));
+        restore();
+        REQUESTS.with(|(_, rx)| {
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Request::Restore { reply: None })
+            ));
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Request::Duck { level, reply: None }) if level == 0.25
+            ));
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Request::Restore { reply: None })
+            ));
+            assert!(rx.try_recv().is_err());
+        });
     }
 
     #[test]
     fn the_journal_round_trips_and_a_missing_one_reads_empty() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join(JOURNAL_FILE);
+        let nested = dir.path().join("nested");
+        let _guard = crate::test_support::EnvGuard::set("SOTTO_DATA_DIR", &nested);
+        let path = journal_path();
+        assert_eq!(path, nested.join("output-duck.json"));
         assert!(read_journal(&path).is_empty());
         let entries = vec![Ducked {
             session: "{0.0.0.00000000}.{guid}|player.exe".into(),
@@ -596,9 +629,13 @@ mod tests {
 
     #[test]
     fn a_journal_without_timestamps_waits_from_now() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let entries: Vec<Ducked> =
             serde_json::from_str(r#"[{"session":"s","original":0.8,"ducked":0.16}]"#).unwrap();
-        assert_eq!(still_waiting(entries, &[], now_secs()).len(), 1);
+        assert_eq!(still_waiting(entries, &[], now).len(), 1);
     }
 
     #[test]
@@ -622,6 +659,8 @@ mod tests {
         assert!(still_ducked(0.16, 0.16));
         assert!(still_ducked(0.162, 0.16));
         assert!(!still_ducked(0.5, 0.16));
+        assert!(still_ducked(0.004, 0.0));
+        assert!(!still_ducked(0.005, 0.0));
     }
 
     /// Touches the real audio endpoint:

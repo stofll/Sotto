@@ -29,6 +29,12 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(group['cer']['baseline_errors'],10)
         self.assertEqual(group['cer']['delta'],0)
 
+    def test_fewer_candidate_errors_give_negative_deltas(self):
+        result = compare(report('baseline', [2]), report('candidate', [1]), bootstrap_samples=10)
+        group = next(g for g in result['groups'] if g['duration'] == 'all')
+        self.assertAlmostEqual(group['wer']['delta'], -1 / 10)
+        self.assertAlmostEqual(group['cer']['delta'], -2 / 50)
+
     def test_unpaired_human_metrics_do_not_fake_progress(self):
         left,right=report('parakeet-ultra',[0,0]),report('candidate',[0,0])
         left['records'][0]['quality']['ready_without_edits']=False

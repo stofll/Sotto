@@ -41,6 +41,7 @@ def native_pointer_inside(ui, page):
     )
 
 
+@pytest.mark.source_modules
 def test_glow_module_failure_keeps_cancel_available(app, page, pytestconfig):
     production = pytestconfig.getoption("--ui-mode") == "production"
     module_url = (

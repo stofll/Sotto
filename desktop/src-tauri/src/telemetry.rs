@@ -1940,6 +1940,15 @@ mod tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn development_builds_never_fall_back_to_the_production_ingest_key() {
+        let expected = option_env!("SOTTO_POSTHOG_DEV_API_KEY")
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        assert!(build_api_key() == expected);
+    }
+
     #[test]
     fn config_defaults_to_enabled_and_thirty_minutes() {
         let config = json!({});
@@ -1960,6 +1969,11 @@ mod tests {
     #[test]
     fn unavailable_config_keeps_telemetry_disabled() {
         assert!(!enabled_from_config(None));
+        let mut cfg = Config::from_json(json!({ SESSION_TIMEOUT_KEY: 45 }));
+        assert!(enabled_from_config(Some(&cfg)));
+        assert_eq!(session_timeout_minutes_from_config(Some(&cfg)), 45);
+        cfg.set(TELEMETRY_ENABLED_KEY, json!(false)).unwrap();
+        assert!(!enabled_from_config(Some(&cfg)));
     }
 
     #[test]
@@ -2211,6 +2225,7 @@ mod tests {
         assert!(!properties.contains_key("path"));
         assert!(!properties.contains_key("api_key"));
         assert_eq!(properties["stt_provider"], "local");
+        assert_eq!(properties["stage"], "stt");
         assert_eq!(event.name(), "transcription.failed");
     }
 
@@ -2253,6 +2268,7 @@ mod tests {
     #[test]
     fn os_major_parses_macos_windows_and_linux_versions() {
         assert_eq!(parse_os_major("macos", Some("14.6.1")), "14");
+        assert_eq!(parse_os_major("macos", Some("10.15 (22631)")), "10");
         assert_eq!(parse_os_major("macos", Some("26.0")), "26");
         assert_eq!(parse_os_major("windows", Some("10 (19045)")), "10");
         assert_eq!(parse_os_major("windows", Some("10 (22631)")), "11");
@@ -2270,6 +2286,64 @@ mod tests {
         assert_eq!(round_audio_seconds(12.6), 13);
         assert_eq!(round_processing_ms(320, None), 300);
         assert_eq!(round_processing_ms(330, None), 350);
+        let mut status = crate::ai::step::AiStatus {
+            elapsed_seconds: 1.25,
+            ..Default::default()
+        };
+        let mut outcome = completed("hybrid", Some("tiny"), Some(&status));
+        outcome.stt_millis = 1320;
+        let payload = outcome_payload("hybrid", &outcome, None, None);
+        assert_eq!(payload.processing_seconds, 3);
+        assert_eq!(payload.processing_ms, 2550);
+        for invalid in [-1.0, f64::INFINITY, f64::NAN] {
+            status.elapsed_seconds = invalid;
+            assert_eq!(round_processing_ms(320, Some(&status)), 300);
+        }
+    }
+
+    #[test]
+    fn completed_dictations_report_delivery_and_only_bucketed_lengths() {
+        for (result, wire, length, bucket) in [
+            (PasteResult::Success, "success", 80, "1_80"),
+            (PasteResult::ClipboardOnly, "clipboard_only", 81, "81_500"),
+            (PasteResult::Failed, "failed", 501, "501_2000"),
+            (PasteResult::NotApplicable, "not_applicable", 0, "0"),
+            (PasteResult::Success, "success", 10_000, "2001_10000"),
+            (PasteResult::Success, "success", 10_001, "gte_10001"),
+        ] {
+            let mut outcome = completed("local", Some("tiny"), None);
+            outcome.paste_result = result;
+            outcome.chars = length;
+            let payload = outcome_payload("local", &outcome, None, None);
+            assert_eq!(payload.paste_result, wire);
+            assert_eq!(payload.output_length_bucket, bucket);
+        }
+    }
+
+    #[test]
+    fn fallback_reports_only_allowlisted_provider_and_reason_categories() {
+        for (provider, reason, expected) in [
+            ("anthropic", "provider_timeout", Some("timeout")),
+            ("gemini", "missing_api_key", Some("auth")),
+            ("opencode-go", "synthetic private detail", Some("other")),
+            ("compatible", "", None),
+        ] {
+            let status = crate::ai::step::AiStatus {
+                provider: provider.into(),
+                fallback: true,
+                skipped_reason: reason.into(),
+                telemetry_service: Some(ProviderService::Custom),
+                ..Default::default()
+            };
+            let outcome = completed("hybrid", None, Some(&status));
+            let payload = outcome_payload("hybrid", &outcome, None, None);
+            assert_eq!(payload.llm_provider.as_deref(), Some(provider));
+            assert_eq!(payload.llm_service, Some(ProviderService::Custom));
+            assert_eq!(payload.llm_fallback_reason, expected);
+            assert!(!serde_json::to_string(&payload)
+                .unwrap()
+                .contains("synthetic private detail"));
+        }
     }
 
     #[test]
@@ -2322,6 +2396,7 @@ mod tests {
         });
         let payload = app_started_payload_from_value(true, Some(&cfg));
         assert_eq!(payload.start_mode, "autostart");
+        assert_eq!(payload.ui_language, "ru");
         assert!(!payload.onboarding_completed);
         assert_eq!(payload.configured_model, "turbo");
         assert_eq!(payload.speech_language, "ru");
@@ -2336,6 +2411,48 @@ mod tests {
         assert!(!payload.sound_feedback);
         assert!(payload.auto_start);
         assert_eq!(payload.theme, "light");
+    }
+
+    #[test]
+    fn startup_reports_a_downloaded_model_only_for_local_recognition() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        std::fs::File::create(root.path().join("ggml-tiny.bin"))
+            .unwrap()
+            .set_len(10 * 1024 * 1024)
+            .unwrap();
+        for mode in ["local", "hybrid", "cloud"] {
+            let config = json!({"model":"tiny", "ai_processing":{"pipeline_mode":mode}});
+            let payload = app_started_payload_from_value(false, Some(&config));
+            assert_eq!(payload.model_downloaded, mode != "cloud", "{mode}");
+        }
+    }
+
+    #[test]
+    fn startup_excludes_inactive_dictionaries_and_local_models_in_cloud_mode() {
+        let cfg = json!({
+            "ui_language": "en",
+            "model": "tiny",
+            "ai_processing": {"pipeline_mode": "cloud", "profiles": [{"id": "p1"}]},
+            "text_formatting": {
+                "enabled_presets": ["work_apps"],
+                "dictionary_sets": [
+                    {"id":"u1", "name":"Disabled", "enabled":false, "words":["Sotto"]},
+                    {"id":"u2", "name":"Empty", "enabled":true, "words":[]}
+                ]
+            }
+        });
+        let payload = app_started_payload_from_value(false, Some(&cfg));
+        assert_eq!(payload.ui_language, "en");
+        assert_eq!(payload.pipeline_mode, "cloud");
+        assert_eq!(payload.configured_model, "none");
+        assert!(!payload.model_downloaded);
+        assert!(!payload.has_custom_dictionary);
+        assert_eq!(payload.enabled_presets, ["work_apps"]);
+        assert_eq!(payload.llm_profiles_bucket, "1");
+        let defaults = app_started_payload_from_value(false, None);
+        assert_eq!(defaults.llm_profiles_bucket, "0");
+        assert_eq!(defaults.pipeline_mode, "local");
     }
 
     /// The estimate must track the statistics writer's rate, not a literal
@@ -2497,6 +2614,10 @@ mod tests {
         // Every base URL the shipped provider presets use resolves to a
         // named service; see `aiShared.ts`. A local server stays `custom`.
         for (endpoint, expected) in [
+            (
+                "https://generativelanguage.googleapis.com/v1beta",
+                ProviderService::Gemini,
+            ),
             ("https://openrouter.ai/api/v1", ProviderService::Openrouter),
             ("https://opencode.ai/zen/v1", ProviderService::Opencode),
             ("https://opencode.ai/zen/go/v1", ProviderService::Opencode),
@@ -2542,6 +2663,16 @@ mod tests {
         );
         assert!(skipped.llm_service.is_none());
         status.attempted = true;
+        let pending = outcome_payload(
+            "hybrid",
+            &completed("hybrid", None, Some(&status)),
+            None,
+            None,
+        );
+        assert_eq!(pending.llm_provider.as_deref(), Some("compatible"));
+        assert_eq!(pending.llm_service, Some(ProviderService::Openrouter));
+        assert!(pending.llm_model.is_none());
+
         status.fallback = true;
         let attempted = outcome_payload(
             "hybrid",
@@ -2590,6 +2721,20 @@ mod tests {
     }
 
     #[test]
+    fn installation_identity_is_a_persistent_uuid_scoped_to_one_database() {
+        let installation = || {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(include_str!("migrations/v5.sql"))
+                .unwrap();
+            let id = ensure_installation_id(&conn).unwrap();
+            Uuid::parse_str(&id).unwrap();
+            assert_eq!(ensure_installation_id(&conn).unwrap(), id);
+            id
+        };
+        assert_ne!(installation(), installation());
+    }
+
+    #[test]
     fn outbox_insert_is_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("migrations/v5.sql"))
@@ -2607,6 +2752,37 @@ mod tests {
 
     /// The cap is enforced on the flush tick rather than per insert, so it
     /// has to survive a burst that overshoots it.
+    #[test]
+    fn outbox_expiry_applies_even_below_the_size_limit() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("migrations/v5.sql"))
+            .unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        for (id, age_days) in [("expired", 8.0), ("recent", 6.0)] {
+            insert_outbox(
+                &conn,
+                &QueuedEvent {
+                    event_id: id.into(),
+                    event_name: "app.started",
+                    properties_json: "{}".into(),
+                    created_at: now - age_days * 86_400.0,
+                },
+            )
+            .unwrap();
+        }
+        prune_outbox(&conn).unwrap();
+        assert_eq!(outbox_len(&conn), 1);
+        let id: String = conn
+            .query_row("SELECT event_id FROM telemetry_outbox", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(id, "recent");
+    }
+
     #[test]
     fn pruning_keeps_the_newest_rows_within_the_cap() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2680,7 +2856,11 @@ mod tests {
 
     #[test]
     fn retry_delay_is_bounded() {
-        assert!(retry_delay_seconds(0, "abc") >= 4.5);
+        for (attempt, base) in [(0, 5.0), (1, 10.0), (4, 80.0)] {
+            let delay = retry_delay_seconds(attempt, "abc");
+            assert!((base * 0.9..=base * 1.1).contains(&delay));
+        }
+        assert!(retry_delay_seconds(1, "0ab") < retry_delay_seconds(1, "f01"));
         assert!(retry_delay_seconds(20, "abc") <= 3_600.0);
     }
 

@@ -2942,6 +2942,25 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(all(windows, sotto_sherpa))]
+    #[test]
+    fn bundle_recovery_preserves_files_when_the_checksum_read_is_blocked() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = bundle_manifest_entry("moonshine-base-en").unwrap();
+        let dir = root.path().join(entry.directory_name);
+        std::fs::create_dir(&dir).unwrap();
+        let artifact = &entry.artifacts[0];
+        let path = dir.join(artifact.file_name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(artifact.expected_bytes).unwrap();
+        // Windows permits inspection and opening but denies reads on another handle.
+        file.try_lock().unwrap();
+        let error = recover_bundle_if_needed_at(entry.public_id, root.path()).unwrap_err();
+        drop(file);
+        assert!(error.starts_with("MODEL_READ_FAILED:"), "{error}");
+        assert_eq!(path.metadata().unwrap().len(), artifact.expected_bytes);
+    }
+
     #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_removes_final_dir_when_artifact_size_is_wrong() {
@@ -3171,6 +3190,17 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(desktop)]
+    #[test]
+    fn cleanup_rechecks_that_the_bundle_directory_still_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let checked = checked_bundle_files(dir.path(), |_| true).unwrap();
+        checked.verify_location(dir.path()).unwrap();
+        assert!(checked
+            .verify_location(&dir.path().join("missing"))
+            .is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_rejects_a_directory_replaced_after_inspection() {
@@ -3233,6 +3263,20 @@ mod tests {
         std::fs::remove_file(path.join(".sotto-cache-copy.ort")).unwrap();
         assert!(delete_cached_model(entry.public_id).unwrap());
         assert!(!path.exists());
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn nested_directory_with_an_allowed_filename_is_unsafe() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("tokens.txt");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("keep"), b"mine").unwrap();
+        let err = checked_bundle_files(root.path(), |name| name == "tokens.txt")
+            .err()
+            .expect("reject a directory masquerading as a model artifact");
+        assert!(err.to_string().contains("unsafe model path"), "{err}");
+        assert_eq!(std::fs::read(nested.join("keep")).unwrap(), b"mine");
     }
 
     #[cfg(sotto_sherpa)]
@@ -3373,6 +3417,8 @@ mod tests {
         assert!(turbo.loaded, "turbo must be loaded when reported loaded");
         let tiny = models.iter().find(|m| m.id == "tiny").unwrap();
         assert!(!tiny.selected && !tiny.loaded, "tiny must be neither");
+        assert_eq!(tiny.ram_bytes, Some(410 * 1024 * 1024));
+        assert_eq!(tiny.ram, "~0.4 GB");
     }
 
     #[cfg(sotto_sherpa)]
@@ -3384,6 +3430,8 @@ mod tests {
         let gigaam = models.iter().find(|m| m.id == "gigaam-v3").unwrap();
         assert!(gigaam.selected, "gigaam must be selected when requested");
         assert!(gigaam.loaded, "gigaam must be loaded when reported loaded");
+        assert_eq!(gigaam.ram_bytes, Some(512 * 1024 * 1024));
+        assert_eq!(gigaam.ram, "~0.5 GB");
     }
 
     #[test]
@@ -3403,6 +3451,12 @@ mod tests {
             local.loaded,
             "local model must be loaded when reported loaded"
         );
+    }
+
+    #[test]
+    fn missing_model_is_not_a_storage_failure() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!inspect_model_file(&root.path().join("missing.bin")).unwrap());
     }
 
     #[test]

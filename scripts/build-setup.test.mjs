@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +9,10 @@ import { validatePayload, parseArgs } from "./build-setup.mjs";
 test("requires explicit payload, digest and destination", () => {
   assert.throws(() => parseArgs(["--payload", "file.exe"]));
   assert.throws(() => parseArgs(["--payload", "--output"]), /Usage: bun run setup:package/);
-  assert.throws(() => parseArgs(["--payload", "a", "--payload", "b"]));
-  assert.deepEqual(parseArgs(["--payload", "a b.exe", "--sha256", "abc", "--output", "out.exe"]),
+  const args = ["--payload", "a b.exe", "--sha256", "abc", "--output", "out.exe"];
+  assert.throws(() => parseArgs([...args, "--payload", "other.exe"]), /Duplicate/);
+  assert.throws(() => parseArgs([...args, "--unknown", "value"]), /Usage/);
+  assert.deepEqual(parseArgs(args),
     { "--payload": "a b.exe", "--sha256": "abc", "--output": "out.exe" });
 });
 test("rejects another version or damaged package before building", () => {
@@ -21,6 +23,7 @@ test("rejects another version or damaged package before building", () => {
     writeFileSync(file, bytes);
     const hash = createHash("sha256").update(bytes).digest("hex");
     validatePayload(file, "1.2.3", hash);
+    validatePayload(file, "1.2.3", hash.toUpperCase());
     assert.throws(() => validatePayload(file, "1.2.4", hash), /version/);
     assert.throws(() => validatePayload(file, "1.2.3", "0".repeat(64)), /mismatch/);
     const old = Buffer.from("MZ-old-package");

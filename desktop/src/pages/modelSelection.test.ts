@@ -25,13 +25,15 @@ describe("model selection contract", () => {
     expect(calls).toEqual(["load:gigaam-v3", "save:gigaam-v3"]);
   });
 
-  it("restores the old engine if config persistence fails", async () => {
+  it.each([
+    ["CONFIG_WRITE_FAILED", async (): Promise<never> => { throw new Error("CONFIG_WRITE_FAILED"); }],
+    ["MODEL_CONFIG_SAVE_FAILED", async (): Promise<null> => null],
+  ] as const)("restores the old engine after %s", async (error, persist) => {
     const calls: string[] = [];
     const load = vi.fn(async (modelId: string) => { calls.push(`load:${modelId}`); });
-    const persist = vi.fn(async () => { throw new Error("CONFIG_WRITE_FAILED"); });
 
     await expect(loadThenPersistModel("gigaam-v3", "turbo", load, persist))
-      .rejects.toThrow("CONFIG_WRITE_FAILED");
+      .rejects.toThrow(error);
     expect(calls).toEqual(["load:gigaam-v3", "load:turbo"]);
   });
 });

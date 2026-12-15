@@ -125,7 +125,7 @@ fn main() {
             .open(".tauri-native/gigaam/.build.lock")
             .expect("open GigaAM build lock");
         lock.lock().expect("lock GigaAM runtime build");
-        let status = std::process::Command::new("node")
+        let status = std::process::Command::new("bun")
             .arg("../../scripts/build-gigaam-runtime.mjs")
             .status()
             .expect("start GigaAM runtime preparation");

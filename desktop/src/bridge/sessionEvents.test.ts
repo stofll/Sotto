@@ -5,6 +5,7 @@ describe("session event routing", () => {
   it("reads numeric and object session ids", () => {
     expect(sessionIdOf(7)).toBe(7);
     expect(sessionIdOf({ session_id: 8 })).toBe(8);
+    expect(sessionIdOf({ session_id: Number.NaN })).toBeNull();
     expect(sessionIdOf({ message: "engine busy" })).toBeNull();
   });
 

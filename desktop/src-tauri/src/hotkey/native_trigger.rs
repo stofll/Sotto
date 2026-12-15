@@ -10,6 +10,8 @@
 //! - Other platforms: rejected cleanly.
 
 use std::sync::{LazyLock, Mutex};
+#[cfg(any(windows, target_os = "macos", test))]
+use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
@@ -265,6 +267,13 @@ fn dispatch_events(
     });
 }
 
+// Queued input during a hold must not postpone the physical release check.
+#[cfg(any(windows, target_os = "macos", test))]
+fn physical_check_timeout(armed_at: Instant, now: Instant) -> Duration {
+    let deadline = armed_at + Duration::from_millis(250);
+    deadline.saturating_duration_since(now)
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn process_events(
     trigger: NativeTrigger,
@@ -273,17 +282,15 @@ fn process_events(
     mut handle: impl FnMut(&mut TriggerStateMachine, TriggerEvent),
 ) {
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::{Duration, Instant};
     let mut machine = TriggerStateMachine::new(trigger);
-    let interval = Duration::from_millis(250);
-    let mut next = Instant::now();
+    let mut armed_at = Instant::now();
     loop {
         let event = if machine.is_down() {
-            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            match rx.recv_timeout(physical_check_timeout(armed_at, Instant::now())) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
-                    next = Instant::now() + interval;
+                    armed_at = Instant::now();
                     if platform::physically_down(trigger) {
                         continue;
                     }
@@ -292,7 +299,7 @@ fn process_events(
             }
         } else {
             let Ok(event) = rx.recv() else { break };
-            next = Instant::now() + interval;
+            armed_at = Instant::now();
             event
         };
         // Disconnecting the channel still drains buffered inputs. Discard them
@@ -914,6 +921,15 @@ mod platform {
             ),
             Some(TriggerEvent::OtherInput)
         );
+        assert_eq!(
+            classify_raw_input(
+                &raw,
+                NativeTrigger::RightCtrl,
+                false,
+                &mut WinModifiers::default()
+            ),
+            None
+        );
         raw.header.dwType = RIM_TYPEKEYBOARD;
         raw.data.keyboard.VKey = WIN_VK_RCONTROL;
         assert_eq!(
@@ -924,6 +940,25 @@ mod platform {
                 &mut WinModifiers::default()
             ),
             None
+        );
+    }
+
+    #[test]
+    fn physical_right_ctrl_press_and_release_are_delivered_to_the_trigger() {
+        let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+        raw.header.dwType = RIM_TYPEKEYBOARD;
+        raw.header.hDevice = 1;
+        raw.data.keyboard.VKey = WIN_VK_RCONTROL;
+        let mut modifiers = WinModifiers::default();
+        let trigger = NativeTrigger::RightCtrl;
+        assert_eq!(
+            classify_raw_input(&raw, trigger, false, &mut modifiers),
+            Some(TriggerEvent::Down)
+        );
+        raw.data.keyboard.Flags = WIN_RI_KEY_BREAK as u16;
+        assert_eq!(
+            classify_raw_input(&raw, trigger, true, &mut modifiers),
+            Some(TriggerEvent::Up)
         );
     }
 
@@ -1633,6 +1668,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn physical_release_check_waits_only_for_the_remaining_hold_interval() {
+        let pressed = Instant::now();
+        for (elapsed, remaining) in [(0, 250), (100, 150), (250, 0), (300, 0)] {
+            let now = pressed + Duration::from_millis(elapsed);
+            assert_eq!(
+                physical_check_timeout(pressed, now),
+                Duration::from_millis(remaining)
+            );
+        }
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn retiring_a_listener_discards_queued_clicks_and_finishes_its_hold() {
@@ -1670,6 +1717,33 @@ mod tests {
     }
 
     #[test]
+    fn mac_left_side_modifiers_never_start_a_right_side_binding() {
+        for (trigger, key, flags) in [
+            (
+                NativeTrigger::RightCtrl,
+                59,
+                MAC_FLAG_CONTROL | MAC_DEVICE_LCTRL,
+            ),
+            (
+                NativeTrigger::RightAlt,
+                58,
+                MAC_FLAG_ALTERNATE | MAC_DEVICE_LALT,
+            ),
+            (
+                NativeTrigger::RightCmd,
+                55,
+                MAC_FLAG_COMMAND | MAC_DEVICE_LCMD,
+            ),
+        ] {
+            assert_eq!(
+                classify_mac_flags_changed(key, flags, trigger),
+                Some(TriggerEvent::OtherInput)
+            );
+            assert_eq!(classify_mac_flags_changed(key, 0, trigger), None);
+        }
+    }
+
+    #[test]
     fn preheld_modifiers_cancel_only_toggle_even_if_released_first() {
         for (trigger, key, flags, left) in [
             (
@@ -1691,7 +1765,19 @@ mod tests {
                 MAC_DEVICE_LCMD,
             ),
         ] {
-            for other in [1 << 17, 2, 4, left, 1 << 23] {
+            for other in [
+                1 << 17,
+                2,
+                4,
+                left,
+                1 << 23,
+                MAC_FLAG_CONTROL,
+                MAC_FLAG_COMMAND,
+                MAC_FLAG_ALTERNATE,
+            ] {
+                if flags & other != 0 {
+                    continue;
+                }
                 let down = classify_mac_flags_changed(key, flags | other, trigger).unwrap();
                 let up = classify_mac_flags_changed(key, 0, trigger).unwrap();
                 let mut machine = TriggerStateMachine::new(trigger);
@@ -1704,6 +1790,16 @@ mod tests {
                 assert_eq!(machine.handle(up, true), Some(TriggerAction::Toggle));
             }
         }
+    }
+
+    #[test]
+    fn pressing_fn_interrupts_a_modifier_tap_but_releasing_it_does_not() {
+        let trigger = NativeTrigger::RightCtrl;
+        assert_eq!(
+            classify_mac_flags_changed(63, 1 << 23, trigger),
+            Some(TriggerEvent::OtherInput)
+        );
+        assert_eq!(classify_mac_flags_changed(63, 0, trigger), None);
     }
 
     #[test]
@@ -1752,6 +1848,93 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn right_command_is_unavailable_on_windows_but_right_control_is_supported() {
+        assert!(NativeTrigger::RightCtrl.supported_on_current_platform());
+        assert!(!NativeTrigger::RightCmd.supported_on_current_platform());
+        assert!(unsupported_message(NativeTrigger::RightCmd).contains("macOS"));
+    }
+
+    #[test]
+    fn win_releasing_one_shift_keeps_the_other_in_the_chord() {
+        for (first, second, released) in [(0x2a, 0x36, 0xA1), (0x36, 0x2a, 0xA0)] {
+            let mut keys = WinModifiers::default();
+            keys.update(0x10, 0, first);
+            keys.update(0x10, 0, second);
+            keys.update(0x10, WIN_RI_KEY_BREAK, first);
+            assert_eq!(keys.down(NativeTrigger::RightCtrl), TriggerEvent::ChordDown);
+            // A side-specific release must clear the matching generic Shift press.
+            keys.update(released, WIN_RI_KEY_BREAK, second);
+            assert_eq!(keys.down(NativeTrigger::RightCtrl), TriggerEvent::Down);
+        }
+    }
+
+    #[test]
+    fn win_raw_chords_preserve_modifier_sides_and_release_state() {
+        for (key, flags, trigger, expected) in [
+            (0x5B, 0, NativeTrigger::RightCtrl, TriggerEvent::ChordDown),
+            (0x5C, 0, NativeTrigger::RightAlt, TriggerEvent::ChordDown),
+            (
+                WIN_VK_CONTROL,
+                0,
+                NativeTrigger::RightCtrl,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_CONTROL,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightCtrl,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::Down,
+            ),
+        ] {
+            let mut keys = WinModifiers::default();
+            keys.update(key, flags, 0);
+            assert_eq!(keys.down(trigger), expected, "{key:#x} flags {flags}");
+            keys.update(key, flags | WIN_RI_KEY_BREAK, 0);
+            assert_eq!(keys.down(trigger), TriggerEvent::Down);
+        }
+    }
+
+    #[test]
+    fn win_left_and_extended_keys_do_not_masquerade_as_the_bound_modifier() {
+        for (trigger, key) in [
+            (NativeTrigger::RightCtrl, WIN_VK_CONTROL),
+            (NativeTrigger::RightAlt, WIN_VK_MENU),
+        ] {
+            assert_eq!(
+                classify_win_raw_keyboard(key, 0, trigger, false),
+                Some(TriggerEvent::OtherInput)
+            );
+            assert_eq!(
+                classify_win_raw_keyboard(key, WIN_RI_KEY_E0, trigger, false),
+                Some(TriggerEvent::Down)
+            );
+        }
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_CONTROL, WIN_RI_KEY_E0, NativeTrigger::RightAlt, true),
+            Some(TriggerEvent::OtherInput)
+        );
+    }
+
     #[test]
     fn win_queued_shift_release_does_not_turn_a_chord_into_a_tap() {
         let mut keys = WinModifiers::default();
@@ -1793,6 +1976,10 @@ mod tests {
         assert_eq!(
             classify_win_raw_keyboard(WIN_VK_MENU, WIN_RI_KEY_E0, NativeTrigger::RightAlt, false),
             Some(TriggerEvent::Down)
+        );
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_CONTROL, 0, NativeTrigger::RightAlt, false),
+            Some(TriggerEvent::OtherInput)
         );
         // Synthetic non-E0 VK_CONTROL auto-repeat during AltGr hold must not cancel toggle.
         assert_eq!(

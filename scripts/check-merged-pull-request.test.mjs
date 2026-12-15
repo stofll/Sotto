@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { checkMergedPullRequest, REQUIRED_JOBS } from './check-merged-pull-request.mjs';
 
 const repo = 'owner/repo';
@@ -102,6 +103,37 @@ test('requires every repeated job, including the real Rust tests', async () => {
   const rust = standIn.state.jobs[standIn.state.runs['rust-ci.yml'][0].id];
   rust.find((job) => job.name === 'Build + test (windows-latest)').steps = [];
   assert.equal(await standIn.check(), false);
+});
+
+test('duplicate successful jobs make the required result ambiguous', async () => {
+  const f = github();
+  const jobs = f.state.jobs[f.state.runs['ui-tests.yml'][0].id];
+  jobs.push({ ...jobs.find(job => job.name === 'browser-ui') });
+  assert.equal(await f.check(), false);
+});
+
+test('release reuse requires both halves of each split browser run', async () => {
+  const f = github();
+  const id = f.state.runs['ui-tests.yml'][0].id;
+  const shards = f.state.jobs[id].filter(job => job.name.startsWith('browser-tests (dev, webkit,'));
+  assert.equal(shards.length, 2);
+  f.state.jobs[id] = f.state.jobs[id].filter(job => job !== shards[1]);
+  assert.equal(await f.check(), false);
+});
+
+test('the UI matrix covers each browser and mode exactly once across its shards', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/ui-tests.yml', import.meta.url), 'utf8');
+  const job = Bun.YAML.parse(yaml).jobs['browser-tests'];
+  const matrix = job.strategy.matrix.include;
+  const names = matrix.map(row =>
+    job.name.replace(/\$\{\{ matrix\.(\w+) \}\}/g, (_, field) => row[field]));
+  assert.deepEqual([...names, 'browser-ui'].sort(), [...REQUIRED_JOBS['ui-tests.yml']].sort());
+  for (const mode of ['production', 'dev']) {
+    for (const browser of ['chromium', 'webkit']) {
+      const parts = matrix.filter(m => m.mode === mode && m.browser === browser).map(m => m.shard);
+      assert.deepEqual(parts.sort(), mode === 'production' && browser === 'chromium' ? ['all'] : [1, 2]);
+    }
+  }
 });
 
 test('reads jobs from the run attempt that produced the result', async () => {

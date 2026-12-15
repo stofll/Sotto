@@ -2258,6 +2258,35 @@ mod telemetry_context_tests {
     use serde_json::json;
 
     #[test]
+    fn dictation_context_reflects_the_selected_pipeline_and_device() {
+        let config = Config::from_json(json!({
+            "ai_processing": {"pipeline_mode": "hybrid"},
+            "recording_mode": "toggle",
+            "device": "gpu",
+            "text_formatting": {"enabled": false},
+        }));
+        assert_eq!(super::telemetry_pipeline_mode(None), "local");
+        assert_eq!(super::telemetry_pipeline_mode(Some(&config)), "hybrid");
+        assert!(matches!(
+            super::telemetry_recording_mode(&config),
+            crate::telemetry::RecordingMode::Toggle
+        ));
+        assert!(!super::telemetry_formatting_enabled(&config));
+        assert!(super::telemetry_formatting_enabled(&Config::from_json(
+            json!({"text_formatting":{"enabled":true}})
+        )));
+        assert!(matches!(
+            super::telemetry_compute(&config, Some("tiny")),
+            crate::telemetry::Compute::Gpu
+        ));
+        #[cfg(sotto_sherpa)]
+        assert!(matches!(
+            super::telemetry_compute(&config, Some("gigaam-v3")),
+            crate::telemetry::Compute::Cpu
+        ));
+    }
+
+    #[test]
     fn pre_engine_failures_keep_model_context_but_not_a_device() {
         let config = Config::from_json(json!({
             "model": "tiny",
@@ -2733,6 +2762,12 @@ mod completion_tests {
             } else {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
+        }
+        for text in ["A", "ок"] {
+            assert!(matches!(
+                dictation_delivery(false, true, false, Ok(ctc(text))),
+                DictationDelivery::Ready(_)
+            ));
         }
         let mut quiet = ctc("о");
         quiet.silent_pcm = crate::whisper::silent_pcm(&[0.0, 0.0001, -0.0001]);

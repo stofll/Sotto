@@ -473,9 +473,32 @@ mod tests {
             invalid["words"] = json!([word]);
             assert!(dictionary_export_content(&invalid.to_string()).is_err());
         }
-        let mut oversized = valid;
-        oversized["description"] = json!("x".repeat(MAX_DICTIONARY_JSON_BYTES));
-        assert!(dictionary_export_content(&oversized.to_string()).is_err());
+        let mut large = valid;
+        let padding = MAX_DICTIONARY_JSON_BYTES - large.to_string().len();
+        large["description"] = Value::String("x".repeat(padding));
+        let mut at_limit = large.to_string();
+        drop(large);
+        assert_eq!(at_limit.len(), MAX_DICTIONARY_JSON_BYTES);
+        // Indentation would make this file too large to import again.
+        assert_eq!(
+            dictionary_export_content(&at_limit).unwrap().len(),
+            MAX_DICTIONARY_JSON_BYTES
+        );
+        at_limit.push(' ');
+        assert!(dictionary_export_content(&at_limit).is_err());
+    }
+
+    #[test]
+    fn dictionary_export_accepts_exact_term_limits() {
+        let dictionary = json!({
+            "version": 1, "name": "Terms", "description": "",
+            "words": ["я".repeat(128), "one two three four five six seven eight"]
+        });
+        let exported = dictionary_export_content(&dictionary.to_string()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&exported).unwrap(),
+            dictionary
+        );
     }
 
     #[test]
@@ -498,6 +521,9 @@ mod tests {
             {"id": "old", "name": "Old", "enabled": false, "words": ["x".repeat(MAX_TERM_CHARS + 1)]}
         ]}});
         assert!(validate_change(&prior, &prior).is_ok());
+        let mut renamed = prior.clone();
+        renamed["text_formatting"]["dictionary_sets"][0]["name"] = json!("Renamed");
+        assert!(validate_change(&prior, &renamed).is_ok());
         let mut reduced = prior.clone();
         reduced["text_formatting"]["custom_words"]
             .as_array_mut()
@@ -516,6 +542,19 @@ mod tests {
             "y".repeat(MAX_TERM_CHARS + 1)
         ]);
         assert!(validate_change(&prior, &new_long_term).is_err());
+    }
+
+    #[test]
+    fn dictionary_ids_must_be_unique_and_names_nonempty() {
+        let valid = json!({"id":"a", "name":"Name", "enabled":true, "words":[]});
+        for (field, value) in [("id", "a"), ("id", " "), ("name", " ")] {
+            let mut other = valid.clone();
+            other["id"] = json!("b");
+            other[field] = json!(value);
+            assert!(
+                validate(&json!({"text_formatting":{"dictionary_sets":[valid,other]}})).is_err()
+            );
+        }
     }
 
     #[test]
@@ -544,6 +583,9 @@ mod tests {
         let mut config = json!({"text_formatting": {"custom_words": []}});
         migrate(&mut config);
         assert_eq!(config["text_formatting"]["dictionary_sets"], json!([]));
+        let mut blank = json!({"text_formatting": {"custom_words": [" ", "\t"]}});
+        migrate(&mut blank);
+        assert_eq!(blank["text_formatting"]["dictionary_spellings"], json!([]));
         let mut fresh = json!({});
         migrate(&mut fresh);
         assert_eq!(fresh, json!({}));
@@ -700,5 +742,9 @@ mod tests {
         assert!(effective_words(&config).contains(&"cargo".into()));
         assert!(!effective_words(&config).contains(&"Cargo".into()));
         assert!(DICTIONARY_PRESETS[0].words.contains(&"Cargo"));
+        assert!(!builtin_only_words(&config).contains("cargo"));
+        let mut disabled = config;
+        disabled.dictionary_sets[0].enabled = false;
+        assert!(builtin_only_words(&disabled).contains("cargo"));
     }
 }

@@ -78,6 +78,11 @@ describe("dictionary file import", () => {
     expect(imported.words).toEqual(["FLAIR", "new term", "flair"]);
   });
 
+  it("accepts a TXT file exactly at the byte limit", () => {
+    const text = "term".padEnd(MAX_DICTIONARY_TXT_BYTES);
+    expect(parseDictionaryImport(text, "terms.txt").words).toEqual(["term"]);
+  });
+
   it("rejects an oversized file before reading and invalid UTF-8 instead of silently changing terms", async () => {
     const arrayBuffer = vi.fn();
     await expect(readDictionaryFile({ name: "terms.txt", size: MAX_DICTIONARY_TXT_BYTES + 1, arrayBuffer })).rejects.toMatchObject({ problem: "size" });

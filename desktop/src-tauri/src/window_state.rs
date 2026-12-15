@@ -355,6 +355,9 @@ mod tests {
     fn a_window_sticking_out_of_the_work_area_is_centred_in_it() {
         let area = (0, 0, 1920, 1032);
         assert_eq!(placed_within((26, 26, 1280, 800), area), None);
+        for (x, y) in [(-1, 0), (0, -1), (641, 0), (0, 233)] {
+            assert_eq!(placed_within((x, y, 1280, 800), area), Some((320, 116)));
+        }
         assert_eq!(placed_within((26, 26, 1920, 1032), area), Some((0, 0)));
         assert_eq!(placed_within((800, 400, 1280, 800), area), Some((320, 116)));
         // A secondary monitor left of the primary one has a negative origin.

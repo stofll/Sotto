@@ -489,7 +489,10 @@ mod tests {
         for format in [1, 8, 13, 15, 16, 17] {
             assert!(!is_unsupported(format), "{format:#x}");
         }
-        assert!(!is_unsupported(register("HTML Format")));
+        let html = register("HTML Format");
+        assert!(!is_unsupported(html));
+        assert_eq!(format_name(html).as_deref(), Some("HTML Format"));
+        assert_eq!(format_name(13), None);
     }
 
     #[test]

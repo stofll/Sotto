@@ -7,7 +7,7 @@ Use the same platform you intend to test on. Native audio, window, and bundle be
 Common to all platforms:
 
 - **Rust** stable toolchain — <https://rustup.rs>. The version is pinned by `rust-toolchain.toml` at the repository root.
-- **Bun** from [`.bun-version`](../.bun-version) and **Node.js** from [`.node-version`](../.node-version). Bun manages frontend dependencies. Node runs the release preparation scripts.
+- **Bun** from [`.bun-version`](../.bun-version) manages dependencies and runs the frontend, native build scripts and release tooling. A separate Node.js installation is unnecessary. Use `bun x --bun` for direct CLI calls so tools with a Node shebang use the same runtime as package scripts.
 - **CMake** — required by the `whisper-rs-sys` build script
 - **LLVM / libclang** — required by `bindgen` (set `LIBCLANG_PATH`)
 

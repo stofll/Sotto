@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "build": {
-    "beforeBundleCommand": "node ../scripts/build-cli.mjs --bundle"
+    "beforeBundleCommand": "bun ../scripts/build-cli.mjs --bundle"
   },
   "app": {
     "windows": [

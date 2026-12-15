@@ -269,6 +269,11 @@ mod tests {
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(actual, SCHEMA_VERSION, "upgrade from v{version}");
+            conn.execute(
+                "INSERT INTO legacy_imports (file_name) VALUES ('history.json')",
+                [],
+            )
+            .unwrap();
             // Exercise the final schema, including the non-idempotent ALTER.
             conn.execute(
                 "INSERT INTO history (id, timestamp, text, length, transcription_model) \

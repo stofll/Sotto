@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 
 const root = process.argv[2];
-if (!root) throw new Error('Usage: node scripts/check-ggml-baseline.mjs <cargo-target-dir>');
+if (!root) throw new Error('Usage: bun scripts/check-ggml-baseline.mjs <cargo-target-dir>');
 
 const expected = {
   GGML_NATIVE: 'OFF',

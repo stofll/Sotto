@@ -107,7 +107,7 @@ jobs:
       - name: SBOM — npm
         working-directory: desktop
         run: |
-          bun x @cyclonedx/cdxgen@12.8.4 \
+          bun x --bun @cyclonedx/cdxgen@12.8.4 \
             -t bun \
             --spec-version 1.6 \
             -o "$GITHUB_WORKSPACE/sbom/sbom-npm.cdx.json" \

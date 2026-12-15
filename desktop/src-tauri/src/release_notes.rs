@@ -250,8 +250,9 @@ pub async fn dismiss_whats_new(
 mod tests {
     use super::*;
 
-    fn serve_notes(status: u16, body: &'static str) -> String {
+    fn serve_notes(status: u16, body: impl Into<String>) -> String {
         use std::io::{Read, Write};
+        let body = body.into();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -265,6 +266,24 @@ mod tests {
             .unwrap();
         });
         format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn release_response_limit_includes_bytes_outside_the_notes() {
+        let limit = 1024 * 1024;
+        // Trailing JSON whitespace grows the response without growing the notes.
+        let release = r#"{"tag_name":"v0.2.0","draft":false,"body":"Fixed"}"#;
+        let body = format!("{release}{}", " ".repeat(limit - release.len()));
+        let url = serve_notes(200, &body);
+        assert_eq!(
+            fetch_notes_from(&url, "0.2.0", LAUNCH_TIMEOUT).await,
+            Ok(Some("Fixed".into()))
+        );
+        let url = serve_notes(200, body + " ");
+        assert_eq!(
+            fetch_notes_from(&url, "0.2.0", LAUNCH_TIMEOUT).await,
+            Err("Release response too large".into())
+        );
     }
 
     #[tokio::test]

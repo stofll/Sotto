@@ -172,6 +172,14 @@ impl LateAnswerMode {
             _ => Self::Notify,
         }
     }
+
+    // The HTTP client and the pending answer must agree on when to give up.
+    fn request_timeout(self, budget: Duration) -> Duration {
+        match self {
+            Self::Off => budget,
+            _ => budget + LATE_ANSWER_GRACE,
+        }
+    }
 }
 
 impl AiConfig {
@@ -421,13 +429,8 @@ pub async fn ai_process_text_with_status(
     }
     let user_message = wrap_dictation(text);
 
-    // The HTTP client gives up on its own clock: kept to the attempt budget, it
-    // would cut off the very request a late answer waits for.
     let budget = attempt_budget(config, text);
-    let http_timeout = match config.late_answer {
-        LateAnswerMode::Off => budget,
-        _ => budget + LATE_ANSWER_GRACE,
-    };
+    let http_timeout = config.late_answer.request_timeout(budget);
     let provider: Arc<dyn Provider> = Arc::from(build_provider(config, api_key, http_timeout));
     finish_with_provider(
         text,
@@ -705,7 +708,7 @@ async fn finish_with_provider(
                 config: config.clone(),
                 status: status.clone(),
                 started: info.started,
-                give_up_at: info.started + budget + LATE_ANSWER_GRACE,
+                give_up_at: info.started + config.late_answer.request_timeout(budget),
             });
         return CallOutcome {
             text: text.to_string(),
@@ -1216,6 +1219,25 @@ mod tests {
     fn config_from_ai_processing_defaults_to_local() {
         let config = AiConfig::from_ai_processing(&serde_json::json!({}));
         assert_eq!(config.pipeline_mode, "local");
+        assert_eq!(config.late_answer, LateAnswerMode::Notify);
+    }
+
+    #[test]
+    fn saved_late_answer_preferences_control_timeout_handling() {
+        let budget = Duration::from_secs(12);
+        let extended = budget + LATE_ANSWER_GRACE;
+        for (setting, expected, timeout) in [
+            ("silent", LateAnswerMode::Silent, extended),
+            ("off", LateAnswerMode::Off, budget),
+            ("notify", LateAnswerMode::Notify, extended),
+            ("unknown", LateAnswerMode::Notify, extended),
+        ] {
+            let config = AiConfig::from_ai_processing(&serde_json::json!({
+                "llm_late_answer": setting,
+            }));
+            assert_eq!(config.late_answer, expected);
+            assert_eq!(config.late_answer.request_timeout(budget), timeout);
+        }
     }
 
     #[test]
@@ -1265,6 +1287,7 @@ mod tests {
         received.await.unwrap();
         let outcome = outcome.expect("total budget must include retries and backoff");
         assert_eq!(outcome.text, "original dictation");
+        assert!(outcome.status.parts.is_none());
         assert!(outcome.status.fallback);
         assert_eq!(outcome.status.attempts, 1);
         assert_eq!(outcome.status.error_type.as_deref(), Some("timeout"));
@@ -1341,6 +1364,7 @@ mod tests {
         /// Answer with the preceding text in front of the part.
         echo: bool,
         calls: std::sync::atomic::AtomicUsize,
+        completed: std::sync::atomic::AtomicUsize,
         with_context: std::sync::atomic::AtomicUsize,
     }
 
@@ -1365,6 +1389,8 @@ mod tests {
             let delay = self.delay;
             Box::pin(async move {
                 tokio::time::sleep(delay).await;
+                self.completed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if refuse {
                     Err(ProviderError::new(
                         ProviderErrorType::BadResponse,
@@ -1492,6 +1518,36 @@ mod tests {
         assert!(outcome.text.starts_with("ПРЕДЛОЖЕНИЕ НОМЕР 0"));
         // A failure has no answer to offer.
         assert_eq!(outcome.status.rejected_text, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_parts_are_cancelled_while_later_parts_run() {
+        use std::sync::atomic::Ordering;
+        // A file can outlive a single request. Even with late answers enabled,
+        // the first batch must not finish in the background during the second.
+        let config = AiConfig {
+            may_run_long: true,
+            ..base_config()
+        };
+        let provider = Arc::new(PartsProvider {
+            delay: Duration::from_secs(config.llm_timeout_seconds + 1),
+            ..PartsProvider::default()
+        });
+        let text = "word ".repeat(1_000);
+        let parts = long_text::split(&text, 1_000);
+        assert!(parts.len() > PARTS_IN_FLIGHT);
+        let outcome = process_in_parts(
+            &parts,
+            &config,
+            provider.clone(),
+            "system",
+            AiStatus::default(),
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), parts.len());
+        assert_eq!(provider.completed.load(Ordering::SeqCst), 0);
+        assert!(!outcome.status.used);
+        assert!(outcome.status.fallback);
     }
 
     /// A dictation keeps its overlay-bounded budget: parts still waiting when
@@ -1685,6 +1741,12 @@ mod tests {
         assert!(answer_secs(large) < MAX_ATTEMPT_SECS);
         let thinking = chars(OutputLimit::Tokens(64_000), ReasoningMode::Model);
         assert!(answer_secs(thinking) < MAX_ATTEMPT_SECS / 3);
+        // With thinking enabled a 3,000-token cap reserves 1,000 for output.
+        assert_eq!(
+            chars(OutputLimit::Tokens(3_000), ReasoningMode::Model),
+            1_000 * CHARS_PER_TOKEN
+        );
+        assert!(thinking > 3_000 * CHARS_PER_TOKEN);
     }
 
     #[test]
@@ -2358,6 +2420,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_grace_period_starts_after_the_attempt_budget() {
+        let input = "слово ".repeat(40);
+        let outcome = finish_with_provider(
+            &input,
+            &base_config(),
+            Arc::new(DelayedEcho(LATE_ANSWER_GRACE.as_secs() + 1)),
+            "system",
+            &input,
+            Duration::from_secs(12),
+            AiStatus::default(),
+        )
+        .await;
+        assert!(outcome.late.unwrap().wait().await.unwrap().status.used);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_late_answer_past_the_grace_is_given_up() {
         let input = "слово ".repeat(40);
         let outcome = finish_with_provider(
@@ -2383,10 +2461,12 @@ mod tests {
         let input = "слово ".repeat(40);
         let mut config = base_config();
         config.late_answer = LateAnswerMode::Off;
+        let provider = Arc::new(DelayedEcho(20));
+        let running = Arc::downgrade(&provider);
         let outcome = finish_with_provider(
             &input,
             &config,
-            Arc::new(DelayedEcho(20)),
+            provider,
             "system",
             &input,
             Duration::from_secs(12),
@@ -2395,5 +2475,10 @@ mod tests {
         .await;
         assert!(outcome.status.fallback);
         assert!(outcome.late.is_none());
+        tokio::task::yield_now().await;
+        assert!(
+            running.upgrade().is_none(),
+            "provider still running after timeout"
+        );
     }
 }

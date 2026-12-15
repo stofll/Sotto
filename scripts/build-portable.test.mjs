@@ -4,15 +4,15 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 
 const script = fileURLToPath(new URL('./build-portable.ps1', import.meta.url));
 
 for (const failArchive of [false, true]) {
-  test(`portable staging is removed after ${failArchive ? 'archive failure' : 'success'}`, { skip: process.platform !== 'win32' }, (t) => {
+  test.if(process.platform === 'win32')(`portable staging is removed after ${failArchive ? 'archive failure' : 'success'}`, () => {
     const tempRoot = resolve(tmpdir());
     const fixture = mkdtempSync(join(tempRoot, 'sotto-packaging-test-'));
-    t.after(() => {
+    onTestFinished(() => {
       assert.equal(dirname(fixture), tempRoot);
       rmSync(fixture, { recursive: true, force: true });
     });

@@ -60,11 +60,14 @@ mod tests {
         state.begin().unwrap();
         assert!(state.busy());
         assert_eq!(state.begin(), Err("already_started"));
+        state.set(Phase::Installing, None);
+        assert!(state.busy());
+        assert_eq!(state.begin(), Err("already_started"));
         state.set(Phase::Failed, Some("install_failed"));
         assert!(!state.busy());
         state.begin().unwrap();
         assert_eq!(state.error, None);
-        assert_eq!(state.revision, 3);
+        assert_eq!(state.revision, 4);
         state.set(Phase::Complete, None);
         assert_eq!(state.begin(), Err("already_started"));
     }

@@ -66,11 +66,16 @@ fn system_locale() -> Option<String> {
     // SAFETY: the buffer is live and its real length travels with the
     // pointer, so the callee cannot write past `LOCALE_NAME_MAX_LENGTH`.
     let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+    windows_locale_name(&buffer, written)
+}
+
+#[cfg(any(windows, test))]
+fn windows_locale_name(buffer: &[u16], written: i32) -> Option<String> {
     if written <= 1 {
-        None
-    } else {
-        Some(String::from_utf16_lossy(&buffer[..written as usize - 1]))
+        return None;
     }
+    let units = buffer.get(..written as usize)?;
+    Some(String::from_utf16_lossy(&units[..units.len() - 1]))
 }
 
 #[cfg(not(windows))]
@@ -329,6 +334,15 @@ mod tests {
     fn unknown_key_falls_back_to_the_original() {
         // The worst case is mixed language, not an empty string in the UI.
         assert_eq!(translate("Такого ключа нет", EN), "Такого ключа нет");
+    }
+
+    #[test]
+    fn windows_locale_uses_only_the_reported_name_without_its_terminator() {
+        let buffer: Vec<_> = "en-GB\0unused".encode_utf16().collect();
+        assert_eq!(windows_locale_name(&buffer, 0), None);
+        assert_eq!(windows_locale_name(&[0], 1), None);
+        assert_eq!(windows_locale_name(&buffer, 6).as_deref(), Some("en-GB"));
+        assert_eq!(windows_locale_name(&[0], 6), None);
     }
 
     #[test]

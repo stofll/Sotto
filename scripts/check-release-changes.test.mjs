@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 import { checkReleaseChanges } from './check-release-changes.mjs';
 
 function git(root, ...args) {
@@ -19,23 +19,23 @@ function commit(root, path, text = 'Change') {
   return git(root, 'rev-parse', 'HEAD');
 }
 
-function fixture(t) {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'sotto-release-changes-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   git(root, 'init', '-q', '-b', 'main');
   const source = commit(root, 'desktop/app.txt', 'Application');
   return { root, source };
 }
 
-test('prepares the first release and skips a source already tagged for a draft', (t) => {
-  const { root, source } = fixture(t);
+test('prepares the first release and skips a source already tagged for a draft', () => {
+  const { root, source } = fixture();
   assert.equal(checkReleaseChanges(root, source).changed, true);
   git(root, 'tag', '-a', 'v0.2.0', '-m', 'Draft release');
   assert.equal(checkReleaseChanges(root, source).changed, false);
 });
 
-test('skips site and documentation changes but includes application and build changes', (t) => {
-  const { root } = fixture(t);
+test('skips site and documentation changes but includes application and build changes', () => {
+  const { root } = fixture();
   git(root, 'tag', 'v0.2.0');
   for (const path of ['site/src/index.astro', 'site/package.json', 'docs/RELEASE.md', 'README.md', 'AGENTS.md']) {
     assert.equal(checkReleaseChanges(root, commit(root, path)).changed, false, path);
@@ -47,8 +47,8 @@ test('skips site and documentation changes but includes application and build ch
   }
 });
 
-test('uses the greatest stable ancestor version and ignores other tags and branches', (t) => {
-  const { root, source } = fixture(t);
+test('uses the greatest stable ancestor version and ignores other tags and branches', () => {
+  const { root, source } = fixture();
   git(root, 'tag', 'v0.2.9');
   const release = commit(root, 'desktop/app.txt', 'Released application');
   git(root, 'tag', 'v0.2.10');
@@ -62,8 +62,8 @@ test('uses the greatest stable ancestor version and ignores other tags and branc
   assert.deepEqual(checkReleaseChanges(root, release), { changed: false, reason: 'No application or build changes since v0.2.10.' });
 });
 
-test('compares net committed changes at the pinned source and ignores working copy edits', (t) => {
-  const { root, source } = fixture(t);
+test('compares net committed changes at the pinned source and ignores working copy edits', () => {
+  const { root, source } = fixture();
   git(root, 'tag', 'v0.2.0');
   commit(root, 'desktop/app.txt', 'Changed application');
   const reverted = commit(root, 'desktop/app.txt', 'Application');
@@ -72,8 +72,8 @@ test('compares net committed changes at the pinned source and ignores working co
   assert.equal(checkReleaseChanges(root, reverted).changed, false);
 });
 
-test('beta tags prevent duplicate preparations and a promoted stable tag wins over its betas', (t) => {
-  const { root, source } = fixture(t);
+test('beta tags prevent duplicate preparations and a promoted stable tag wins over its betas', () => {
+  const { root, source } = fixture();
   git(root, 'tag', 'v0.2.1-beta.1');
   assert.equal(checkReleaseChanges(root, source).changed, false);
   const beta = commit(root, 'desktop/app.txt', 'New beta');
@@ -85,15 +85,15 @@ test('beta tags prevent duplicate preparations and a promoted stable tag wins ov
   assert.deepEqual(checkReleaseChanges(root, stable), { changed: false, reason: 'No application or build changes since v0.2.1.' });
 });
 
-test('rejects invalid or unavailable source commits', (t) => {
-  const { root } = fixture(t);
+test('rejects invalid or unavailable source commits', () => {
+  const { root } = fixture();
   for (const source of [undefined, '', 'main', '--all', 'a'.repeat(40)]) {
     assert.throws(() => checkReleaseChanges(root, source));
   }
 });
 
-test('CLI records the decision without modifying source files or tags', (t) => {
-  const { root, source } = fixture(t);
+test('CLI records the decision without modifying source files or tags', () => {
+  const { root, source } = fixture();
   mkdirSync(join(root, 'scripts'));
   copyFileSync(fileURLToPath(new URL('./check-release-changes.mjs', import.meta.url)), join(root, 'scripts/check-release-changes.mjs'));
   copyFileSync(fileURLToPath(new URL('./release-version.mjs', import.meta.url)), join(root, 'scripts/release-version.mjs'));

@@ -23,7 +23,7 @@ try {
     & ./prepare-native-libs.ps1 -BuildProfile release
 
     # Use the repository's locked CLI, including its updater signing fixes.
-    bun x --cwd .. --no-install tauri build --features gpu-vulkan '--' --locked
+    bun x --bun --cwd .. --no-install tauri build --features gpu-vulkan '--' --locked
     if ($LASTEXITCODE -ne 0) { throw 'Tauri installer build failed' }
 } finally {
     Pop-Location

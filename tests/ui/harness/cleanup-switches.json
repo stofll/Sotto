@@ -1,0 +1,8 @@
+[
+  {"key": "correct_spelling", "ru": "Исправлять опечатки", "en": "Correct spelling"},
+  {"key": "split_paragraphs", "ru": "Разбивать на абзацы", "en": "Split into paragraphs"},
+  {"key": "normalize_ellipsis", "ru": "Убирать многоточия пауз", "en": "Remove pause ellipses"},
+  {"key": "normalize_russian_numbers", "ru": "Русские числа — цифрами", "en": "Russian numbers as digits"},
+  {"key": "normalize_dimensions", "ru": "Оформлять размеры", "en": "Format dimensions"},
+  {"key": "normalize_formulas", "ru": "Диктовка формул", "en": "Formula dictation"}
+]

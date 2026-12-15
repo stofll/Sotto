@@ -195,6 +195,49 @@ mod tests {
     }
 
     #[test]
+    fn prose_spaces_touching_templates_are_valid_paragraph_boundaries() {
+        let first = format!("Первое {}.", "слово ".repeat(24).trim());
+        let second = format!("Второе {}.", "слово ".repeat(24).trim());
+        let tail = format!("Далее {}.", "слово ".repeat(14).trim());
+        let text = format!("{first} {second} {tail}");
+        let boundary = first.len() + 1 + second.len();
+        let protected = vec![first.len() + 1..boundary - 1, boundary + 1..text.len()];
+        assert_eq!(
+            split(&text, protected),
+            format!("{first} {second}\n\n{tail}")
+        );
+    }
+
+    #[test]
+    fn initials_require_a_name_and_do_not_swallow_pronoun_sentence_breaks() {
+        for (before, after, abbreviated) in [
+            ("докладчик Иванов А", " завершил доклад", true),
+            ("выступил «Иванов А", " сегодня", true),
+            ("это я и Я", " Потом я ушёл", false),
+            ("I think I", " We agree", false),
+            ("вариант Б", " теперь выбран", false),
+            ("вариант А", " Петров", true),
+        ] {
+            assert_eq!(
+                is_sentence_abbreviation(before, after),
+                abbreviated,
+                "{before}."
+            );
+        }
+    }
+
+    #[test]
+    fn short_notes_remain_intact_even_with_four_complete_sentences() {
+        let text = format!(
+            "{}Хорошо {}.",
+            "Проверили настройки и сохранили полный отчёт. ".repeat(4),
+            "слово ".repeat(9).trim_end()
+        );
+        assert!(text.chars().count() < 250);
+        assert_eq!(split(&text, Vec::new()), text);
+    }
+
+    #[test]
     fn medium_text_requires_two_sentences_and_a_readable_tail() {
         let first = format!("Первое {}.", "слово ".repeat(22).trim_end());
         let second = format!("Второе {}.", "слово ".repeat(22).trim_end());

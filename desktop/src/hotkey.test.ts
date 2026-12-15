@@ -9,6 +9,7 @@ import {
   mouseTriggerToken,
   normalizeHotkeyKey,
   standaloneRightModifierToken,
+  supportsNativeTriggers,
 } from "./hotkey";
 
 describe("physical hotkey capture", () => {
@@ -67,6 +68,11 @@ describe("Num Lock dependency", () => {
 });
 
 describe("hotkey formatting and platform defaults", () => {
+  it("offers native modifier and mouse triggers only outside Linux", () => {
+    expect(supportsNativeTriggers(true)).toBe(false);
+    expect(supportsNativeTriggers(false)).toBe(true);
+  });
+
   it("uses Command on macOS and Control elsewhere by default", () => {
     expect(defaultHotkey(true)).toBe("cmd+shift+space");
     expect(defaultHotkey(false)).toBe("ctrl+shift+space");

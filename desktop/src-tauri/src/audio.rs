@@ -1104,6 +1104,22 @@ mod tests {
     }
 
     #[test]
+    fn empty_and_stopped_callbacks_do_not_start_or_extend_a_recording() {
+        let (live, sinks) = recording_sink(0.0);
+        let mut mono = Vec::new();
+        process_samples(&[], 1, 16_000, 16_000, &live, &sinks, &mut mono);
+        assert_eq!(sinks.first_frame_ms.load(Ordering::Relaxed), u64::MAX);
+
+        process_samples(&[0.5], 1, 16_000, 16_000, &live, &sinks, &mut mono);
+        let first = sinks.first_frame_ms.load(Ordering::Relaxed);
+        assert_ne!(first, u64::MAX);
+        live.store(false, Ordering::Release);
+        process_samples(&[0.8], 1, 16_000, 16_000, &live, &sinks, &mut mono);
+        assert_eq!(*sinks.buffer.lock().unwrap(), [0.5]);
+        assert_eq!(sinks.first_frame_ms.load(Ordering::Relaxed), first);
+    }
+
+    #[test]
     fn process_samples_updates_rms_ema() {
         // Non-zero prev so `prev * 0.7` is not the trivial 0 case.
         let (is_recording, sinks) = recording_sink(1.0);

@@ -4,14 +4,14 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import test from 'node:test';
+import { onTestFinished, test } from 'bun:test';
 
 // Test orchestration without compiling, downloading or reading signing keys.
 for (const scenario of ['clean', 'missing-cached-dlls', 'failed-build']) {
-  test(`installer prepares verified native runtime: ${scenario}`, { skip: process.platform !== 'win32' }, (t) => {
+  test.if(process.platform === 'win32')(`installer prepares verified native runtime: ${scenario}`, () => {
     const tempRoot = resolve(tmpdir());
     const fixture = mkdtempSync(join(tempRoot, 'sotto-installer-test-'));
-    t.after(() => {
+    onTestFinished(() => {
       assert.equal(dirname(fixture), tempRoot);
       rmSync(fixture, { recursive: true, force: true });
     });
@@ -78,7 +78,7 @@ function bun {
       expected.push('cargo clean --release -p sherpa-onnx-sys', 'cargo build --release --locked -p sherpa-onnx-sys');
     }
     if (scenario !== 'failed-build') {
-      expected.push('stage', 'bun x --cwd .. --no-install tauri build --features gpu-vulkan -- --locked');
+      expected.push('stage', 'bun x --bun --cwd .. --no-install tauri build --features gpu-vulkan -- --locked');
       assert.equal(result.status, 0, result.stderr);
     } else assert.notEqual(result.status, 0);
     assert.deepEqual(calls, expected);

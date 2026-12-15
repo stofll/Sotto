@@ -102,6 +102,15 @@ mod tests {
     }
 
     #[test]
+    fn restart_arguments_preserve_trailing_whitespace() {
+        let invocation = Invocation::parse("setup.exe /UPDATE /R /ARGS --value end  ").unwrap();
+        assert_eq!(
+            invocation.nsis_arguments(true),
+            "/S /R /UPDATE /ARGS --value end  "
+        );
+    }
+
+    #[test]
     fn application_arguments_cannot_change_setup_mode() {
         let invocation = Invocation::parse("setup.exe /UPDATE /ARGS --preview /R").unwrap();
         assert!(!invocation.preview);

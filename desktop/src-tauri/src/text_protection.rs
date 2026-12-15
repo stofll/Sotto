@@ -256,6 +256,53 @@ mod tests {
     }
 
     #[test]
+    fn escaped_ticks_and_fences_only_protect_the_code_itself() {
+        for (input, expected) in [
+            (r"\`fix \`fix", r"\`ok \`ok"),
+            (r"\\`fix` fix", r"\\`fix` ok"),
+            ("fix `", "ok `"),
+            (
+                "fix\n   ```rs\nfix\n``\n    ```\nx```\n``` fix\nfix\n  ````\nfix",
+                "ok\n   ```rs\nfix\n``\n    ```\nx```\n``` fix\nfix\n  ````\nok",
+            ),
+        ] {
+            assert_eq!(
+                apply(input, code_spans(input), |s| s.replace("fix", "ok")),
+                expected,
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn punctuation_and_unicode_offsets_do_not_hide_adjacent_prose() {
+        let input = "тест:«тест.txt»,тест;тест_id!тест.Ещё тест";
+        assert_eq!(
+            apply(input, technical_spans(input), |s| s
+                .replace("тест", "пример")),
+            "пример:«тест.txt»,пример;тест_id!пример.Ещё пример"
+        );
+    }
+
+    #[test]
+    fn incomplete_fences_ignore_premature_closers_until_end_of_input() {
+        for line in ["``", "    ```", "x```", "``` more"] {
+            let text = format!("fix\n```rust\n{line}\nfix");
+            let expected = format!("ok\n```rust\n{line}\nfix");
+            assert_eq!(
+                apply(&text, code_spans(&text), |s| s.replace("fix", "ok")),
+                expected,
+                "{line}"
+            );
+        }
+        let text = "первое.затем .затем";
+        assert_eq!(
+            apply(text, technical_spans(text), |s| s.replace("затем", "потом")),
+            "первое.затем .потом"
+        );
+    }
+
+    #[test]
     fn markers_cannot_collide_with_input_or_disappear_silently() {
         let text = "\u{e000}SOTTO_PROTECTED_0\u{e001} `код`";
         assert_eq!(apply(text, technical_spans(text), str::to_string), text);

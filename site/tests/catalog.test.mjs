@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import test from 'node:test';
+import { test } from 'bun:test';
 import { models } from '../src/data/product.ts';
 
 const native = await readFile(new URL('../../desktop/src-tauri/src/model.rs', import.meta.url), 'utf8');

@@ -16,12 +16,8 @@ TABS = {
 }
 
 
-def test_startup_waits_for_stylesheet_before_deriving_accent(app, page, pytestconfig):
-    if pytestconfig.getoption("--ui-mode") != "production":
-        pytest.skip(
-            "Production links CSS separately; Vite dev injects it with JavaScript"
-        )
-
+@pytest.mark.ui_target(mode="production")
+def test_startup_waits_for_stylesheet_before_deriving_accent(app, page):
     # Keep CSS pending while browser callbacks and module scripts continue.
     # The load event must recompute contrast after the stylesheet arrives.
     def delayed_stylesheet(route):
@@ -261,6 +257,7 @@ def test_fresh_runtime_reply_releases_startup_while_old_read_is_pending(
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.source_modules
 def test_history_module_load_failure_offers_recovery(
     app, page, pytestconfig, locale, theme, output_path
 ):
@@ -322,9 +319,8 @@ def test_theme_persists_after_reload(app, page, locale):
 
 
 @pytest.mark.parametrize("window", ["main", "overlay"])
-def test_built_entry_loads_under_application_csp(app, page, pytestconfig, window):
-    if pytestconfig.getoption("--ui-mode") != "production":
-        pytest.skip("Release assets and CSP are production-only")
+@pytest.mark.ui_target(mode="production")
+def test_built_entry_loads_under_application_csp(app, page, window):
     responses = []
     page.on(
         "response",

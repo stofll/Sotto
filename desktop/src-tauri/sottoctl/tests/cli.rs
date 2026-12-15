@@ -52,6 +52,7 @@ impl Profile {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         let error: Value = serde_json::from_slice(&out.stderr).expect("JSON on stderr");
+        assert_eq!(error["version"], 1);
         assert_eq!(error["error"], code);
         assert!(!error.to_string().contains("PRIVATE"));
     }
@@ -167,6 +168,22 @@ fn history_filters_retained_rows_before_limiting_and_never_searches_prompts() {
         p.ok(&["history", "--since", &(t + 1).to_string()])["entries"][0]["id"],
         4
     );
+}
+
+#[test]
+fn history_since_includes_the_boundary_and_counts_whole_hours() {
+    let p = Profile::new(json!({}));
+    let db = p.db();
+    let boundary = now() - 1800;
+    insert(&db, 1, boundary - 3600, "older", "small.en");
+    insert(&db, 2, boundary, "recent", "small.en");
+    for since in [boundary.to_string(), "1h".to_owned()] {
+        let result = p.ok(&["history", "--since", &since]);
+        let rows = result["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], 2);
+        assert_eq!(rows[0]["transcription_model"], "small.en");
+    }
 }
 
 #[test]
@@ -347,7 +364,7 @@ fn draft_is_a_new_import_only_and_preserves_every_existing_file() {
         "output_unavailable",
     );
     assert_eq!(fs::read(&out).unwrap(), bytes);
-    let rule = p.0.path().join("rule.json");
+    let rule = p.0.path().join("rule.JSON");
     p.ok(&[
         "draft",
         "--find",

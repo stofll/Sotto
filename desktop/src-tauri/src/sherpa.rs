@@ -853,6 +853,16 @@ mod tests {
 
     #[cfg(sotto_sherpa)]
     #[test]
+    fn offline_config_preserves_token_file_and_cpu_thread_budget() {
+        let config = common_model_config("fixture/tokens.txt".into(), 3);
+        assert_eq!(config.tokens.as_deref(), Some("fixture/tokens.txt"));
+        assert_eq!(config.num_threads, 3);
+        assert_eq!(config.provider.as_deref(), Some("cpu"));
+        assert!(!config.debug);
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
     fn offline_session_settings_preserve_cache_mapping_and_expire_after_open() {
         use crate::model::ModelEngine::{
             SherpaMoonshine, SherpaNemoCtc, SherpaNemoTransducer, SherpaOmnilingualCtc,

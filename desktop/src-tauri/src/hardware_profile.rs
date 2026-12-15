@@ -62,3 +62,24 @@ pub fn compute(cpu_only: bool, requested_gpu: bool) -> &'static str {
         "gpu_unverified"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_only_and_opt_out_always_override_gpu_support() {
+        assert_eq!(compute(true, true), "cpu");
+        assert_eq!(compute(false, false), "cpu");
+        #[cfg(not(any(feature = "gpu-vulkan", feature = "gpu-metal")))]
+        {
+            assert_eq!(gpu_backend(), "none");
+            assert_eq!(compute(false, true), "cpu");
+        }
+        #[cfg(any(feature = "gpu-vulkan", feature = "gpu-metal"))]
+        {
+            assert!(matches!(gpu_backend(), "metal" | "vulkan"));
+            assert_eq!(compute(false, true), "gpu_unverified");
+        }
+    }
+}

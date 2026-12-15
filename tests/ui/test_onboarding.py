@@ -538,6 +538,9 @@ def test_replay_resumes_with_replay_classification(app, page):
     page.get_by_role("button", name="Пройти введение ещё раз", exact=True).click()
     ui.saved("onboarding_replay", True)
     ui.saved("onboarding_completed", False)
+    # Persistence can finish before the lazy module loads. Reloading mid-import
+    # would abort its requests and fail the asset checks during teardown.
+    expect(page.get_by_test_id("onboarding")).to_be_visible()
     page.reload()
     expect(page.get_by_test_id("onboarding")).to_be_visible()
     page.wait_for_function(
@@ -877,6 +880,7 @@ def test_introduction_hides_the_telemetry_question(app, page):
 
 
 @pytest.mark.parametrize("recovery", ["reload", "skip"])
+@pytest.mark.source_modules
 def test_failed_introduction_module_can_reload_or_skip(
     app, page, pytestconfig, recovery
 ):

@@ -8,6 +8,7 @@ const { amplitudeAt, cueSetting, positionOf, previewCue, CUE_RANGE_DB, OVERALL_R
 describe("sound cue loudness scale", () => {
   it("spans the decibel range from the bottom to full scale", () => {
     expect(amplitudeAt(100, OVERALL_RANGE_DB)).toBe(1);
+    expect(amplitudeAt(120, OVERALL_RANGE_DB)).toBe(1);
     expect(amplitudeAt(0, OVERALL_RANGE_DB)).toBeCloseTo(0.01);
     expect(amplitudeAt(0, CUE_RANGE_DB)).toBeCloseTo(10 ** (-1.5));
     expect(amplitudeAt(-20, OVERALL_RANGE_DB)).toBe(amplitudeAt(0, OVERALL_RANGE_DB));

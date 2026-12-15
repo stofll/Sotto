@@ -56,7 +56,7 @@
 
 ## Перед слиянием изменений
 
-Для команд в `site/` используйте версии Node и Bun из файлов `.node-version` и `.bun-version` в корне репозитория.
+Для команд в `site/` используйте версию Bun из файла `.bun-version` в корне репозитория.
 
 ```sh
 bun install --frozen-lockfile

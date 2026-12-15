@@ -262,12 +262,16 @@ mod native {
             .then_some(stored)
         }
 
+        fn has_interrupted_export(&self, preparation_id: Option<u32>) -> bool {
+            preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists()
+        }
+
         pub(super) fn info(&self) -> Option<CacheInfo> {
             let size = self.source.expected_bytes;
             let preparation_id = crate::mutex_recover::lock(&ACTIVE)
                 .get(self.entry.public_id)
                 .and_then(Operation::preparation_id);
-            if preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists() {
+            if self.has_interrupted_export(preparation_id) {
                 if let Ok(_guard) = Reservation::claim(self.entry, Operation::Removing) {
                     self.reclaim_interrupted();
                 }
@@ -521,13 +525,61 @@ mod native {
         }
 
         #[test]
+        fn cache_is_offered_only_for_downloaded_models_and_deletion_clears_the_index() {
+            // The public wrappers resolve both roots from the environment. Isolate
+            // them in a child so concurrent tests cannot observe either override.
+            let Some(root) = std::env::var_os("SOTTO_TEST_CACHE_ROOT") else {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().join("profile");
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "model_cache::native::tests::cache_is_offered_only_for_downloaded_models_and_deletion_clears_the_index"])
+                    .env("SOTTO_TEST_CACHE_ROOT", &root)
+                    .env("SOTTO_DATA_DIR", &root)
+                    .env("SOTTO_MODELS_DIR", root.join("models"))
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stdout)
+                );
+                assert!(root.join("checked").exists());
+                return;
+            };
+            let root = PathBuf::from(root);
+            assert_eq!(crate::user_data::data_dir(), root);
+            assert_eq!(model::models_dir().unwrap(), root.join("models"));
+            // Never write into a pre-existing profile, even with inherited overrides.
+            fs::create_dir(&root).unwrap();
+            let model = entry("gigaam-v3");
+            assert!(crate::model_cache::info(model).is_none());
+            let cache = Cache::new(model).unwrap();
+            let dir = cache.graph.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            for artifact in model.artifacts {
+                fs::File::create(dir.join(artifact.file_name))
+                    .unwrap()
+                    .set_len(artifact.expected_bytes)
+                    .unwrap();
+            }
+            assert_eq!(crate::model_cache::info(model).unwrap().state, "absent");
+            fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            fs::write(&cache.index, b"stale").unwrap();
+            reserve_delete(model).unwrap().invalidate();
+            assert!(!cache.index.exists());
+            fs::write(root.join("checked"), b"").unwrap();
+        }
+
+        #[test]
         fn interrupted_export_is_reclaimed_without_touching_other_files() {
             let root = tempfile::tempdir().unwrap();
             let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
             let dir = cache.graph.parent().unwrap();
             fs::create_dir(dir).unwrap();
             let interrupted = dir.join(STAGING_NAME);
+            assert!(!cache.has_interrupted_export(None));
             fs::write(&interrupted, b"unfinished").unwrap();
+            assert!(!cache.has_interrupted_export(Some(1)));
             let keep = [
                 "model.onnx",
                 "own.ort",
@@ -653,6 +705,62 @@ mod native {
             file.write_all(&bytes).unwrap();
             replacement.publish_index(file).unwrap();
             assert_eq!(replacement.info().unwrap().state, "ready");
+        }
+
+        #[test]
+        fn cache_index_size_limit_is_inclusive_and_empty_graphs_are_invalid() {
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
+            fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            fs::write(&cache.graph, b"graph").unwrap();
+            let mut index = Index {
+                profile: Profile::new("gigaam-v4", "cpu"),
+                version: concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION")).into(),
+                bytes: 5,
+                sha256: model::file_digest(&cache.graph).unwrap(),
+            };
+            assert_eq!(index.profile.hardware.len(), 64);
+            assert!(index
+                .profile
+                .hardware
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit()));
+
+            let mut bytes = serde_json::to_vec(&index).unwrap();
+            bytes.resize(4096, b' ');
+            fs::write(&cache.index, &bytes).unwrap();
+            assert!(cache.read_index().is_some());
+            bytes.push(b' ');
+            fs::write(&cache.index, &bytes).unwrap();
+            assert!(cache.read_index().is_none());
+
+            fs::write(&cache.graph, b"").unwrap();
+            index.bytes = 0;
+            index.sha256 = model::file_digest(&cache.graph).unwrap();
+            fs::write(&cache.index, serde_json::to_vec(&index).unwrap()).unwrap();
+            assert!(cache.read_index().is_none());
+        }
+
+        #[test]
+        fn only_an_absent_cache_can_need_space_for_preparation() {
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let source = model::BundleArtifactManifestEntry {
+                expected_bytes: u64::MAX,
+                ..*cache.source
+            };
+            let cache = Cache {
+                source: &source,
+                ..cache
+            };
+            let dir = cache.graph.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            if crate::model_download::available_bytes(dir).is_some() {
+                assert!(cache.info().unwrap().insufficient);
+            }
+            fs::write(&cache.graph, b"broken").unwrap();
+            assert!(!cache.info().unwrap().insufficient);
         }
 
         #[test]

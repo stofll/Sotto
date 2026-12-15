@@ -1,128 +1,119 @@
+import json
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from variants import variants
+
+CLEANUP_SWITCHES = json.loads(
+    (Path(__file__).parent / "harness/cleanup-switches.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
-def test_pause_cleanup_is_opt_in(app, page):
-    ui = app()
-    ui.nav("text")
-    page.get_by_role("button", name=re.compile(r"^Очистка")).click()
-    expect(
-        page.get_by_role("button", name="Убирать многоточия пауз", exact=True)
-    ).to_have_attribute("aria-pressed", "false")
-
-
-def test_grouped_switch_writes_every_flag_of_its_group(app, page):
-    """A config saved before the groups may hold one flag on and one off. The
-    group shows as on, and switching it brings both flags into line."""
+def test_cleanup_groups_and_sentence_style_reach_config(app, page, output_path):
+    """Keep the real page-to-IPC path for the combinations exercised in TextPage.test.tsx."""
     ui = app(
         config={"text_formatting": {"remove_fillers": True, "remove_duplicates": False}}
     )
     ui.nav("text")
     page.get_by_role("button", name=re.compile(r"^Очистка")).click()
-    switch = page.get_by_role("button", name="Убирать запинки и повторы", exact=True)
-    expect(switch).to_have_attribute("aria-pressed", "true")
-    switch.click()
-    page.wait_for_function(
-        "(f => f.remove_fillers === false && f.remove_duplicates === false)"
-        "(window.__sottoTest.state.config.text_formatting)"
-    )
-    expect(switch).to_have_attribute("aria-pressed", "false")
-    switch.click()
-    page.wait_for_function(
-        "(f => f.remove_fillers === true && f.remove_duplicates === true)"
-        "(window.__sottoTest.state.config.text_formatting)"
-    )
+    with variants(output_path) as check:
+        with check("pause cleanup default"):
+            expect(
+                page.get_by_role("button", name="Убирать многоточия пауз", exact=True)
+            ).to_have_attribute("aria-pressed", "false")
+        with check("grouped switches"):
+            switch = page.get_by_role(
+                "button", name="Убирать запинки и повторы", exact=True
+            )
+            expect(switch).to_have_attribute("aria-pressed", "true")
+            for enabled in (False, True):
+                switch.click()
+                expect(switch).to_have_attribute("aria-pressed", str(enabled).lower())
+                saved = ui.state()["config"]["text_formatting"]
+                assert saved["remove_fillers"] is enabled
+                assert saved["remove_duplicates"] is enabled
 
-
-@pytest.mark.parametrize(
-    "choice,capitalize,final_dot",
-    [
-        ("Без точки в конце", True, False),
-        ("Как в чате: строчные, без точки", False, False),
-    ],
-)
-def test_sentence_style_sets_both_flags(app, page, choice, capitalize, final_dot):
-    ui = app()
-    ui.nav("text")
-    page.get_by_role("button", name=re.compile(r"^Очистка")).click()
-    expect(
-        page.get_by_role("button", name="Заглавные и точка", exact=True)
-    ).to_have_attribute("aria-pressed", "true")
-    segment = page.get_by_role("button", name=choice, exact=True)
-    segment.click()
-    page.wait_for_function(
-        f"(f => f.capitalize_sentences === {str(capitalize).lower()}"
-        f" && f.final_punctuation === {str(final_dot).lower()})"
-        "(window.__sottoTest.state.config.text_formatting)"
-    )
-    expect(segment).to_have_attribute("aria-pressed", "true")
+        with check("sentence style default"):
+            expect(
+                page.get_by_role("button", name="Заглавные и точка", exact=True)
+            ).to_have_attribute("aria-pressed", "true")
+        for choice, capitalize in [
+            ("Без точки в конце", True),
+            ("Как в чате: строчные, без точки", False),
+        ]:
+            with check(choice):
+                segment = page.get_by_role("button", name=choice, exact=True)
+                segment.click()
+                expect(segment).to_have_attribute("aria-pressed", "true")
+                saved = ui.state()["config"]["text_formatting"]
+                assert saved["capitalize_sentences"] is capitalize
+                assert saved["final_punctuation"] is False
 
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
-@pytest.mark.parametrize(
-    "setting,ru_label,en_label",
-    [
-        ("correct_spelling", "Исправлять опечатки", "Correct spelling"),
-        ("split_paragraphs", "Разбивать на абзацы", "Split into paragraphs"),
-        ("normalize_ellipsis", "Убирать многоточия пауз", "Remove pause ellipses"),
-        (
-            "normalize_russian_numbers",
-            "Русские числа — цифрами",
-            "Russian numbers as digits",
-        ),
-        ("normalize_dimensions", "Оформлять размеры", "Format dimensions"),
-        ("normalize_formulas", "Диктовка формул", "Formula dictation"),
-    ],
-)
-def test_local_cleanup_switch_persists_and_recovers_from_save_failure(
-    app, page, locale, theme, output_path, setting, ru_label, en_label
-):
-    from pathlib import Path
-
+def test_cleanup_switches_recover_and_persist(app, page, locale, theme, output_path):
     page.set_viewport_size({"width": 1000, "height": 710})
+    expected = {entry["key"]: True for entry in CLEANUP_SWITCHES}
     ui = app(
-        config={
-            "ui_language": locale,
-            "theme": theme,
-            "text_formatting": {setting: True},
-        }
+        config={"ui_language": locale, "theme": theme, "text_formatting": expected}
     )
     ui.nav("text")
     title = "Очистка" if locale == "ru" else "Cleanup"
-    page.get_by_role("button", name=re.compile("^" + title)).click()
-    label = ru_label if locale == "ru" else en_label
-    switch = page.get_by_role("button", name=label, exact=True)
-    expect(switch).to_have_attribute("aria-pressed", "true")
-    ui.queue("save_config", {"error": "Synthetic spelling save failure"})
-    switch.click()
-    expect(page.get_by_role("alert")).to_contain_text("Synthetic spelling save failure")
-    expect(switch).to_have_attribute("aria-pressed", "true")
-    switch.focus()
-    expect(switch).to_be_focused()
-    page.keyboard.press("Space")
-    expect(switch).to_have_attribute("aria-pressed", "false")
-    page.wait_for_function(
-        f"window.__sottoTest.state.config.text_formatting.{setting} === false"
-    )
-    page.reload()
-    ui.nav("text")
     heading = page.get_by_role("button", name=re.compile("^" + title))
-    if heading.get_attribute("aria-expanded") != "true":
-        heading.click()
-    expect(switch).to_have_attribute("aria-pressed", "false")
-    switch.focus()
-    expect(switch).to_be_focused()
-    overflow = page.get_by_test_id("main-content").evaluate(
-        "e => e.scrollWidth - e.clientWidth"
-    )
-    assert overflow <= 1
-    Path(output_path).mkdir(parents=True, exist_ok=True)
-    page.screenshot(
-        path=str(Path(output_path) / f"{setting}.png"), animations="disabled"
-    )
+    heading.click()
+
+    # Each control still exercises a rejected write, real keyboard input and
+    # focus. One reload also detects a later write clobbering an earlier one.
+    with variants(output_path) as check:
+        for entry in CLEANUP_SWITCHES:
+            with check(f"retry {entry['key']}"):
+                key = entry["key"]
+                before = {
+                    k: ui.state()["config"]["text_formatting"][k] for k in expected
+                }
+                switch = page.get_by_role("button", name=entry[locale], exact=True)
+                expect(switch).to_have_attribute("aria-pressed", "true")
+                reason = f"Synthetic save failure for {key}"
+                ui.queue("save_config", {"error": reason})
+                try:
+                    switch.click()
+                    alert = page.get_by_role("alert")
+                    expect(alert).to_contain_text(reason)
+                    expect(switch).to_have_attribute("aria-pressed", "true")
+                    switch.focus()
+                    expect(switch).to_be_focused()
+                    page.keyboard.press("Space")
+                    expect(switch).to_have_attribute("aria-pressed", "false")
+                    expect(alert).not_to_be_visible()
+                    saved = ui.state()["config"]["text_formatting"]
+                    assert {k: saved[k] for k in expected} == {**before, key: False}
+                finally:
+                    ui.clear_queue("save_config")
+
+        page.reload()
+        ui.nav("text")
+        if heading.get_attribute("aria-expanded") != "true":
+            heading.click()
+        shots = Path(output_path)
+        shots.mkdir(parents=True, exist_ok=True)
+        for entry in CLEANUP_SWITCHES:
+            with check(f"reload {entry['key']}"):
+                switch = page.get_by_role("button", name=entry[locale], exact=True)
+                expect(switch).to_have_attribute("aria-pressed", "false")
+                switch.focus()
+                expect(switch).to_be_focused()
+                overflow = page.get_by_test_id("main-content").evaluate(
+                    "e => e.scrollWidth - e.clientWidth"
+                )
+                assert overflow <= 1
+                page.screenshot(
+                    path=str(shots / f"{entry['key']}.png"), animations="disabled"
+                )
 
 
 def test_preview_preserves_draft_across_navigation(app, page):
@@ -196,8 +187,6 @@ def test_dictionary_create_read_search_delete(app, page):
 def test_thematic_dictionary_catalog_toggle_search_and_copy(
     app, page, locale, theme, output_path
 ):
-    from pathlib import Path
-
     # Use the shipped word lists; the browser harness supplies the IPC boundary.
     source = (
         Path(__file__).resolve().parents[2] / "desktop/src-tauri/src/formatter.rs"
@@ -355,8 +344,6 @@ def test_replacement_save_failure_keeps_retry_available(app, page):
 
 
 def test_replacement_import_export_roundtrip(app, page):
-    import json
-
     ui = app()
     ui.nav("text")
     page.get_by_role("button", name=re.compile(r"^Замены")).click()

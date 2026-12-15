@@ -61,7 +61,7 @@ export function nativeInventory(cargoLock, runtimeLock, components) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const output = process.argv[2];
-  if (!output) throw new Error('Usage: node scripts/generate-native-inventory.mjs <output.json>');
+  if (!output) throw new Error('Usage: bun scripts/generate-native-inventory.mjs <output.json>');
   const inventory = nativeInventory(
     readFileSync(resolve(root, 'desktop/src-tauri/Cargo.lock'), 'utf8'),
     readFileSync(resolve(root, 'scripts/sherpa-runtime.lock'), 'utf8'),

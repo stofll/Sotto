@@ -46,6 +46,7 @@ describe("dissolve timing", () => {
 
   it("steps from the first mask to the last and then holds the last", () => {
     expect(dissolveStep(0)).toBe(0);
+    expect(dissolveStep(1)).toBe(0);
     expect(dissolveStep(DISSOLVE_MS / 2)).toBeGreaterThan(0);
     expect(dissolveStep(DISSOLVE_MS)).toBe(dissolveStep(DISSOLVE_MS * 5));
     expect(dissolveStep(-30)).toBe(0);

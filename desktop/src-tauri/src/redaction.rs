@@ -54,3 +54,39 @@ pub(crate) fn suspicious_model(lower: &str) -> bool {
         || lower.contains("../")
         || lower.contains("/..")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::suspicious_model;
+
+    #[test]
+    fn rejects_sensitive_model_labels_without_hiding_catalog_ids() {
+        for label in ["small.en", "gigaam-v4", "org/model-1"] {
+            assert!(!suspicious_model(label), "{label}");
+        }
+        for label in [
+            "sk-test",
+            "rk-test",
+            "pk-test",
+            "gsk_test",
+            "csk-test",
+            "xai-test",
+            "aiza-test",
+            "api-test",
+            "user_api_key",
+            "key_test",
+            "secret_test",
+            "bearer-test",
+            "token_test",
+            "eyj-example",
+            "https://example.invalid",
+            "/tmp/model",
+            r"\share",
+            r"c:\temp",
+            "../model",
+            "dir/..",
+        ] {
+            assert!(suspicious_model(label), "{label}");
+        }
+    }
+}

@@ -1342,6 +1342,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn silence_ends_at_half_a_pcm16_step_in_either_direction() {
+        assert!(!silent_pcm(&[]));
+        for sample in [-0.5 / 32768.0, 0.5 / 32768.0] {
+            assert!(silent_pcm(&[sample / 2.0]));
+            assert!(!silent_pcm(&[0.0, sample]));
+        }
+    }
+
+    #[test]
     fn cpu_retry_reports_the_reopened_context_without_changing_the_request() {
         use crate::model::ModelLoadSpec;
         let requested = ModelLoadSpec::Whisper {

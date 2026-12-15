@@ -399,6 +399,98 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_corrections_respect_names_and_sentence_boundaries() {
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        for (input, expected) in [
+            ("по ширене", "по ширине"),
+            ("сделать атамарным", "сделать атомарным"),
+            ("готово. Ширене", "готово. Ширине"),
+            ("готово!\nШирене", "готово!\nШирине"),
+            ("готово\nШирене", "готово\nШирине"),
+            ("проф. Ширене", "проф. Ширене"),
+            ("это Ширене и ШИРЕНЕ", "это Ширене и ШИРЕНЕ"),
+            ("ширене-тест и `ширене`", "ширене-тест и `ширене`"),
+            (
+                "мне жаля, что оса летит, жаля меня",
+                "мне жаль, что оса летит, жаля меня",
+            ),
+            (
+                "оса летит, жаля. Что дальше?",
+                "оса летит, жаля. Что дальше?",
+            ),
+            ("оса летит, жаля\nчто дальше", "оса летит, жаля\nчто дальше"),
+        ] {
+            assert_eq!(corrector.apply(input), expected, "{input}");
+        }
+        let custom = RussianSpellingCorrector::new(true, Some("ru"), &["ширене".into()]);
+        assert_eq!(custom.apply("ширене"), "ширене");
+    }
+
+    #[test]
+    fn a_stray_vowel_can_only_be_trimmed_at_the_end() {
+        for (input, allowed) in [
+            ("проверкаэ", true),
+            ("провеэрка", false),
+            ("проверкаа", true),
+            ("проверкаи", false),
+        ] {
+            let letters: Vec<_> = input.chars().collect();
+            assert_eq!(mechanical_edit(&letters, "проверка"), allowed, "{input}");
+        }
+    }
+
+    #[test]
+    fn russian_words_and_compounds_have_distinct_spelling_boundaries() {
+        assert!(is_lowercase_russian_word("во-первых"));
+        assert!(!known_russian_word("во-первых"));
+        // Spellbook accepts numbers and strips trailing periods from abbreviations.
+        for text in [
+            "",
+            "2026",
+            "слово.",
+            "-слово",
+            "слово-",
+            "x-слово",
+            "СлоВо2",
+            "Надежда",
+            "Лев",
+        ] {
+            assert!(!is_lowercase_russian_word(text), "{text}");
+        }
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        for (text, expected) in [
+            ("коммпьютер", "компьютер"),
+            ("коекакому", "кое-какому"),
+            ("коеслово", "коеслово"),
+            ("компьютерx", "компьютерx"),
+            ("позакрывать", "позакрывать"),
+        ] {
+            assert_eq!(corrector.apply(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_word_flood_still_allows_reviewed_and_cached_corrections() {
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        let mut words = vec!["итогуу".to_string()];
+        for left in ALPHABET.chars() {
+            for right in ALPHABET.chars() {
+                if words.len() == MAX_UNKNOWN_WORDS - 1 {
+                    break;
+                }
+                words.push(format!("{left}{right}щщ"));
+            }
+        }
+        let text = format!(
+            "{} текст пример кода rust вобщем компьюетр итогуу ширене",
+            words.join(" ")
+        );
+        let output = corrector.apply(&text);
+        assert!(output.starts_with("итогу "));
+        assert!(output.ends_with(" текст пример кода rust в общем компьюетр итогу ширине"));
+    }
+
+    #[test]
     fn respects_language_switch_and_custom_vocabulary() {
         for language in [None, Some("auto"), Some("en"), Some("uk")] {
             assert_eq!(

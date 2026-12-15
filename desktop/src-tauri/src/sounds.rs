@@ -660,6 +660,13 @@ mod tests {
         let unknown =
             json!({ "sound_theme": "chord", "sound_cues": { "done": { "theme": "kazoo" } } });
         assert_eq!(plan(&unknown, Cue::Done).unwrap().theme, Theme::Chord);
+        for (name, theme) in [("wood", Theme::Wood), ("classic", Theme::Classic)] {
+            let config = json!({
+                "sound_theme": "chord",
+                "sound_cues": {"done": {"theme": name}}
+            });
+            assert_eq!(plan(&config, Cue::Done).unwrap().theme, theme);
+        }
     }
 
     #[test]
@@ -708,6 +715,61 @@ mod tests {
     }
 
     #[test]
+    fn wood_knock_keeps_its_pitch_polarity_and_quieter_overtone() {
+        let pcm = render_pcm(Theme::Wood, Cue::Error, 1.0);
+        // Measure the first knock alone. A signed projection also catches a
+        // phase inversion that leaves the peak and the spectrum unchanged.
+        let strength = |hz: f32| {
+            pcm[..ms_to_samples(60.0, SAMPLE_RATE)]
+                .iter()
+                .enumerate()
+                .map(|(i, &sample)| {
+                    let cycles = i as f32 * hz / SAMPLE_RATE as f32;
+                    f32::from(sample) * (std::f32::consts::TAU * cycles).sin()
+                })
+                .sum::<f32>()
+        };
+        let fundamental = strength(440.0);
+        assert!(fundamental > 0.0);
+        assert!((0.45..0.55).contains(&(strength(1188.0) / fundamental)));
+        assert!(strength(880.0).abs() < 0.1 * fundamental);
+    }
+
+    #[test]
+    fn held_notes_ramp_symmetrically_even_when_the_fades_meet() {
+        let voice = Theme::Classic.voice();
+        let fade = ms_to_samples(FADE_MS, SAMPLE_RATE);
+        for len in [128, 1024] {
+            let ramp = fade.min(len / 2);
+            assert_eq!(envelope(&voice, ramp / 2, len), 0.5);
+            assert_eq!(envelope(&voice, len - 1 - ramp / 2, len), 0.5);
+            assert_eq!(
+                envelope(&voice, ramp - 1, len),
+                envelope(&voice, len - ramp, len)
+            );
+        }
+        assert_eq!(envelope(&voice, 512, 1024), 1.0);
+    }
+
+    #[test]
+    fn struck_notes_decay_by_forty_decibels_halfway_then_fade_to_silence() {
+        let voice = Theme::Wood.voice();
+        let attack = ms_to_samples(voice.attack_ms, SAMPLE_RATE);
+        let fade = ms_to_samples(FADE_MS, SAMPLE_RATE);
+        let len = attack + 4 * fade;
+        assert_eq!(envelope(&voice, attack, len), 1.0);
+        assert!((envelope(&voice, attack + 2 * fade, len) - 0.01).abs() < 0.00001);
+        // Seven eighths through the decay (-70 dB), the final fade halves it.
+        let tail = envelope(&voice, len - fade / 2, len);
+        assert!((0.00015..0.00016).contains(&tail), "tail gain {tail}");
+        assert_eq!(envelope(&voice, len - 1, len), 0.0);
+        // Even a very short strike must reach its peak before fading out.
+        let short = 2 * attack;
+        assert!(short < 2 * fade);
+        assert!(envelope(&voice, attack, short) > 0.9);
+    }
+
+    #[test]
     fn overlapping_notes_and_echoes_extend_the_cue() {
         let samples = |ms: f32| ms_to_samples(ms, SAMPLE_RATE);
         // The last note's onset plus its length, not the sum of the notes.
@@ -748,6 +810,27 @@ mod tests {
         assert_eq!(pcm.len(), max);
         assert_eq!(pcm[0], i16::MAX);
         assert_eq!(*pcm.last().unwrap(), 0);
+    }
+
+    #[test]
+    fn import_keeps_three_full_seconds_after_two_seconds_of_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.wav");
+        let target = dir.path().join("output.wav");
+        let rate = CUSTOM_SAMPLE_RATE as usize;
+        let mut samples = vec![0; 2 * rate];
+        samples.resize(6 * rate, 8192);
+        std::fs::write(
+            &source,
+            crate::wav::encode_pcm16_mono(&samples, CUSTOM_SAMPLE_RATE),
+        )
+        .unwrap();
+        import_into(&source, &target).unwrap();
+        let (stored, _) = crate::wav::decode_pcm16_mono(&std::fs::read(target).unwrap()).unwrap();
+        assert_eq!(stored.len(), 3 * rate);
+        // The decoder stops at five seconds. A clip exactly at the limit is
+        // intact; only a longer decoded clip gets the extra cut fade.
+        assert_eq!(stored.last(), Some(&i16::MAX));
     }
 
     #[test]

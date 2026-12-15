@@ -9,7 +9,8 @@ import { defineConfig } from "vite";
 export default defineConfig({
   test: {
     environment: "node",
-    pool: "vmThreads",
+    // Bun's VM threads cannot resolve Vitest's Chai imports. Keep per-file isolation.
+    pool: "threads",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
     exclude: ["node_modules", "dist", "src-tauri", "e2e"],
   },

@@ -29,15 +29,14 @@ describe("overlayDetail", () => {
     // POLISHING_LABEL_AFTER_MS: a test that imports the constant and counts from
     // it travels along with it and stops asserting anything. A mutation run
     // caught exactly that — zeroing the threshold did not fail the test.
-    it("на быстром пути не показывает счётчик обработки", () => {
-        const detail = overlayDetail({ ...base, state: "done", polishingMs: 200 });
+    it.each([200, 599])("на %i мс ещё не показывает счётчик обработки", (polishingMs) => {
+        const detail = overlayDetail({ ...base, state: "done", polishingMs });
         expect(detail).toEqual({ kind: "progress", label: "Обрабатываю" });
     });
 
-    it("через полсекунды с лишним подпись уже появляется", () => {
-        const detail = overlayDetail({ ...base, state: "done", polishingMs: 900 });
-        expect(detail.kind).toBe("progress");
-        expect("label" in detail && detail.label).toBeTruthy();
+    it.each([600, 900])("на %i мс показывает счётчик до первой полной секунды", (polishingMs) => {
+        const detail = overlayDetail({ ...base, state: "done", polishingMs });
+        expect(detail).toEqual({ kind: "progress", label: "Обрабатываю", seconds: 0 });
     });
 
     it("на медленной модели показывает, сколько уже ждёт", () => {

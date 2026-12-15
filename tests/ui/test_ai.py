@@ -308,12 +308,16 @@ def test_file_transcription_loading_result_and_retry(app, page, failure):
         "Synthetic decode failure" if failure else "Synthetic file result"
     )
     expect(page.get_by_role("button", name="Выбрать файл")).to_be_enabled()
+    [first] = ui.calls("transcribe_audio_file")
+    assert first["args"]["path"] == "/synthetic/sample.wav"
     assert ui.state()["history"] == []
     if failure:
-        ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+        ui.queue("pick_audio_file", {"result": "/synthetic/retry.wav"})
         ui.queue("transcribe_audio_file", {"result": FILE_RESULT})
         page.get_by_role("button", name="Выбрать файл").click()
         expect(page.get_by_text("Synthetic file result", exact=True)).to_be_visible()
+        _, retry = ui.calls("transcribe_audio_file")
+        assert retry["args"]["path"] == "/synthetic/retry.wav"
         expect(
             page.get_by_text("Synthetic decode failure", exact=False)
         ).not_to_be_visible()

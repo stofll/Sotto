@@ -1051,6 +1051,7 @@ mod tests {
         let list = list_history_from(&db.lock().unwrap(), RetentionPolicy::default()).unwrap();
         assert_eq!(list.entries.len(), 1);
         assert_eq!(list.entries[0].id, id);
+        assert_eq!(id, (list.entries[0].timestamp * 1000.0) as u64);
         assert_eq!(list.entries[0].text, "hello");
         assert_eq!(list.entries[0].language.as_deref(), Some("en"));
         assert_eq!(list.entries[0].length, 5);
@@ -1684,6 +1685,15 @@ mod retry_ai_tests {
         // entry badge would lose the profile name on every manual run.
         assert_eq!(cfg.profile_id, "voice");
         assert_eq!(cfg.profile_name, "Диктовка");
+    }
+
+    #[test]
+    fn a_zero_profile_timeout_keeps_the_dictation_budget() {
+        let mut ai = ai_processing_with_profiles();
+        ai["profiles"][1]["llm_timeout_seconds"] = serde_json::json!(0);
+        let mut cfg = ai_config_from(&ai);
+        apply_ai_profile(&mut cfg, &ai, Some("precise")).unwrap();
+        assert_eq!(cfg.llm_timeout_seconds, 12);
     }
 
     #[test]

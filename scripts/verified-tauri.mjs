@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Prepare the pinned native runtime before Tauri can start Cargo build scripts.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';

@@ -90,6 +90,7 @@ def open_editor(page):
     return editor
 
 
+@pytest.mark.source_modules
 def test_collapsed_settings_do_not_load_glow_and_open_thumbnails_stay_idle(app, page):
     observe_preview_work(page)
     requests = []

@@ -263,6 +263,24 @@ mod tests {
     }
 
     #[test]
+    fn only_automatic_limits_change_with_the_dictation() {
+        let short = "short";
+        let long = "x".repeat(8_000);
+        assert!(!OutputLimit::Auto.is_fixed());
+        assert!(
+            OutputLimit::Auto.tokens(short).unwrap() < OutputLimit::Auto.tokens(&long).unwrap()
+        );
+        for (limit, expected) in [
+            (OutputLimit::Unlimited, None),
+            (OutputLimit::Tokens(4096), Some(4096)),
+        ] {
+            assert!(limit.is_fixed());
+            assert_eq!(limit.tokens(short), expected);
+            assert_eq!(limit.tokens(&long), expected);
+        }
+    }
+
+    #[test]
     fn reasoning_defaults_to_minimal() {
         assert_eq!(ReasoningMode::parse(None), ReasoningMode::Minimal);
         assert_eq!(
@@ -297,6 +315,10 @@ mod tests {
             .filter_map(Value::as_u64)
             .collect();
         assert_eq!(values, [20_000, 16_384, 8_192, 4_096]);
+        assert_eq!(
+            Fallback::limit(&["max_tokens"], &["max_tokens"], 8_192, true).values,
+            [json!(8192), json!(4096)]
+        );
         assert_eq!(
             Fallback::limit(&["max_tokens"], &["max_tokens"], 2_048, false)
                 .values
@@ -375,6 +397,11 @@ mod tests {
             .unwrap();
         assert_eq!(sent.lock().unwrap().len(), 1);
         assert_eq!(sent.lock().unwrap()[0]["effort"], "low");
+
+        // A different model on the same endpoint can accept the first value.
+        sent.lock().unwrap().clear();
+        run("test/other-model", &[], &sent).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0]["effort"], "none");
     }
 
     #[tokio::test]
@@ -384,6 +411,33 @@ mod tests {
             .await
             .unwrap();
         assert!(sent.lock().unwrap().last().unwrap().get("effort").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_only_retries_a_present_parameter_on_bad_request() {
+        for (status, expected_calls) in [(400, 2), (429, 1)] {
+            let fallbacks = [Fallback::new(&["effort"], &["effort"], vec![json!("none")])];
+            let sent = Mutex::new(Vec::new());
+            let key = format!("test/persistent-refusal-{status}");
+            let error = post_with_fallbacks(json!({}), &fallbacks, &key, |payload| {
+                sent.lock().unwrap().push(payload);
+                async {
+                    Err(ProviderError {
+                        message: format!("HTTP {status}"),
+                        http_status: Some(status),
+                        ..refusal("Unsupported effort")
+                    })
+                }
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error.http_status, Some(status));
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), expected_calls);
+            if status == 400 {
+                assert!(sent[1].get("effort").is_none());
+            }
+        }
     }
 
     #[tokio::test]

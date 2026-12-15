@@ -47,6 +47,10 @@ const SAMPLE_RATE: usize = 16_000;
 /// most offline models' training utterances.
 pub(crate) const FRAGMENT_SECONDS: usize = 25;
 
+fn is_speech(score: f32) -> bool {
+    score > SPEECH_THRESHOLD
+}
+
 /// Split a recording into fragments of at most `max_seconds`. Keep every
 /// sample exactly once, preferring the middle of a pause near four fifths of
 /// the limit.
@@ -93,7 +97,7 @@ impl FragmentDetector {
             }
             let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
             self.frames
-                .push((self.detector.predict_f32(frame) > SPEECH_THRESHOLD, energy));
+                .push((is_speech(self.detector.predict_f32(frame)), energy));
         }
         (!cancelled()).then_some(())
     }
@@ -294,7 +298,7 @@ pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Opt
         if cancelled() {
             return None;
         }
-        if detector.predict_f32(frame) > SPEECH_THRESHOLD {
+        if is_speech(detector.predict_f32(frame)) {
             let start = speech_range_from_frames(samples.len(), index, index).start;
             return Some(
                 trim_decision(samples.len(), Some(start..samples.len()))
@@ -339,9 +343,7 @@ fn analyze_speech_unless(
             was_cancelled = cancelled();
             !was_cancelled
         })
-        .filter_map(|(index, frame)| {
-            (detector.predict_f32(frame) > SPEECH_THRESHOLD).then_some(index)
-        });
+        .filter_map(|(index, frame)| is_speech(detector.predict_f32(frame)).then_some(index));
     let analysis = analyze_speech_frames(samples.len(), frames);
     if was_cancelled || cancelled() {
         return Err(AnalysisCancelled);
@@ -403,6 +405,13 @@ mod tests {
     }
 
     #[test]
+    fn speech_requires_a_score_strictly_above_half() {
+        assert!(!is_speech(0.5_f32.next_down()));
+        assert!(!is_speech(0.5));
+        assert!(is_speech(0.5_f32.next_up()));
+    }
+
+    #[test]
     fn successive_windows_choose_the_same_cuts_as_the_complete_recording() {
         let mut audio = tone(88.0);
         for second in [19, 39, 61] {
@@ -426,6 +435,18 @@ mod tests {
     }
 
     #[test]
+    fn fragment_frames_preserve_mean_square_energy_and_detect_speech() {
+        let mut detector = FragmentDetector::default();
+        let mut audio = vec![0.0; FRAME];
+        audio.extend(tone(2.0));
+        audio.extend([0.5; FRAME]);
+        detector.extend(&audio, || false).unwrap();
+        assert_eq!(detector.frames[0], (false, 0.0));
+        assert!(detector.frames.iter().any(|frame| frame.0));
+        assert_eq!(detector.frames.last().unwrap().1, 0.25);
+    }
+
+    #[test]
     fn longform_prefers_pauses_and_preserves_every_sample() {
         let length = 67 * SAMPLE_RATE + 123;
         let mut frames = vec![(true, 1.0); length / FRAME];
@@ -446,6 +467,51 @@ mod tests {
         }
         assert!(ranges.iter().all(|range| range.len() <= 25 * SAMPLE_RATE));
         assert_eq!(ranges.iter().map(Range::len).sum::<usize>(), length);
+    }
+
+    #[test]
+    fn a_clip_at_the_limit_skips_detection_and_keeps_every_sample() {
+        let samples = vec![0.0; 4 * SAMPLE_RATE];
+        let mut checks = 0;
+        let ranges = recognition_segments_unless(&samples, 4, || {
+            checks += 1;
+            checks > 1
+        })
+        .unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..samples.len());
+    }
+
+    #[test]
+    fn equally_close_pauses_prefer_the_first_and_ignore_short_gaps() {
+        // Four seconds is 250 frames, with a preferred cut at frame 200.
+        let mut frames = vec![(true, 1.0); 300];
+        frames[160..176].fill((false, 0.0));
+        frames[193..208].fill((false, 0.0));
+        frames[224..240].fill((false, 0.0));
+        let end = frames.len() * FRAME;
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..168 * FRAME, 168 * FRAME..end]
+        );
+        frames[192] = (false, 0.0);
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..200 * FRAME, 200 * FRAME..end]
+        );
+    }
+
+    #[test]
+    fn continuous_speech_uses_the_quietest_window_inside_the_allowed_interval() {
+        // The tail after frame 150 fits the four-second limit exactly.
+        let mut frames = vec![(true, 1.0); 400];
+        frames[90..95].fill((true, 0.0));
+        frames[148..153].fill((true, 0.1));
+        let end = frames.len() * FRAME;
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..150 * FRAME, 150 * FRAME..end]
+        );
     }
 
     #[test]
@@ -538,6 +604,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_complete_frame_starts_cancellable_detection() {
+        for len in [FRAME - 1, FRAME] {
+            let mut first = true;
+            let result =
+                analyze_speech_unless(&[0.0; FRAME][..len], || !std::mem::take(&mut first));
+            assert_eq!(result.is_err(), len == FRAME);
+        }
+    }
+
+    #[test]
     fn cancellation_during_detection_discards_partial_bounds_and_timing() {
         let audio = tone(3.0);
         let mut checks = 0;
@@ -601,6 +677,18 @@ mod tests {
             Arc::ptr_eq(&audio, &out),
             "silence must not be trimmed away"
         );
+    }
+
+    #[test]
+    fn early_trim_keeps_the_first_window_when_speech_starts_immediately() {
+        let mut audio = tone(2.0);
+        audio.resize(FRAGMENT_WINDOW, 0.0);
+        let mut early = crate::sherpa::EarlyFragments::new("gigaam-v4".into());
+        early.prepare(0, &audio, true, || false, |_| Ok("first".into()));
+        let prepared = early.for_model("gigaam-v4");
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].0.start, 0);
+        assert_eq!(prepared[0].1, "first");
     }
 
     #[test]

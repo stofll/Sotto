@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import { test } from 'bun:test';
 import { nativeInventory } from './generate-native-inventory.mjs';
 
 const cargo = readFileSync(new URL('../desktop/src-tauri/Cargo.lock', import.meta.url), 'utf8');
@@ -12,6 +12,9 @@ test('inventory includes each pinned archive and its platform-specific ONNX Runt
   assert.equal(inventory.vendored[0].name, 'whisper.cpp');
   assert.equal(inventory.vendored[1].revision, components.gigaam.revision);
   assert.equal(inventory.archives.length, 3);
+  for (const archive of inventory.archives) {
+    assert.equal(archive.url, `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${components.sherpaVersion}/${archive.file}`);
+  }
   assert.equal(inventory.archives.find((a) => a.target === 'linux-x64-shared').components[1].version, '1.28.2');
   assert.equal(inventory.archives.find((a) => a.target === 'win-x64-shared').components[1].version, '1.28.2');
   assert.equal(inventory.archives.find((a) => a.target === 'osx-arm64-static').components[1].version, '1.28.2');

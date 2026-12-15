@@ -355,6 +355,12 @@ mod tests {
     }
     #[test]
     fn memory_keeps_unknown_zero_loaded_and_gpu_distinct() {
+        let unknown = memory_assessment(Some(0), Some(125), false, "cpu");
+        assert_eq!(unknown.status, "unknown");
+        assert_eq!(unknown.score, None);
+        let exact = memory_assessment(Some(100), Some(125), false, "cpu");
+        assert_eq!(exact.status, "enough");
+        assert_eq!(exact.score, Some(0.0));
         assert_eq!(
             memory_assessment(Some(100), None, false, "cpu").status,
             "unknown"
@@ -505,6 +511,15 @@ mod tests {
                 "{}",
                 value.model_id
             );
+            if compatible_method(
+                &value.method,
+                model::model_engine(&value.model_id).unwrap() == model::ModelEngine::Whisper,
+                engine_versions(),
+            ) {
+                let found = reference(&value.model_id, &value.language).unwrap();
+                assert_eq!(found.model_id, value.model_id);
+                assert_eq!(found.language, value.language);
+            }
             checked += 1;
         }
         assert!(

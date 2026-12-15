@@ -1028,6 +1028,10 @@ mod tests {
         });
         state.queue_completed_fragment(id, 25.0, true);
         assert!(rx.try_recv().is_err());
+        let reserved = state.engine_cmd_tx.try_reserve().unwrap();
+        state.queue_completed_fragment(id, 26.0, true);
+        assert!(rx.try_recv().is_err());
+        drop(reserved);
         state.queue_completed_fragment(id, 26.0, true);
         assert!(
             matches!(rx.try_recv(), Ok(crate::whisper::EngineCommand::PrepareFragment { session_id, .. }) if session_id == id)
@@ -1208,17 +1212,50 @@ mod tests {
         assert!(state.try_begin_dictation().is_some());
     }
 
+    #[test]
+    fn finishing_dictation_returns_to_idle_without_resetting_a_later_session() {
+        let state = test_state();
+        let id = state.try_begin_dictation().unwrap();
+        *state.app_fsm.lock().unwrap() = AppFsm::Processing;
+        crate::dictation::finish(&state, id);
+        assert_eq!(*state.app_fsm.lock().unwrap(), AppFsm::Idle);
+
+        let next = state.try_begin_dictation().unwrap();
+        *state.app_fsm.lock().unwrap() = AppFsm::Processing;
+        crate::dictation::finish(&state, id);
+        assert!(state.owns_dictation(next));
+        assert_eq!(*state.app_fsm.lock().unwrap(), AppFsm::Processing);
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn a_skipped_fragment_preserves_previous_work_for_a_single_final_decode() {
+        let state = test_state();
+        let id = state.try_begin_dictation().unwrap();
+        state.finish_fragment(
+            id,
+            Some(Box::new(crate::sherpa::EarlyFragments::new(
+                "gigaam-v4".into(),
+            ))),
+        );
+        state.finish_fragment(id, None);
+        assert!(state.take_fragments(id).is_some());
+        assert!(state.take_fragments(id).is_none());
+    }
+
     #[tokio::test]
     async fn cancellation_wakes_post_processing_and_prevents_commit() {
         let state = test_state();
         let id = state.try_begin_dictation().unwrap();
         assert!(state.claim_live_session(id));
         let cancel = state.wait_cancelled(id);
+        tokio::pin!(cancel);
+        assert!(futures_util::poll!(&mut cancel).is_pending());
         assert!(state.request_cancel(id));
-        tokio::select! {
-            _ = cancel => {},
-            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => panic!("missed cancellation"),
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancel)
+            .await
+            .expect("missed cancellation");
+        assert!(futures_util::poll!(std::pin::pin!(state.wait_cancelled(id))).is_ready());
         assert!(!state.begin_commit(id));
         state.finish_session(id);
         assert!(state.try_begin_dictation().is_some());

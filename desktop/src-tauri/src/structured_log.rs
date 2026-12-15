@@ -510,7 +510,7 @@ mod tests {
 
         // One line at the limit rotates; the short line after it does not,
         // so the archive holds exactly the first write.
-        let long = "a".repeat(limit as usize);
+        let long = "a".repeat(limit as usize - 1);
         writer.write_line(&long);
         writer.write_line("after rotation");
         writer.flush();

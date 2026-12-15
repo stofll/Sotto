@@ -187,15 +187,18 @@ fn adopt_from(old: &Path, new: &Path) {
             continue;
         };
         let target = new.join(name);
-        // `rename` fails across volumes, which `SOTTO_LOG_DIR` allows.
-        let moved = std::fs::rename(&path, &target).is_ok()
-            || (std::fs::copy(&path, &target).is_ok() && std::fs::remove_file(&path).is_ok());
-        if !moved {
+        if !move_recording(&path, &target) {
             log::warn!("could not move a recording out of the logs folder");
         }
     }
     // Only when empty: anything else in there is not ours to delete.
     let _ = std::fs::remove_dir(old);
+}
+
+fn move_recording(path: &Path, target: &Path) -> bool {
+    // `rename` fails across volumes, which `SOTTO_LOG_DIR` allows.
+    std::fs::rename(path, target).is_ok()
+        || (std::fs::copy(path, target).is_ok() && std::fs::remove_file(path).is_ok())
 }
 
 /// Recordings of dictations that have not ended yet.
@@ -297,13 +300,26 @@ mod tests {
 
     #[test]
     fn a_saved_recording_is_a_playable_wav_named_by_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let pcm = crate::wav::f32_to_pcm16(&[0.0, 0.5, -0.5]);
-        let name = save_in(dir.path(), Some(50), 7, &pcm).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _guard = crate::test_support::EnvGuard::set("SOTTO_DATA_DIR", root.path());
+        let folder = root.path().join("recordings");
+        assert_eq!(dir(), folder);
+        let saving = save(
+            &json!({"debug_save_recordings": true}),
+            7,
+            &[0.0, 0.5, -0.5],
+        )
+        .unwrap();
+        let name = tauri::async_runtime::block_on(saving).unwrap().unwrap();
         assert!(name.ends_with("-7.wav"));
-        let bytes = std::fs::read(dir.path().join(&name)).unwrap();
+        let bytes = read(&name).unwrap();
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(bytes.len(), 44 + 3 * 2);
+        assert!(existing_names().contains(&name));
+
+        remove(std::slice::from_ref(&name));
+        assert!(!folder.join(&name).exists());
+        assert!(read(&name).is_err());
     }
 
     #[test]
@@ -314,7 +330,7 @@ mod tests {
         assert_eq!(limit(&json!({ "debug_max_recordings": "ten" })), Some(50));
 
         let dir = tempfile::tempdir().unwrap();
-        for stamp in ["1000-1", "1001-1", "1002-1", "1003-1"] {
+        for stamp in ["1000-1", "1000-2", "1001-1", "1002-1", "1003-1"] {
             std::fs::write(dir.path().join(format!("{stamp}.wav")), b"x").unwrap();
         }
         std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
@@ -329,6 +345,31 @@ mod tests {
         assert!(path_of(dir, "../sotto.db").is_none());
         assert!(path_of(dir, "sub/1000-1.wav").is_none());
         assert!(path_of(dir, "1000-1.txt").is_none());
+    }
+
+    #[test]
+    fn migration_keeps_an_empty_folder_when_it_is_already_the_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("recordings");
+        std::fs::create_dir(&folder).unwrap();
+        adopt_from(&folder, &folder);
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_failed_move_preserves_the_recording_for_a_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("1000-1.wav");
+        let target = root.path().join("recordings/1000-1.wav");
+        std::fs::write(&source, b"RIFF").unwrap();
+
+        assert!(!move_recording(&source, &target));
+        assert_eq!(std::fs::read(&source).unwrap(), b"RIFF");
+
+        std::fs::create_dir(target.parent().unwrap()).unwrap();
+        assert!(move_recording(&source, &target));
+        assert_eq!(std::fs::read(target).unwrap(), b"RIFF");
+        assert!(!source.exists());
     }
 
     #[test]
@@ -358,8 +399,10 @@ mod tests {
         use tauri::async_runtime::block_on;
         let pending = Pending::default();
         pending.put(1, written("a.wav"));
+        pending.put(2, written("b.wav"));
         assert_eq!(block_on(pending.take(1)).as_deref(), Some("a.wav"));
         assert_eq!(block_on(pending.take(1)), None);
+        assert_eq!(block_on(pending.take(2)).as_deref(), Some("b.wav"));
 
         for session in 0..(MAX_PENDING as u64 + 4) {
             pending.put(session, written(&format!("{session}.wav")));
