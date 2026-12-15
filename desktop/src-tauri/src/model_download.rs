@@ -1584,6 +1584,30 @@ mod tests {
     }
 
     #[test]
+    fn shorter_response_keeps_a_resumable_prefix() {
+        let spec = tiny_spec(serve_once(b"abc".to_vec(), None), b"abcdef");
+        let dir = tempfile::tempdir().unwrap();
+        let result = block_on(download_spec_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            dir.path(),
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+        ));
+        assert!(matches!(
+            result,
+            Err(ModelDownloadError::SizeMismatch {
+                expected: 6,
+                actual: 3
+            })
+        ));
+        let destination = dir.path().join(&spec.file_name);
+        assert_eq!(std::fs::read(part_path_for(&destination)).unwrap(), b"abc");
+        assert!(!destination.exists());
+    }
+
+    #[test]
     fn oversized_chunked_download_discards_partial_before_writing_chunk() {
         let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nabcdef\r\n0\r\n\r\n".to_vec();
         let spec = tiny_spec(serve_raw_once(response), b"abc");
@@ -1728,22 +1752,95 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let client = crate::http_client::client();
 
+        let progress = Mutex::new(Vec::new());
         let outcome = block_on(download_spec_to_dir(
             &client,
             &spec,
             dir.path(),
             &cancel,
-            None,
+            Some(&|p| progress.lock().unwrap().push((p.downloaded, p.total))),
             None,
         ))
         .unwrap();
 
+        let progress = progress.into_inner().unwrap();
+        assert_eq!(progress.first(), Some(&(9, Some(body.len() as u64))));
         assert_eq!(seen.lock().unwrap().as_slice(), ["bytes=9-"]);
         assert_eq!(std::fs::read(&final_path).unwrap(), body);
         assert_eq!(outcome.bytes(), body.len() as u64);
         assert!(!part_path.exists());
         // The file matched the checksum while the server sent only the tail —
         // which means the previous half was read into the hasher.
+    }
+
+    #[test]
+    fn resuming_only_requires_space_for_the_missing_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(available) = available_bytes(dir.path()) else {
+            return;
+        };
+        let mut spec = tiny_spec("http://127.0.0.1:1".into(), b"unused");
+        spec.expected_bytes = available.saturating_add(1 << 40);
+        let part = part_path_for(&dir.path().join(&spec.file_name));
+        std::fs::write(&part, b"saved").unwrap();
+        let result = block_on(download_spec_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            dir.path(),
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+        ));
+        let Err(ModelDownloadError::InsufficientFreeSpace { required_bytes, .. }) = result else {
+            panic!("must refuse before requesting the tail");
+        };
+        assert_eq!(required_bytes, required_free_space(spec.expected_bytes - 5));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resume_refuses_a_second_link_or_a_changed_prefix_before_appending() {
+        for second_link in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let spec = tiny_spec(
+                format!("http://{}/model", listener.local_addr().unwrap()),
+                b"abcdef",
+            );
+            let part = part_path_for(&dir.path().join(&spec.file_name));
+            std::fs::write(&part, b"abc").unwrap();
+            let prefix = part.clone();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(&stream).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                // Change only the disposable prefix after the client chose its offset.
+                if second_link {
+                    std::fs::hard_link(&prefix, prefix.with_extension("alias")).unwrap();
+                } else {
+                    std::fs::write(&prefix, b"ab").unwrap();
+                }
+                stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nConnection: close\r\n\r\ndef").unwrap();
+            });
+            let result = block_on(download_spec_to_dir(
+                &crate::http_client::client(),
+                &spec,
+                dir.path(),
+                &Arc::new(AtomicBool::new(false)),
+                None,
+                None,
+            ));
+            server.join().unwrap();
+            assert!(
+                matches!(result, Err(ModelDownloadError::Other(ref error)) if error.contains("unsafe partial"))
+            );
+            let expected: &[u8] = if second_link { b"abc" } else { b"ab" };
+            assert_eq!(std::fs::read(part).unwrap(), expected);
+        }
     }
 
     #[test]
@@ -2024,6 +2121,28 @@ mod tests {
         // hash and re-fetches a corrupt file behind its own space check.
         std::fs::write(&final_path, b"wrong").unwrap();
         assert_eq!(remaining_download_bytes(dir.path(), &spec), 0);
+    }
+
+    #[tokio::test]
+    async fn staging_creation_errors_are_not_treated_as_an_existing_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = BundleDownloadSpec {
+            model_id: "synthetic".into(),
+            directory_name: "missing-parent/bundle".into(),
+            artifacts: vec![tiny_spec("http://127.0.0.1:1".into(), b"x")],
+        };
+        let result = download_bundle_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            dir.path(),
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ModelDownloadError::Filesystem { message, .. }) if message.starts_with("mkdir staging dir:"))
+        );
     }
 
     #[tokio::test]

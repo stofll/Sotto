@@ -1390,6 +1390,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_webview_receives_only_the_current_session_timing_and_delivery() {
+        use serde_json::json;
+        let mut current = Some(json!({
+            "state":"processing", "session_id":7, "started_at":10, "stopped_at":20
+        }));
+        let done = OverlayOp::Session("done", json!({"session_id":7, "text":"private"}));
+        assert!(matches!(
+            resolve_session_op(done, &mut current),
+            Some(OverlayOp::ShowFor(state, delay))
+                if state == "done" && delay == Duration::from_millis(STUCK_OVERLAY_TIMEOUT_MS)
+        ));
+        let decoded = current.as_ref().unwrap()["decoded_at"].as_u64().unwrap();
+        let delivery = OverlayOp::Session(
+            "pasted",
+            json!({
+                "session_id":7, "length":42, "destination":"clipboard",
+                "ai_processing":{"fallback":true}, "text":"private"
+            }),
+        );
+        assert!(matches!(
+            resolve_session_op(delivery, &mut current),
+            Some(OverlayOp::ShowFor(state, delay))
+                if state == "pasted" && delay >= Duration::from_millis(AUTO_HIDE_DELAY_MS)
+        ));
+        let delivered = json!({
+            "state":"pasted", "session_id":7, "length":42, "destination":"clipboard",
+            "ai_processing":{"fallback":true}, "started_at":10, "stopped_at":20, "decoded_at":decoded
+        });
+        assert_eq!(current.as_ref(), Some(&delivered));
+        let stale = OverlayOp::Session("error", json!({"session_id":6,"message":"old"}));
+        assert!(resolve_session_op(stale, &mut current).is_none());
+        assert_eq!(current.as_ref(), Some(&delivered));
+
+        let error = OverlayOp::Session("error", json!({"session_id":8,"message":"new"}));
+        assert!(matches!(
+            resolve_session_op(error, &mut current),
+            Some(OverlayOp::ShowFor(state, delay))
+                if state == "error" && delay == Duration::from_millis(AUTO_HIDE_DELAY_MS)
+        ));
+        assert_eq!(
+            current,
+            Some(json!({"state":"error","session_id":8,"message":"new"}))
+        );
+    }
+
+    #[test]
+    fn late_answer_has_its_own_deadline_and_cannot_replace_a_recording() {
+        use serde_json::json;
+        let note = || OverlayOp::Session("late", json!({"entry_id":9}));
+        let recording = json!({"state":"recording","session_id":5});
+        let mut current = Some(recording.clone());
+        assert!(resolve_session_op(note(), &mut current).is_none());
+        assert_eq!(current, Some(recording));
+        current = None;
+        assert!(matches!(
+            resolve_session_op(note(), &mut current),
+            Some(OverlayOp::ShowFor(state, delay))
+                if state == "late" && delay == Duration::from_millis(LATE_ANSWER_NOTE_MS)
+        ));
+        assert_eq!(current.as_ref().unwrap()["entry_id"], 9);
+    }
+
+    #[test]
     fn old_hide_cannot_erase_the_next_session_or_cancel_its_timer() {
         use serde_json::json;
         let mut current = None;
@@ -1563,6 +1626,24 @@ mod tests {
             geometry.writes += 1;
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_move_without_a_resize_only_sets_the_origin_once() {
+        let size = tauri::PhysicalSize::new(308, 64);
+        let window = SimulatedWindow {
+            geometry: std::cell::RefCell::new(SimulatedGeometry {
+                size,
+                position: PhysicalPosition::new(0, 0),
+                scale: 1.0,
+                writes: 0,
+            }),
+            target_scale: 1.0,
+        };
+        let position = PhysicalPosition::new(400, 800);
+        apply_geometry(&window, size, position).unwrap();
+        assert_eq!(window.position().unwrap(), position);
+        assert_eq!(window.geometry.borrow().writes, 1);
     }
 
     #[test]

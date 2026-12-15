@@ -596,9 +596,13 @@ mod tests {
 
     #[test]
     fn a_journal_without_timestamps_waits_from_now() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let entries: Vec<Ducked> =
             serde_json::from_str(r#"[{"session":"s","original":0.8,"ducked":0.16}]"#).unwrap();
-        assert_eq!(still_waiting(entries, &[], now_secs()).len(), 1);
+        assert_eq!(still_waiting(entries, &[], now).len(), 1);
     }
 
     #[test]
@@ -622,6 +626,8 @@ mod tests {
         assert!(still_ducked(0.16, 0.16));
         assert!(still_ducked(0.162, 0.16));
         assert!(!still_ducked(0.5, 0.16));
+        assert!(still_ducked(0.004, 0.0));
+        assert!(!still_ducked(0.005, 0.0));
     }
 
     /// Touches the real audio endpoint:

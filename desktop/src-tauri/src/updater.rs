@@ -537,6 +537,10 @@ mod tests {
         use std::io::{Read, Write};
         for (status, body) in [
             (500, "[]".into()),
+            (
+                200,
+                format!("[]{}", " ".repeat(MAX_RELEASE_RESPONSE_BYTES - 2)),
+            ),
             (200, " ".repeat(MAX_RELEASE_RESPONSE_BYTES + 1)),
             (200, "[]".into()),
         ] {

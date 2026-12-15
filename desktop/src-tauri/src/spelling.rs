@@ -440,6 +440,47 @@ mod tests {
     }
 
     #[test]
+    fn russian_words_and_compounds_have_distinct_spelling_boundaries() {
+        assert!(is_lowercase_russian_word("во-первых"));
+        assert!(!known_russian_word("во-первых"));
+        for text in ["-слово", "слово-", "x-слово", "СлоВо2", "Надежда", "Лев"]
+        {
+            assert!(!is_lowercase_russian_word(text), "{text}");
+        }
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        for (text, expected) in [
+            ("коммпьютер", "компьютер"),
+            ("коекакому", "кое-какому"),
+            ("коеслово", "коеслово"),
+            ("компьютерx", "компьютерx"),
+            ("позакрывать", "позакрывать"),
+        ] {
+            assert_eq!(corrector.apply(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_word_flood_still_allows_reviewed_and_cached_corrections() {
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        let mut words = vec!["итогуу".to_string()];
+        for left in ALPHABET.chars() {
+            for right in ALPHABET.chars() {
+                if words.len() == MAX_UNKNOWN_WORDS - 1 {
+                    break;
+                }
+                words.push(format!("{left}{right}щщ"));
+            }
+        }
+        let text = format!(
+            "{} текст пример кода rust вобщем компьюетр итогуу ширене",
+            words.join(" ")
+        );
+        let output = corrector.apply(&text);
+        assert!(output.starts_with("итогу "));
+        assert!(output.ends_with(" текст пример кода rust в общем компьюетр итогу ширине"));
+    }
+
+    #[test]
     fn respects_language_switch_and_custom_vocabulary() {
         for language in [None, Some("auto"), Some("en"), Some("uk")] {
             assert_eq!(

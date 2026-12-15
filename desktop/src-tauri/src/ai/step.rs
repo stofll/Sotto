@@ -1281,6 +1281,7 @@ mod tests {
         received.await.unwrap();
         let outcome = outcome.expect("total budget must include retries and backoff");
         assert_eq!(outcome.text, "original dictation");
+        assert!(outcome.status.parts.is_none());
         assert!(outcome.status.fallback);
         assert_eq!(outcome.status.attempts, 1);
         assert_eq!(outcome.status.error_type.as_deref(), Some("timeout"));
@@ -1357,6 +1358,7 @@ mod tests {
         /// Answer with the preceding text in front of the part.
         echo: bool,
         calls: std::sync::atomic::AtomicUsize,
+        completed: std::sync::atomic::AtomicUsize,
         with_context: std::sync::atomic::AtomicUsize,
     }
 
@@ -1381,6 +1383,8 @@ mod tests {
             let delay = self.delay;
             Box::pin(async move {
                 tokio::time::sleep(delay).await;
+                self.completed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if refuse {
                     Err(ProviderError::new(
                         ProviderErrorType::BadResponse,
@@ -1508,6 +1512,36 @@ mod tests {
         assert!(outcome.text.starts_with("ПРЕДЛОЖЕНИЕ НОМЕР 0"));
         // A failure has no answer to offer.
         assert_eq!(outcome.status.rejected_text, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_parts_are_cancelled_while_later_parts_run() {
+        use std::sync::atomic::Ordering;
+        // A file can outlive a single request. Even with late answers enabled,
+        // the first batch must not finish in the background during the second.
+        let config = AiConfig {
+            may_run_long: true,
+            ..base_config()
+        };
+        let provider = Arc::new(PartsProvider {
+            delay: Duration::from_secs(config.llm_timeout_seconds + 1),
+            ..PartsProvider::default()
+        });
+        let text = "word ".repeat(1_000);
+        let parts = long_text::split(&text, 1_000);
+        assert!(parts.len() > PARTS_IN_FLIGHT);
+        let outcome = process_in_parts(
+            &parts,
+            &config,
+            provider.clone(),
+            "system",
+            AiStatus::default(),
+        )
+        .await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), parts.len());
+        assert_eq!(provider.completed.load(Ordering::SeqCst), 0);
+        assert!(!outcome.status.used);
+        assert!(outcome.status.fallback);
     }
 
     /// A dictation keeps its overlay-bounded budget: parts still waiting when
@@ -1701,6 +1735,12 @@ mod tests {
         assert!(answer_secs(large) < MAX_ATTEMPT_SECS);
         let thinking = chars(OutputLimit::Tokens(64_000), ReasoningMode::Model);
         assert!(answer_secs(thinking) < MAX_ATTEMPT_SECS / 3);
+        // With thinking enabled a 3,000-token cap reserves 1,000 for output.
+        assert_eq!(
+            chars(OutputLimit::Tokens(3_000), ReasoningMode::Model),
+            1_000 * CHARS_PER_TOKEN
+        );
+        assert!(thinking > 3_000 * CHARS_PER_TOKEN);
     }
 
     #[test]
@@ -2371,6 +2411,22 @@ mod tests {
         assert!(answer.status.skipped_reason.is_empty());
         assert_eq!(answer.status.output_length, Some(expected.chars().count()));
         assert!((answer.status.elapsed_seconds - 20.0).abs() < 0.01);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_period_starts_after_the_attempt_budget() {
+        let input = "слово ".repeat(40);
+        let outcome = finish_with_provider(
+            &input,
+            &base_config(),
+            Arc::new(DelayedEcho(LATE_ANSWER_GRACE.as_secs() + 1)),
+            "system",
+            &input,
+            Duration::from_secs(12),
+            AiStatus::default(),
+        )
+        .await;
+        assert!(outcome.late.unwrap().wait().await.unwrap().status.used);
     }
 
     #[tokio::test(start_paused = true)]

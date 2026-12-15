@@ -345,6 +345,15 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_an_empty_folder_when_it_is_already_the_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("recordings");
+        std::fs::create_dir(&folder).unwrap();
+        adopt_from(&folder, &folder);
+        assert!(folder.is_dir());
+    }
+
+    #[test]
     fn old_recordings_move_out_of_the_logs_folder() {
         let root = tempfile::tempdir().unwrap();
         let old = root.path().join("logs/recordings");

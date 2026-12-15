@@ -1940,6 +1940,15 @@ mod tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn development_builds_never_fall_back_to_the_production_ingest_key() {
+        let expected = option_env!("SOTTO_POSTHOG_DEV_API_KEY")
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        assert!(build_api_key() == expected);
+    }
+
     #[test]
     fn config_defaults_to_enabled_and_thirty_minutes() {
         let config = json!({});
@@ -2259,6 +2268,7 @@ mod tests {
     #[test]
     fn os_major_parses_macos_windows_and_linux_versions() {
         assert_eq!(parse_os_major("macos", Some("14.6.1")), "14");
+        assert_eq!(parse_os_major("macos", Some("10.15 (22631)")), "10");
         assert_eq!(parse_os_major("macos", Some("26.0")), "26");
         assert_eq!(parse_os_major("windows", Some("10 (19045)")), "10");
         assert_eq!(parse_os_major("windows", Some("10 (22631)")), "11");
@@ -2401,6 +2411,21 @@ mod tests {
         assert!(!payload.sound_feedback);
         assert!(payload.auto_start);
         assert_eq!(payload.theme, "light");
+    }
+
+    #[test]
+    fn startup_reports_a_downloaded_model_only_for_local_recognition() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        std::fs::File::create(root.path().join("ggml-tiny.bin"))
+            .unwrap()
+            .set_len(10 * 1024 * 1024)
+            .unwrap();
+        for mode in ["local", "hybrid", "cloud"] {
+            let config = json!({"model":"tiny", "ai_processing":{"pipeline_mode":mode}});
+            let payload = app_started_payload_from_value(false, Some(&config));
+            assert_eq!(payload.model_downloaded, mode != "cloud", "{mode}");
+        }
     }
 
     #[test]
@@ -2835,7 +2860,7 @@ mod tests {
             let delay = retry_delay_seconds(attempt, "abc");
             assert!((base * 0.9..=base * 1.1).contains(&delay));
         }
-        assert_ne!(retry_delay_seconds(1, "abc"), retry_delay_seconds(1, "f01"));
+        assert!(retry_delay_seconds(1, "0ab") < retry_delay_seconds(1, "f01"));
         assert!(retry_delay_seconds(20, "abc") <= 3_600.0);
     }
 

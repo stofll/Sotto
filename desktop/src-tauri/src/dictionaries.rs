@@ -473,9 +473,19 @@ mod tests {
             invalid["words"] = json!([word]);
             assert!(dictionary_export_content(&invalid.to_string()).is_err());
         }
-        let mut oversized = valid;
-        oversized["description"] = json!("x".repeat(MAX_DICTIONARY_JSON_BYTES));
-        assert!(dictionary_export_content(&oversized.to_string()).is_err());
+        let mut large = valid;
+        let padding = MAX_DICTIONARY_JSON_BYTES - large.to_string().len();
+        large["description"] = Value::String("x".repeat(padding));
+        let mut at_limit = large.to_string();
+        drop(large);
+        assert_eq!(at_limit.len(), MAX_DICTIONARY_JSON_BYTES);
+        // Indentation would make this file too large to import again.
+        assert_eq!(
+            dictionary_export_content(&at_limit).unwrap().len(),
+            MAX_DICTIONARY_JSON_BYTES
+        );
+        at_limit.push(' ');
+        assert!(dictionary_export_content(&at_limit).is_err());
     }
 
     #[test]
@@ -573,6 +583,9 @@ mod tests {
         let mut config = json!({"text_formatting": {"custom_words": []}});
         migrate(&mut config);
         assert_eq!(config["text_formatting"]["dictionary_sets"], json!([]));
+        let mut blank = json!({"text_formatting": {"custom_words": [" ", "\t"]}});
+        migrate(&mut blank);
+        assert_eq!(blank["text_formatting"]["dictionary_spellings"], json!([]));
         let mut fresh = json!({});
         migrate(&mut fresh);
         assert_eq!(fresh, json!({}));

@@ -773,7 +773,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::run_migrations(&conn).unwrap();
         conn.execute(
-            "INSERT INTO stats_daily (date, count, chars) VALUES ('2026-08-01', 1027, 296950)",
+            "INSERT INTO stats_daily (date, count, chars, replacement_applications)
+             VALUES ('2026-08-01', 1027, 296950, 17)",
             [],
         )
         .unwrap();
@@ -794,6 +795,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(total, 1027.0);
+        assert_eq!(
+            get_stats_from(&conn)
+                .unwrap()
+                .total_replacement_applications,
+            17
+        );
     }
 
     /// `stats_daily` holds a year, the counters hold everything — a total above
@@ -924,6 +931,20 @@ mod tests {
     }
 
     #[test]
+    fn invalid_audio_and_zero_typing_speed_keep_aggregates_finite() {
+        let db = fresh_db();
+        for duration in [-2.0, f64::INFINITY] {
+            record_transcription(&db, "test", None, stt_only(100), duration, 0.0, None).unwrap();
+        }
+        let result = get_stats_from(&db.lock().unwrap()).unwrap();
+        assert_eq!(result.total_audio_seconds, 0.0);
+        assert_eq!(
+            result.total_time_saved_seconds,
+            8.0 * 60.0 / TIME_SAVED_CPM_FALLBACK
+        );
+    }
+
+    #[test]
     fn record_transcription_uses_cpm_parameter() {
         // time_saved = chars * 60 / cpm. For 11 chars at cpm=60:
         //   11 * 60 / 60 = 11.0 seconds.
@@ -1043,6 +1064,10 @@ mod tests {
         // Leap day: 2024-02-29 = days=19782
         // (1970-01-01 to 2024-01-01 = 19723 days; 2024-02-29 = +59 days = 19782)
         assert_eq!(days_to_ymd(19_782), (2024, 2, 29));
+        // The last day of a complete 400-year Gregorian cycle.
+        assert_eq!(days_to_ymd(11_016), (2000, 2, 29));
+        assert_eq!(days_to_ymd(11_017), (2000, 3, 1));
+        assert_eq!(days_to_ymd(47_541), (2100, 3, 1));
     }
 
     /// A panic anywhere that holds the stats connection poisons the

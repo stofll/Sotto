@@ -167,6 +167,13 @@ mod tests {
     }
 
     #[test]
+    fn a_hyphenated_word_can_continue_the_previous_fragment() {
+        assert!(needs_context("Нас ждёт", "Что-то новое"));
+        assert!(!needs_context("Нас ждёт", "что-то новое"));
+        assert!(!needs_context("Нас ждёт", "ЧТО-ТО новое"));
+    }
+
+    #[test]
     fn avoids_closed_sentences_initials_acronyms_and_technical_text() {
         for (left, right) in [
             ("Работа завершена.", "Теперь проверим результат"),

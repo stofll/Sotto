@@ -471,6 +471,14 @@ mod tests {
     }
 
     #[test]
+    fn focus_restoration_rejects_null_and_non_window_handles() {
+        // HWND_MESSAGE is a special parent value, never a focusable window.
+        for handle in [0, windows_sys::Win32::UI::WindowsAndMessaging::HWND_MESSAGE] {
+            assert!(force_focus(handle).is_err());
+        }
+    }
+
+    #[test]
     fn a_missing_paste_target_is_rejected_even_with_confirmed_text() {
         assert!(prepare_paste_target(0, true).is_err());
     }

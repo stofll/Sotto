@@ -1688,6 +1688,15 @@ mod retry_ai_tests {
     }
 
     #[test]
+    fn a_zero_profile_timeout_keeps_the_dictation_budget() {
+        let mut ai = ai_processing_with_profiles();
+        ai["profiles"][1]["llm_timeout_seconds"] = serde_json::json!(0);
+        let mut cfg = ai_config_from(&ai);
+        apply_ai_profile(&mut cfg, &ai, Some("precise")).unwrap();
+        assert_eq!(cfg.llm_timeout_seconds, 12);
+    }
+
+    #[test]
     fn a_chosen_profile_redirects_the_request() {
         let ai = ai_processing_with_profiles();
         let mut cfg = ai_config_from(&ai);

@@ -1195,6 +1195,9 @@ mod tests {
             decode_cancellable(&path, 10.0, || false).expect("a file under the cap must decode");
 
         assert_eq!(decoded.samples.len(), 16_000);
+        let exact =
+            decode_cancellable(&path, 1.0, || false).expect("the duration cap is inclusive");
+        assert_eq!(exact.samples, decoded.samples);
     }
 
     #[test]

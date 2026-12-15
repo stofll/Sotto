@@ -1829,6 +1829,93 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn right_command_is_unavailable_on_windows_but_right_control_is_supported() {
+        assert!(NativeTrigger::RightCtrl.supported_on_current_platform());
+        assert!(!NativeTrigger::RightCmd.supported_on_current_platform());
+        assert!(unsupported_message(NativeTrigger::RightCmd).contains("macOS"));
+    }
+
+    #[test]
+    fn win_releasing_one_shift_keeps_the_other_in_the_chord() {
+        for (first, second, released) in [(0x2a, 0x36, 0xA1), (0x36, 0x2a, 0xA0)] {
+            let mut keys = WinModifiers::default();
+            keys.update(0x10, 0, first);
+            keys.update(0x10, 0, second);
+            keys.update(0x10, WIN_RI_KEY_BREAK, first);
+            assert_eq!(keys.down(NativeTrigger::RightCtrl), TriggerEvent::ChordDown);
+            // A side-specific release must clear the matching generic Shift press.
+            keys.update(released, WIN_RI_KEY_BREAK, second);
+            assert_eq!(keys.down(NativeTrigger::RightCtrl), TriggerEvent::Down);
+        }
+    }
+
+    #[test]
+    fn win_raw_chords_preserve_modifier_sides_and_release_state() {
+        for (key, flags, trigger, expected) in [
+            (0x5B, 0, NativeTrigger::RightCtrl, TriggerEvent::ChordDown),
+            (0x5C, 0, NativeTrigger::RightAlt, TriggerEvent::ChordDown),
+            (
+                WIN_VK_CONTROL,
+                0,
+                NativeTrigger::RightCtrl,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_CONTROL,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightCtrl,
+                TriggerEvent::ChordDown,
+            ),
+            (
+                WIN_VK_MENU,
+                WIN_RI_KEY_E0,
+                NativeTrigger::RightAlt,
+                TriggerEvent::Down,
+            ),
+        ] {
+            let mut keys = WinModifiers::default();
+            keys.update(key, flags, 0);
+            assert_eq!(keys.down(trigger), expected, "{key:#x} flags {flags}");
+            keys.update(key, flags | WIN_RI_KEY_BREAK, 0);
+            assert_eq!(keys.down(trigger), TriggerEvent::Down);
+        }
+    }
+
+    #[test]
+    fn win_left_and_extended_keys_do_not_masquerade_as_the_bound_modifier() {
+        for (trigger, key) in [
+            (NativeTrigger::RightCtrl, WIN_VK_CONTROL),
+            (NativeTrigger::RightAlt, WIN_VK_MENU),
+        ] {
+            assert_eq!(
+                classify_win_raw_keyboard(key, 0, trigger, false),
+                Some(TriggerEvent::OtherInput)
+            );
+            assert_eq!(
+                classify_win_raw_keyboard(key, WIN_RI_KEY_E0, trigger, false),
+                Some(TriggerEvent::Down)
+            );
+        }
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_CONTROL, WIN_RI_KEY_E0, NativeTrigger::RightAlt, true),
+            Some(TriggerEvent::OtherInput)
+        );
+    }
+
     #[test]
     fn win_queued_shift_release_does_not_turn_a_chord_into_a_tap() {
         let mut keys = WinModifiers::default();
@@ -1870,6 +1957,10 @@ mod tests {
         assert_eq!(
             classify_win_raw_keyboard(WIN_VK_MENU, WIN_RI_KEY_E0, NativeTrigger::RightAlt, false),
             Some(TriggerEvent::Down)
+        );
+        assert_eq!(
+            classify_win_raw_keyboard(WIN_VK_CONTROL, 0, NativeTrigger::RightAlt, false),
+            Some(TriggerEvent::OtherInput)
         );
         // Synthetic non-E0 VK_CONTROL auto-repeat during AltGr hold must not cancel toggle.
         assert_eq!(

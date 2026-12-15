@@ -2942,6 +2942,25 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(all(windows, sotto_sherpa))]
+    #[test]
+    fn bundle_recovery_preserves_files_when_the_checksum_read_is_blocked() {
+        let root = tempfile::tempdir().unwrap();
+        let entry = bundle_manifest_entry("moonshine-base-en").unwrap();
+        let dir = root.path().join(entry.directory_name);
+        std::fs::create_dir(&dir).unwrap();
+        let artifact = &entry.artifacts[0];
+        let path = dir.join(artifact.file_name);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(artifact.expected_bytes).unwrap();
+        // Windows permits inspection and opening but denies reads on another handle.
+        file.try_lock().unwrap();
+        let error = recover_bundle_if_needed_at(entry.public_id, root.path()).unwrap_err();
+        drop(file);
+        assert!(error.starts_with("MODEL_READ_FAILED:"), "{error}");
+        assert_eq!(path.metadata().unwrap().len(), artifact.expected_bytes);
+    }
+
     #[cfg(sotto_sherpa)]
     #[test]
     fn bundle_recovery_removes_final_dir_when_artifact_size_is_wrong() {
@@ -3248,6 +3267,20 @@ mod tests {
 
     #[cfg(sotto_sherpa)]
     #[test]
+    fn nested_directory_with_an_allowed_filename_is_unsafe() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("tokens.txt");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("keep"), b"mine").unwrap();
+        let err = checked_bundle_files(root.path(), |name| name == "tokens.txt")
+            .err()
+            .expect("reject a directory masquerading as a model artifact");
+        assert!(err.to_string().contains("unsafe model path"), "{err}");
+        assert_eq!(std::fs::read(nested.join("keep")).unwrap(), b"mine");
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
     fn bundle_conflicts_preserve_all_files() {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("gigaam-v3");
@@ -3418,6 +3451,12 @@ mod tests {
             local.loaded,
             "local model must be loaded when reported loaded"
         );
+    }
+
+    #[test]
+    fn missing_model_is_not_a_storage_failure() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!inspect_model_file(&root.path().join("missing.bin")).unwrap());
     }
 
     #[test]

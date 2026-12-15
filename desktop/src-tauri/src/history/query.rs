@@ -547,6 +547,21 @@ mod tests {
     }
 
     #[test]
+    fn history_matches_can_be_indexed_with_an_untrusted_schema() {
+        let conn = database();
+        register_matcher(&conn).unwrap();
+        // SQLite requires an innocuous, deterministic function in this index.
+        conn.execute_batch(
+            "PRAGMA trusted_schema = OFF;
+             CREATE INDEX matching_status ON history(
+                 sotto_history_matches('', 'processed', text, '', '', '', '', ai_processing_json)
+             );",
+        )
+        .unwrap();
+        insert(&conn, 1, 1.0, "entry", None);
+    }
+
+    #[test]
     fn status_filters_match_the_ui_precedence_and_include_legacy_rows_without_llm() {
         let conn = database();
         let states = [
@@ -556,6 +571,8 @@ mod tests {
             Some(r#"{"attempted":true,"used":true,"fallback":true}"#),
             Some(r#"{"attempted":true,"fallback":true}"#),
             Some(r#"{"attempted":false,"used":true}"#),
+            Some(r#"{"attempted":true,"fallback":false}"#),
+            Some(r#"{"attempted":false,"fallback":true}"#),
         ];
         for (index, state) in states.iter().enumerate() {
             insert(&conn, index as i64 + 1, index as f64, "entry", *state);
@@ -563,7 +580,7 @@ mod tests {
         for (status, expected) in [
             (HistoryStatus::Processed, vec![4]),
             (HistoryStatus::Fallback, vec![5]),
-            (HistoryStatus::Skipped, vec![6, 3, 2, 1]),
+            (HistoryStatus::Skipped, vec![8, 7, 6, 3, 2, 1]),
         ] {
             let result = list_history_page_from(
                 &conn,
@@ -574,7 +591,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(result.total_count, 6);
+            assert_eq!(result.total_count, 8);
             assert_eq!(ids(&result), expected);
         }
     }

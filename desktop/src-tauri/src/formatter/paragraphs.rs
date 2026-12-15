@@ -227,6 +227,17 @@ mod tests {
     }
 
     #[test]
+    fn short_notes_remain_intact_even_with_four_complete_sentences() {
+        let text = format!(
+            "{}Хорошо {}.",
+            "Проверили настройки и сохранили полный отчёт. ".repeat(4),
+            "слово ".repeat(9).trim_end()
+        );
+        assert!(text.chars().count() < 250);
+        assert_eq!(split(&text, Vec::new()), text);
+    }
+
+    #[test]
     fn medium_text_requires_two_sentences_and_a_readable_tail() {
         let first = format!("Первое {}.", "слово ".repeat(22).trim_end());
         let second = format!("Второе {}.", "слово ".repeat(22).trim_end());

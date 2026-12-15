@@ -426,6 +426,18 @@ mod tests {
     }
 
     #[test]
+    fn fragment_frames_preserve_mean_square_energy_and_detect_speech() {
+        let mut detector = FragmentDetector::default();
+        let mut audio = vec![0.0; FRAME];
+        audio.extend(tone(2.0));
+        audio.extend([0.5; FRAME]);
+        detector.extend(&audio, || false).unwrap();
+        assert_eq!(detector.frames[0], (false, 0.0));
+        assert!(detector.frames.iter().any(|frame| frame.0));
+        assert_eq!(detector.frames.last().unwrap().1, 0.25);
+    }
+
+    #[test]
     fn longform_prefers_pauses_and_preserves_every_sample() {
         let length = 67 * SAMPLE_RATE + 123;
         let mut frames = vec![(true, 1.0); length / FRAME];
@@ -583,6 +595,16 @@ mod tests {
     }
 
     #[test]
+    fn only_a_complete_frame_starts_cancellable_detection() {
+        for len in [FRAME - 1, FRAME] {
+            let mut first = true;
+            let result =
+                analyze_speech_unless(&[0.0; FRAME][..len], || !std::mem::take(&mut first));
+            assert_eq!(result.is_err(), len == FRAME);
+        }
+    }
+
+    #[test]
     fn cancellation_during_detection_discards_partial_bounds_and_timing() {
         let audio = tone(3.0);
         let mut checks = 0;
@@ -646,6 +668,18 @@ mod tests {
             Arc::ptr_eq(&audio, &out),
             "silence must not be trimmed away"
         );
+    }
+
+    #[test]
+    fn early_trim_keeps_the_first_window_when_speech_starts_immediately() {
+        let mut audio = tone(2.0);
+        audio.resize(FRAGMENT_WINDOW, 0.0);
+        let mut early = crate::sherpa::EarlyFragments::new("gigaam-v4".into());
+        early.prepare(0, &audio, true, || false, |_| Ok("first".into()));
+        let prepared = early.for_model("gigaam-v4");
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].0.start, 0);
+        assert_eq!(prepared[0].1, "first");
     }
 
     #[test]

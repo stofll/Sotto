@@ -754,8 +754,37 @@ mod tests {
     }
 
     #[test]
+    fn a_decimal_after_a_preposition_must_be_a_valid_clock_time() {
+        assert_eq!(altered_meaning("в 23.59", "в 23:59"), None);
+        for value in ["24.00", "12.60", "9.5", "123.45"] {
+            let input = format!("в {value}");
+            assert_eq!(
+                altered_meaning(&input, &input.replace('.', ":")),
+                Some(Alteration::Numbers),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn recognized_units_cannot_be_omitted_from_an_amount() {
+        for unit in ["мкм", "мм", "км", "мкг", "г", "мкл", "л", "МЕ", "%"] {
+            let input = format!("значение 5 {unit}");
+            assert_eq!(
+                altered_meaning(&input, "Значение 5."),
+                Some(Alteration::Numbers),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn measurement_spelling_changes_keep_value_shape_and_unit() {
         for (input, output) in [
+            ("скорость 5 мл/минуту", "Скорость 5 мл/мин."),
+            ("скорость 5 м/секунду", "Скорость 5 м/с."),
+            ("с 5 × 8 мм", "5 × 8 мм."),
+            ("с 5 на 8 × 2 мм", "С 5 × 8 × 2 мм."),
             ("размер 8,8 мм", "Размер 8.8 миллиметра."),
             ("размер 8 на 8 мм", "Размер 8 × 8 mm."),
             ("размер 8 х 8 х 3,5 см", "Размер 8 x 8 x 3.5 сантиметра."),
@@ -990,6 +1019,7 @@ mod tests {
 
     #[test]
     fn english_text_may_lose_fillers() {
+        assert_eq!(altered_meaning("ну да um okay", "Да, okay."), None);
         assert_eq!(
             altered_meaning(
                 "um so like we ship it on friday",
@@ -1023,7 +1053,33 @@ mod tests {
     }
 
     #[test]
+    fn a_short_echo_must_end_the_context_and_lead_into_the_part() {
+        let context = "после звонка мы решили вместе";
+        let part = "проверить новый отчёт";
+        assert!(repeats_context(
+            context,
+            part,
+            "Решили вместе проверить новый отчёт."
+        ));
+        assert!(!repeats_context(
+            context,
+            part,
+            "Вместе сверим новый отчёт."
+        ));
+        assert!(!repeats_context(
+            context,
+            part,
+            "Решили проверить новый отчёт."
+        ));
+    }
+
+    #[test]
     fn a_tidied_part_is_not_an_echo() {
+        assert!(!repeats_context(
+            CONTEXT,
+            PART,
+            "Надо обновить документацию и проверить установщик на маке."
+        ));
         let tidied = "Потом надо обновить документацию и проверить установщик на маке.";
         assert!(!repeats_context(CONTEXT, PART, tidied));
     }

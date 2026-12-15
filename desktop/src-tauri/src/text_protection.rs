@@ -285,6 +285,24 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_fences_ignore_premature_closers_until_end_of_input() {
+        for line in ["``", "    ```", "x```", "``` more"] {
+            let text = format!("fix\n```rust\n{line}\nfix");
+            let expected = format!("ok\n```rust\n{line}\nfix");
+            assert_eq!(
+                apply(&text, code_spans(&text), |s| s.replace("fix", "ok")),
+                expected,
+                "{line}"
+            );
+        }
+        let text = "первое.затем .затем";
+        assert_eq!(
+            apply(text, technical_spans(text), |s| s.replace("затем", "потом")),
+            "первое.затем .потом"
+        );
+    }
+
+    #[test]
     fn markers_cannot_collide_with_input_or_disappear_silently() {
         let text = "\u{e000}SOTTO_PROTECTED_0\u{e001} `код`";
         assert_eq!(apply(text, technical_spans(text), str::to_string), text);

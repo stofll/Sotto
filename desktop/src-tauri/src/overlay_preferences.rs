@@ -385,6 +385,7 @@ mod tests {
         assert_eq!(level_window(&json!({})), crate::audio::LEVEL_WINDOW_DB);
         // Quiet speech at -45 dBFS barely moves the normal level; high lifts it.
         let quiet = 10f32.powf(-45.0 / 20.0);
+        assert!((display_level_in(quiet, window("high")) - 0.5).abs() < 0.001);
         assert!(
             display_level_in(quiet, window("high"))
                 > 2.0 * display_level_in(quiet, window("normal"))
@@ -392,7 +393,7 @@ mod tests {
         // Loud speech at -15 dBFS pins the normal level; low leaves it headroom.
         let loud = 10f32.powf(-15.0 / 20.0);
         assert_eq!(display_level_in(loud, window("normal")), 1.0);
-        assert!(display_level_in(loud, window("low")) < 1.0);
+        assert!((0.9..1.0).contains(&display_level_in(loud, window("low"))));
     }
 
     #[test]
@@ -447,6 +448,7 @@ mod tests {
             "errors open into the pill row"
         );
         for (shell, layout, medium) in [
+            ("bead", Layout::Bead, (72.0, 72.0)),
             ("split", Layout::Split, (262.0, 44.0)),
             ("ring", Layout::Ring, (88.0, 88.0)),
             ("notch", Layout::Notch, (356.0, 32.0)),
@@ -487,6 +489,17 @@ mod tests {
             Layout::Glow,
             "an unknown shell leaves the legacy form in charge"
         );
+    }
+
+    #[test]
+    fn recipe_maps_accept_sixteen_fields_but_reject_a_seventeenth() {
+        let mut recipe = json!({"shell":"pill", "style":{}});
+        for i in 0..16 {
+            recipe["style"][format!("option{i}")] = json!(true);
+        }
+        assert_eq!(validate_recipe(&recipe), Ok(()));
+        recipe["style"]["extra"] = json!(false);
+        assert_eq!(validate_recipe(&recipe), Err(".style"));
     }
 
     #[test]

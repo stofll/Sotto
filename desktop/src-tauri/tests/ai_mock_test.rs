@@ -163,12 +163,17 @@ fn anthropic_provider_sends_correct_request_shape() {
 
 #[test]
 fn opencode_go_sends_a_stable_session_per_operation() {
-    for (model, response) in [
+    for (model, route, response) in [
         (
             "glm-5.3-flash",
+            "/chat/completions",
             r#"{"choices":[{"message":{"content":"OK"}}]}"#,
         ),
-        ("minimax-m2.7", r#"{"content":[{"text":"OK"}]}"#),
+        (
+            "minimax-m2.7",
+            "/messages",
+            r#"{"content":[{"text":"OK"}]}"#,
+        ),
     ] {
         let (url, captured) = mock_server_sequence(&[("HTTP/1.1 200 OK", response); 3]);
         let make_provider =
@@ -183,6 +188,10 @@ fn opencode_go_sends_a_stable_session_per_operation() {
             .unwrap()
             .iter()
             .map(|request| {
+                assert!(
+                    request["headers"].starts_with(&format!("POST {route} ")),
+                    "{model}"
+                );
                 let id = request["headers"]
                     .lines()
                     .find_map(|line| line.strip_prefix("x-opencode-session: "))

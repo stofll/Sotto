@@ -216,6 +216,30 @@ mod tests {
         assert_eq!(total, 10_000);
     }
 
+    #[test]
+    fn a_paragraph_break_must_be_within_half_a_part_of_the_target() {
+        // 1,200 characters split into two parts target 600 characters each.
+        // A paragraph at 800 still wins over cutting the word at 600.
+        let text = ["а".repeat(240), "б".repeat(558), "в".repeat(398)].join("\n\n");
+        let parts = split(&text, 1_000);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].text.chars().count(), 800);
+        assert_eq!(parts[0].separator, "\n\n");
+
+        // Both paragraph breaks (240 and 950) are outside the 300..900
+        // search window, so keep the more even split at the space.
+        let text = format!(
+            "{}\n\n{} {}\n\n{}",
+            "a".repeat(240),
+            "b".repeat(358),
+            "c".repeat(349),
+            "d".repeat(248)
+        );
+        let parts = split(&text, 1_000);
+        assert_eq!(parts[0].text.len(), 600);
+        assert_eq!(parts[0].separator, " ");
+    }
+
     /// Just over the limit, a text splits in two about equal halves rather
     /// than a full part and a scrap.
     #[test]

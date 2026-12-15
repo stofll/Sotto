@@ -1369,6 +1369,16 @@ mod tests {
     }
 
     #[test]
+    fn decimal_literals_require_digits_on_both_sides_of_a_single_separator() {
+        for word in ["12", "0.5", "10,25"] {
+            assert!(literal(word), "{word}");
+        }
+        for word in ["", ".5", "5,", "1..2", "1,2.3", "1a2", "1х2"] {
+            assert!(!literal(word), "{word}");
+        }
+    }
+
+    #[test]
     fn explicit_decimal_grammar_preserves_place_value() {
         assert_cases(
             &step(true, false),
@@ -1419,6 +1429,7 @@ mod tests {
             &step(true, false),
             &[
                 ("-2 запятая пять", "-2,5"),
+                ("-два", "-два"),
                 ("(−2 запятая ноль три)", "(−2,03)"),
                 ("метка А-2 запятая пять", "метка А-2 запятая пять"),
                 ("ноль, запятая ноль, ноль, семь", "0,007"),
@@ -1440,6 +1451,7 @@ mod tests {
             &formulas,
             &[
                 ("одна вторая плюс две трети", "1/2 + 2/3"),
+                ("1/2 плюс две трети", "1/2 + 2/3"),
                 ("три четверти минус две пятых", "3/4 − 2/5"),
                 ("одна шестая плюс три седьмых", "1/6 + 3/7"),
                 ("пять восьмых минус две девятых", "5/8 − 2/9"),
@@ -1449,6 +1461,86 @@ mod tests {
                 ("три пятых метра", "три пятых метра"),
             ],
         );
+    }
+
+    #[test]
+    fn dimension_chains_never_salvage_a_suffix_or_cross_a_clause() {
+        let dimensions = step(false, true);
+        for input in [
+            "толщина от 4 см на 3 на 5 мм",
+            "длина одна четверть на 5 на 7 мм",
+            "длина блока сейчас одна четверть на 5 на 7 мм",
+            "размер 2 на 3 с половиной мм",
+            "размер 2 на 3-летнего ребёнка",
+            "размер 8 на9а мм",
+            "размер 8 нах9 мм",
+            "до 2 на 3, мм",
+            "8, x 9 мм",
+            "8 x, 9 мм",
+            "изменили толщину с 2 на 3 на 4 мм",
+        ] {
+            assert_eq!(dimensions.apply(input), input, "{input}");
+        }
+        assert_cases(
+            &dimensions,
+            &[
+                (
+                    "размер блока с 2 на 3 на 4 мм",
+                    "размер блока с 2 х 3 х 4 мм",
+                ),
+                ("8 на 9 мм, на столе", "8 х 9 мм, на столе"),
+                ("8 на 9 мм. На 2 мм больше", "8 х 9 мм. На 2 мм больше"),
+                ("8, на 9 мм проверено", "8 х 9 мм проверено"),
+                ("8 x 9 мм меньше", "8 х 9 мм меньше"),
+                ("8 мм на 9 мм меньше", "8 х 9 мм меньше"),
+                ("8 на 9 на 10 мм меньше", "8 х 9 х 10 мм меньше"),
+            ],
+        );
+    }
+
+    #[test]
+    fn formula_and_dimension_controls_do_not_override_each_other() {
+        let mut formulas = RussianNumbers {
+            normalize_formulas: true,
+            ..step(false, false)
+        };
+        let input = "два плюс три. четыре плюс пять";
+        assert_eq!(formulas.apply(input), "2 + 3. 4 + 5");
+        assert_eq!(formulas.apply("два на три мм"), "два на три мм");
+        formulas.separate_formulas = true;
+        assert_eq!(formulas.apply(input), "2 + 3\n4 + 5");
+        formulas.normalize_formulas = false;
+        formulas.normalize_numbers = true;
+        assert_eq!(formulas.apply("2 + 3. 4 + 5"), "2 + 3. 4 + 5");
+
+        let spoken = "два плюс три";
+        assert!(repetition_spans(spoken, false, false).is_empty());
+        assert!(repetition_spans("стол на два места", true, true).is_empty());
+        let spans = repetition_spans(spoken, false, true);
+        assert_eq!(
+            crate::text_protection::apply(spoken, spans, |s| s.replace("два", "2")),
+            spoken
+        );
+        assert_eq!(step(true, false).apply("один запятая0, пять"), "1,0, 5");
+    }
+
+    #[test]
+    fn size_transition_requires_an_actual_descriptor_and_word_boundary() {
+        for prefix in ["размер с ", "размер блока со ", "размеры узла с\t"]
+        {
+            assert!(has_size_cue_before_transition(prefix), "{prefix}");
+        }
+        for prefix in [
+            "год с ",
+            "размер с",
+            "размеры из ",
+            "размер на с ",
+            "размер три с ",
+            "размер A12 с ",
+            "размер\nблока с ",
+        ] {
+            assert!(!has_size_cue_before_transition(prefix), "{prefix}");
+        }
     }
 
     #[test]
@@ -1675,6 +1767,7 @@ mod tests {
             "восемь на восемь на восемь на восемь мм",
             "два миллиметра на три сантиметра",
             "два на два на два",
+            "8 на9 мм",
             "8,8 x 8,8 × 8,8 мм",
         ] {
             let text = format!("размеры {chain}, проверено");
