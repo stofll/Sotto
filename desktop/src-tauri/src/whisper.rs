@@ -118,11 +118,13 @@ pub enum EngineCommand {
         session_id: u64,
         /// Where the chunk starts in the recording.
         offset: usize,
+        language: Option<String>,
         samples: Vec<f32>,
     },
     /// Forget the accumulated hypothesis before a new dictation.
     PreviewReset {
         session_id: u64,
+        language: Option<String>,
     },
     /// Drop the loaded model and free its memory. The reply fires only after
     /// the contexts are gone, so a caller about to delete the model files
@@ -403,9 +405,13 @@ pub fn engine_thread_main(
             EngineCommand::PreviewChunk {
                 session_id,
                 offset,
+                language,
                 samples,
-            } => engine.preview_chunk(session_id, offset, &samples),
-            EngineCommand::PreviewReset { session_id } => engine.preview_reset(session_id),
+            } => engine.preview_chunk(session_id, offset, language.as_deref(), &samples),
+            EngineCommand::PreviewReset {
+                session_id,
+                language,
+            } => engine.preview_reset(session_id, language.as_deref()),
             EngineCommand::UnloadModel { reply } => {
                 engine.unload("delete");
                 let _ = reply.send(());
@@ -1000,11 +1006,25 @@ impl Engine {
             .blocking_send(EngineEvent::ModelUnloaded { name });
     }
 
-    fn preview_chunk(&mut self, session_id: u64, offset: usize, samples: &[f32]) {
+    fn preview_chunk(
+        &mut self,
+        session_id: u64,
+        offset: usize,
+        language: Option<&str>,
+        samples: &[f32],
+    ) {
         let Some(recognizer) = self.sherpa.as_mut() else {
             self.preview_fed = None;
             return;
         };
+        if recognizer.set_language(language) {
+            recognizer.reset_preview();
+            self.preview_session = Some(session_id);
+            self.last_preview.clear();
+            self.preview_fed = Some(0);
+            self.preview_gap_count = 0;
+            self.preview_fallback_count = 0;
+        }
         match preview_action(self.preview_session, session_id) {
             PreviewAction::Skip => return,
             PreviewAction::Restart => {
@@ -1043,7 +1063,7 @@ impl Engine {
         }
     }
 
-    fn preview_reset(&mut self, session_id: u64) {
+    fn preview_reset(&mut self, session_id: u64, language: Option<&str>) {
         // The session is remembered even without a recognizer: it decides the
         // fate of late chunks, not just state cleanup.
         self.preview_session = Some(session_id);
@@ -1052,6 +1072,7 @@ impl Engine {
         self.preview_gap_count = 0;
         self.preview_fallback_count = 0;
         if let Some(recognizer) = self.sherpa.as_mut() {
+            recognizer.set_language(language);
             recognizer.reset_preview();
         }
     }
@@ -1133,6 +1154,11 @@ fn decode_sherpa(
     model_id: Option<&str>,
     initial_prompt: Option<&str>,
 ) -> Decoded {
+    let preview_rest = if recognizer.set_language(language) {
+        None
+    } else {
+        preview_rest
+    };
     // Reject languages outside the bundle's declared list before native decode.
     // Qwen can condition decoding on the chosen language; other multilingual
     // bundles still detect it themselves.

@@ -115,7 +115,7 @@ export interface ConfigResult {
   ui_accent?: import("../accent").AccentValue;
   theme: "dark" | "light";
   /** UI language. Empty or missing — take the system language. Not to be confused with `language`: that one is about speech. */
-  ui_language?: "ru" | "en";
+  ui_language?: "ru" | "en" | "pt-BR";
   language: string;
   model: string;
   /** "cuda" — a legacy value from old configs, read as "gpu". */

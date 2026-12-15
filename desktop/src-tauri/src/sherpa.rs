@@ -1273,6 +1273,8 @@ pub struct OnlineRecognizer {
     // borrowed from the recognizer for the whole of its life.
     stream: sherpa_onnx::OnlineStream,
     recognizer: sherpa_onnx::OnlineRecognizer,
+    nemotron: bool,
+    language: Option<String>,
     /// The rate the phrase is being fed at, remembered from the first chunk.
     /// sherpa aborts the process — not returns an error — when a stream is
     /// handed a second sample rate, so the tail padding below must use the
@@ -1355,6 +1357,8 @@ impl OnlineRecognizer {
         Ok(Self {
             stream,
             recognizer,
+            nemotron: files.public_id == "nemotron-streaming",
+            language: None,
             input_rate: None,
             _not_send: PhantomData,
         })
@@ -1463,6 +1467,11 @@ impl OnlineRecognizer {
     /// требуя…». It would also keep a stream closed by `finish`.
     pub fn reset(&mut self) {
         self.stream = self.recognizer.create_stream();
+        if self.nemotron {
+            if let Some(language) = self.language.as_deref() {
+                self.stream.set_option("language", language);
+            }
+        }
         // The next phrase may arrive at another rate — from a file rather than
         // from the microphone — and the padding must follow it, not the last
         // one.
@@ -1629,6 +1638,27 @@ impl SherpaRecognizer {
             )?));
         }
         OfflineRecognizer::open(engine, files, num_threads).map(Self::Offline)
+    }
+
+    pub fn set_language(&mut self, language: Option<&str>) -> bool {
+        #[cfg(sotto_sherpa)]
+        {
+            if let Self::Online(recognizer) = self {
+                let language = language
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                if recognizer.nemotron && recognizer.language != language {
+                    recognizer.language = language;
+                    return true;
+                }
+            }
+            false
+        }
+        #[cfg(not(sotto_sherpa))]
+        {
+            let _ = language;
+            false
+        }
     }
 
     /// Transcribe a complete buffer. A streaming recognizer takes the same path

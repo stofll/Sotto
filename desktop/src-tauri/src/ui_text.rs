@@ -18,6 +18,7 @@ use serde_json::Value;
 
 const RU: u8 = 0;
 const EN: u8 = 1;
+const PT_BR: u8 = 2;
 
 static LOCALE: AtomicU8 = AtomicU8::new(RU);
 
@@ -25,9 +26,7 @@ static LOCALE: AtomicU8 = AtomicU8::new(RU);
 pub const CONFIG_KEY: &str = "ui_language";
 
 /// Apply the language from the config. If an old config does not yet carry the
-/// field we use the same system fallback as the frontend: only an explicitly
-/// Russian or English locale switches the language, everything else falls back
-/// to Russian.
+/// field we use the same system fallback as the frontend.
 pub fn set_from_config(config: &Value) {
     let system = system_locale();
     let locale = resolve_locale(config, system.as_deref());
@@ -45,6 +44,7 @@ pub(crate) fn interface_language(config: &Value) -> &'static str {
 fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
     match config.get(CONFIG_KEY).and_then(Value::as_str) {
         Some("en") => EN,
+        Some("pt-BR") => PT_BR,
         Some("ru") => RU,
         _ => match system_locale
             .and_then(|tag| tag.split(['-', '_']).next())
@@ -52,6 +52,7 @@ fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
             .as_deref()
         {
             Some("en") => EN,
+            Some("pt") => PT_BR,
             _ => RU,
         },
     }
@@ -105,11 +106,85 @@ pub fn t(key: &str) -> String {
 }
 
 fn translate(key: &str, locale: u8) -> &str {
-    if locale == EN {
+    if locale == PT_BR {
+        pt_br(key).unwrap_or(key)
+    } else if locale == EN {
         en(key).unwrap_or(key)
     } else {
         key
     }
+}
+
+fn pt_br(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "Выход" => "Sair",
+        "Не выбран провайдер." => "Nenhum provedor selecionado.",
+        "LLM не вернула результат." => "O LLM não retornou um resultado.",
+        "Вставьте текст для обработки." => "Insira o texto para processar.",
+        "Модель не загружена. Откройте раздел «Модели» и выберите модель." => "Nenhum modelo carregado. Abra Modelos e selecione um modelo.",
+        "Эта модель распознаёт только русскую речь." => "Este modelo reconhece somente fala em russo.",
+        "Эта модель распознаёт только английскую речь." => "Este modelo reconhece somente fala em inglês.",
+        "Эта модель не поддерживает выбранный язык." => "Este modelo não é compatível com o idioma selecionado.",
+        "Эта модель уже скачивается." => "Este modelo já está sendo baixado.",
+        "Не удалось вставить текст в активное окно." => "Não foi possível inserir o texto na janela ativa.",
+        "Sotto нужен доступ к Специальным возможностям (Accessibility), чтобы автоматически вставлять распознанный текст в активное окно. Откройте «Системные настройки → Конфиденциальность → Специальные возможности» и разрешите доступ для приложения." => "O Sotto precisa de acesso à Acessibilidade para inserir automaticamente o texto reconhecido na janela ativa. Abra Ajustes do Sistema → Privacidade → Acessibilidade e permita o acesso ao aplicativo.",
+        "Sotto нужен доступ к Специальным возможностям (Accessibility), чтобы автоматически вставлять распознанный текст в активное окно. Откройте «Системные настройки → Конфиденциальность → Специальные возможности» и разрешите доступ для «{p0}». Это сборка вне «Программ»: система выдаёт доступ именно этому файлу, а если он запущен из терминала — то терминалу. Включённый переключатель у другой копии Sotto здесь не поможет." => "O Sotto precisa de acesso à Acessibilidade para inserir automaticamente o texto reconhecido na janela ativa. Abra Ajustes do Sistema → Privacidade → Acessibilidade e permita o acesso a “{p0}”. Esta versão está fora da pasta Aplicativos: o sistema concede acesso especificamente a este arquivo ou, se iniciado pelo terminal, ao terminal. Ativar o acesso para outra cópia do Sotto não resolve.",
+        "Текст скопирован. Нажмите ⌘V для вставки. Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS." => "Texto copiado. Pressione ⌘V para colar. Para inserir automaticamente, permita o acesso do Sotto em Acessibilidade nos Ajustes do macOS.",
+        "Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS." => "Para inserir automaticamente, permita o acesso do Sotto em Acessibilidade nos Ajustes do macOS.",
+        "Не удалось сохранить текст в историю. Он скопирован в буфер обмена." => "Não foi possível salvar o texto no histórico. Ele foi copiado para a área de transferência.",
+        "Не удалось сохранить текст в историю. Откройте Sotto, чтобы скопировать диктовку." => "Não foi possível salvar o texto no histórico. Abra o Sotto para copiar o ditado.",
+        "Аудио" => "Áudio",
+        "Не удалось открыть диалог выбора файла." => "Não foi possível abrir a janela de seleção de arquivo.",
+        "Не удалось открыть файл: {p0}" => "Não foi possível abrir o arquivo: {p0}",
+        "В файле нет звуковой дорожки." => "O arquivo não contém uma faixa de áudio.",
+        "В файле нет звука." => "O arquivo não contém áudio.",
+        "Не удалось сохранить звук." => "Não foi possível salvar o áudio.",
+        "В файле не распознана речь." => "Nenhuma fala foi reconhecida no arquivo.",
+        "Файл длиннее {p0} часов." => "O arquivo tem mais de {p0} horas.",
+        "Не удалось прочитать звук из файла — возможно, он повреждён." => "Não foi possível ler o áudio do arquivo; talvez esteja danificado.",
+        "Не удалось преобразовать частоту дискретизации файла." => "Não foi possível converter a taxa de amostragem do arquivo.",
+        "В файле меняется частота дискретизации. Перекодируйте его в один поток." => "A taxa de amostragem varia no arquivo. Converta-o para um único fluxo.",
+        "Этот формат не поддерживается. Сконвертируйте файл в wav, mp3 или m4a." => "Este formato não é compatível. Converta o arquivo para WAV, MP3 ou M4A.",
+        "Идёт транскрипция файла — дождитесь её окончания." => "O arquivo está sendo transcrito. Aguarde a conclusão.",
+        "Модель распознавания не скачана — записывать нечем. Скачайте модель в настройках или включите облачную обработку." => "O modelo de transcrição não foi baixado. Baixe um modelo nas configurações ou ative a transcrição na nuvem.",
+        "Завершите текущую запись." => "Encerre a gravação atual primeiro.",
+        "Движок не ответил. Попробуйте ещё раз." => "O mecanismo não respondeu. Tente novamente.",
+        "Транскрипция отменена." => "Transcrição cancelada.",
+        "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data." => "Versão portátil: baixe o novo ZIP e substitua os arquivos do aplicativo, preservando a pasta data.",
+        "обновления работают только в собранном приложении" => "as atualizações só funcionam no aplicativo compilado",
+        "обновление больше недоступно" => "a atualização não está mais disponível",
+        "Ответ сервера обновлений слишком большой." => "A resposta do servidor de atualização é grande demais.",
+        "Не удалось проверить бета-версии. Проверьте подключение и попробуйте ещё раз." => "Não foi possível verificar as versões beta. Confira a conexão e tente novamente.",
+        "Не удалось прочитать логи" => "Não foi possível ler os registros",
+        "Отчёт слишком большой" => "O relatório é grande demais",
+        "Не удалось сохранить отчёт" => "Não foi possível salvar o relatório",
+        "Звук не обнаружен. Скажите что-нибудь, проверьте подключение, выбранный микрофон и его громкость. Тишина сама по себе не означает запрет доступа." => "Nenhum áudio detectado. Fale alguma coisa e verifique a conexão, o microfone selecionado e o volume. O silêncio, por si só, não significa falta de permissão.",
+        "Тест вставки Sotto — " => "Teste de inserção do Sotto — ",
+        "Вставка сработала, текст в буфере обмена: {p0}" => "A inserção funcionou. Texto na área de transferência: {p0}",
+        "Вставка не удалась: {p0}" => "Falha ao inserir: {p0}",
+        "не задан base_url" => "base_url não definido",
+        "неизвестный провайдер: {p0}" => "provedor desconhecido: {p0}",
+        "запрос не прошёл: {p0}" => "a solicitação falhou: {p0}",
+        "ключ не подошёл" => "a chave foi rejeitada",
+        "провайдер не отдаёт список моделей" => "o provedor não fornece uma lista de modelos",
+        "провайдер ответил {p0}" => "o provedor respondeu {p0}",
+        "ответ не разобрался: {p0}" => "não foi possível interpretar a resposta: {p0}",
+        "ответ провайдера слишком большой" => "a resposta do provedor é grande demais",
+        "Термин словаря должен содержать не более 128 символов и 8 слов." => "Cada termo do dicionário pode ter até 128 caracteres e 8 palavras.",
+        "В активных пользовательских словарях допускается не более 5000 разных терминов." => "Os dicionários pessoais ativos aceitam até 5.000 termos diferentes.",
+        "JSON-файл словаря должен быть не больше 16 МиБ." => "O arquivo JSON do dicionário não pode exceder 16 MiB.",
+        "Некорректный JSON словаря. Ожидаются version, name, description и words." => "JSON de dicionário inválido. São esperados os campos version, name, description e words.",
+        "Эта версия файла словаря не поддерживается." => "Esta versão do arquivo de dicionário não é compatível.",
+        "У словаря должно быть название." => "O dicionário precisa ter um nome.",
+        "Каждый термин словаря должен быть непустой строкой без переносов." => "Cada termo do dicionário deve ser um texto não vazio, sem quebras de linha.",
+        "Не удалось подготовить файл словаря." => "Não foi possível preparar o arquivo de dicionário.",
+        "Не удалось сохранить файл словаря." => "Não foi possível salvar o arquivo de dicionário.",
+        "У правила должно быть заполнено поле поиска." => "O campo de busca da regra deve ser preenchido.",
+        "Текст поиска совпадает с заменой." => "O texto de busca é igual ao de substituição.",
+        "Не удалось проверить правила замены." => "Não foi possível validar as regras de substituição.",
+        "провайдер вернул пустой список" => "o provedor retornou uma lista vazia",
+        _ => return None,
+    })
 }
 
 fn en(key: &str) -> Option<&'static str> {

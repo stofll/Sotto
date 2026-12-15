@@ -1145,7 +1145,10 @@ mod tests {
         state.engine_cmd_tx = tx;
         state
             .engine_cmd_tx
-            .try_send(crate::whisper::EngineCommand::PreviewReset { session_id: 1 })
+            .try_send(crate::whisper::EngineCommand::PreviewReset {
+                session_id: 1,
+                language: None,
+            })
             .unwrap();
         state.request_cloud_model_release();
         assert!(matches!(

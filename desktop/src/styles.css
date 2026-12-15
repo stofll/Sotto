@@ -1174,7 +1174,6 @@ button.card { appearance: none; font: inherit; color: inherit; }
    --control-h if that is ever changed. The backdrop follows on its own: its
    height is set by its edges, not by a number. */
 .capture-row__recording-mode .segmented__option,
-.lang-row__ui-language .segmented__option,
 .device-picker .segmented__option { height: calc(var(--control-h) - 8px); }
 /* The languages are two narrow controls. Stretching each to half the card
    would mean pouring emptiness into the buttons; the content sets the width. */

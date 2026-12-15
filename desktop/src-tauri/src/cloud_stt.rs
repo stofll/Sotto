@@ -612,6 +612,7 @@ pub async fn transcribe(req: CloudSttRequest) -> Result<CloudSttResult, String> 
         .as_deref()
         .map(str::trim)
         .filter(|language| !language.is_empty() && *language != "auto");
+    let language = language.map(|language| if language == "pt-BR" { "pt" } else { language });
 
     let started = Instant::now();
     let upload = build_upload(&req, language)?;
