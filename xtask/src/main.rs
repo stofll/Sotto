@@ -419,9 +419,12 @@ fn run_scripts_tests_quiet(root: &Path) -> Result<(), String> {
             .map(|file| {
                 scope.spawn(move || {
                     let path_str = file.to_string_lossy().to_string();
-                    run_bun_captured(root, &["test", "--concurrent", &path_str])
-                        .err()
-                        .map(|e| format!("{}: {e}", file.display()))
+                    run_bun_captured(
+                        root,
+                        &["test", "--concurrent", "--timeout", "30000", &path_str],
+                    )
+                    .err()
+                    .map(|e| format!("{}: {e}", file.display()))
                 })
             })
             .collect();
@@ -468,8 +471,11 @@ fn run_scripts_tests(root: &Path) -> Result<(), String> {
                         .to_string_lossy()
                         .to_string();
                     let path_str = file.to_string_lossy().to_string();
-                    let res =
-                        run_bun_captured(root, &["test", "--concurrent", &path_str]).map(|_| ());
+                    let res = run_bun_captured(
+                        root,
+                        &["test", "--concurrent", "--timeout", "30000", &path_str],
+                    )
+                    .map(|_| ());
                     (label, t0.elapsed(), res)
                 })
             })

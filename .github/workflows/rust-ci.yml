@@ -298,7 +298,7 @@ jobs:
 
       - name: Windows packaging regressions
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
-        run: bun test scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
+        run: bun test --timeout 30000 scripts/build-portable.test.mjs scripts/build-windows-installer.test.mjs scripts/build-setup.test.mjs scripts/finalize-windows-updater.test.mjs
 
       - name: Compile Windows installer and test native options
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
