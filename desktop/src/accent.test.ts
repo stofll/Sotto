@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accentVariables, applyAccent, DEFAULT_ACCENT } from "./accent";
+import { parseRgb } from "./color";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("interface contrast", () => {
+  it("keeps text readable on the least contrasting surface", () => {
+    const text = accentVariables("#666666", ["#111111", "#666666"])["--accent-text"];
+    // On #666, the first lighter gray with a contrast ratio of 4.5:1 is #e4e4e4.
+    expect(Math.min(...parseRgb(text)!)).toBeGreaterThanOrEqual(228);
+  });
+
   it("survives pending CSS and derives contrast using the latest accent after load", () => {
     const properties = new Map<string, string>();
     let surfaces: string[] = [];

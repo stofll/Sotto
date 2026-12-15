@@ -56,6 +56,31 @@ afterEach(() => {
 });
 
 describe("recording bridge session routing", () => {
+  it.each([
+    ["whisper-cancelled", 8, "idle"],
+    ["whisper-empty", 8, "idle"],
+    ["paste-failed", { session_id: 8, message: "paste failed" }, "error"],
+  ] as const)("settles the active session after %s", async (event, payload, expected) => {
+    const states = await subscribe();
+    emit("recording-started", 8);
+    emit("recording-stopped", 8);
+    emit("whisper-started", 8);
+    emit(event, payload);
+    expect(states).toEqual(["recording", "processing", expected]);
+  });
+
+  it("keeps other observers subscribed when one leaves during recording", async () => {
+    const states = await subscribe();
+    const { onRecordingStateChange } = await import("./recording");
+    const observer = vi.fn();
+    const unsubscribe = onRecordingStateChange(observer);
+    emit("recording-started", 8);
+    unsubscribe();
+    emit("recording-stopped", 8);
+    expect(observer).toHaveBeenCalledExactlyOnceWith("recording");
+    expect(states).toEqual(["recording", "processing"]);
+  });
+
   it("accepts a scoped event when no session is being tracked", async () => {
     // A window opened midway through a dictation never saw `recording-started`
     // and so has no id to compare against. There is no newer session to
@@ -111,6 +136,16 @@ describe("recording bridge session routing", () => {
     expect(states).toEqual(["recording"]);
     emit("recording-stopped", 8);
     expect(states).toEqual(["recording", "processing"]);
+  });
+
+  it("reports a hotkey error only when no dictation is active", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const states = await subscribe();
+    emit("recording-started", 8);
+    emit("hotkey-error", "shortcut conflict");
+    emit("whisper-cancelled", 8);
+    emit("hotkey-error", "shortcut conflict");
+    expect(states).toEqual(["recording", "idle", "error"]);
   });
 
   it("keeps recording through model events and finishes after a scoped error", async () => {

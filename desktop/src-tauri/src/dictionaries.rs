@@ -479,6 +479,19 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_export_accepts_exact_term_limits() {
+        let dictionary = json!({
+            "version": 1, "name": "Terms", "description": "",
+            "words": ["я".repeat(128), "one two three four five six seven eight"]
+        });
+        let exported = dictionary_export_content(&dictionary.to_string()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&exported).unwrap(),
+            dictionary
+        );
+    }
+
+    #[test]
     fn dictionary_export_accepts_a_near_limit_txt_set_as_json() {
         let words: Vec<_> = (0..5000)
             .map(|index| format!("{}{}{index:04}", "😀".repeat(100), "\\".repeat(14)))
@@ -498,6 +511,9 @@ mod tests {
             {"id": "old", "name": "Old", "enabled": false, "words": ["x".repeat(MAX_TERM_CHARS + 1)]}
         ]}});
         assert!(validate_change(&prior, &prior).is_ok());
+        let mut renamed = prior.clone();
+        renamed["text_formatting"]["dictionary_sets"][0]["name"] = json!("Renamed");
+        assert!(validate_change(&prior, &renamed).is_ok());
         let mut reduced = prior.clone();
         reduced["text_formatting"]["custom_words"]
             .as_array_mut()
@@ -516,6 +532,19 @@ mod tests {
             "y".repeat(MAX_TERM_CHARS + 1)
         ]);
         assert!(validate_change(&prior, &new_long_term).is_err());
+    }
+
+    #[test]
+    fn dictionary_ids_must_be_unique_and_names_nonempty() {
+        let valid = json!({"id":"a", "name":"Name", "enabled":true, "words":[]});
+        for (field, value) in [("id", "a"), ("id", " "), ("name", " ")] {
+            let mut other = valid.clone();
+            other["id"] = json!("b");
+            other[field] = json!(value);
+            assert!(
+                validate(&json!({"text_formatting":{"dictionary_sets":[valid,other]}})).is_err()
+            );
+        }
     }
 
     #[test]
@@ -700,5 +729,9 @@ mod tests {
         assert!(effective_words(&config).contains(&"cargo".into()));
         assert!(!effective_words(&config).contains(&"Cargo".into()));
         assert!(DICTIONARY_PRESETS[0].words.contains(&"Cargo"));
+        assert!(!builtin_only_words(&config).contains("cargo"));
+        let mut disabled = config;
+        disabled.dictionary_sets[0].enabled = false;
+        assert!(builtin_only_words(&disabled).contains("cargo"));
     }
 }

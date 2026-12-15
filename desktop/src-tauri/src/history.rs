@@ -1051,6 +1051,7 @@ mod tests {
         let list = list_history_from(&db.lock().unwrap(), RetentionPolicy::default()).unwrap();
         assert_eq!(list.entries.len(), 1);
         assert_eq!(list.entries[0].id, id);
+        assert_eq!(id, (list.entries[0].timestamp * 1000.0) as u64);
         assert_eq!(list.entries[0].text, "hello");
         assert_eq!(list.entries[0].language.as_deref(), Some("en"));
         assert_eq!(list.entries[0].length, 5);

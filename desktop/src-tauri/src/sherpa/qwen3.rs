@@ -72,6 +72,10 @@ mod tests {
         let first = "я".repeat(500);
         let prompt = format!("{first}, OpenAI, слишком длинное слово, Tail");
         assert_eq!(bounded_hotwords(&prompt), format!("{first}, OpenAI"));
+        let exact = format!("{}, AI", "я".repeat(510));
+        assert_eq!(bounded_hotwords(&exact), exact);
+        let full = "я".repeat(511);
+        assert_eq!(bounded_hotwords(&format!("{full}, X")), full);
         assert_eq!(bounded_hotwords(&"я".repeat(513)), "");
         assert_eq!(bounded_hotwords(""), "");
     }

@@ -7,6 +7,7 @@ describe("pagerItems", () => {
   });
 
   it("keeps the ends and the neighbours of the current page", () => {
+    expect(pagerItems(3, 7)).toEqual([0, "gap", 2, 3, 4, "gap", 6]);
     expect(pagerItems(9, 19)).toEqual([0, "gap", 8, 9, 10, "gap", 18]);
     expect(pagerItems(0, 19)).toEqual([0, 1, "gap", 18]);
   });

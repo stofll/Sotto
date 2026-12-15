@@ -118,7 +118,8 @@ test('requires the matching repository, source, branch, workflow and release eve
     { path: '.github/workflows/rust-ci.yml' }, { event: 'pull_request' }, { event: 'push' },
     { repository: { full_name: 'other/repo' } }, { head_repository: { full_name: 'fork/repo' } },
   ]) {
-    assert.equal(await f.check({ api: async () => [{ ...f.run, ...override }] }), false);
+    const api = async (endpoint) => endpoint.includes('/jobs?') ? [{ jobs: [f.job] }] : [{ ...f.run, ...override }];
+    assert.equal(await f.check({ api }), false, JSON.stringify(override));
   }
 });
 

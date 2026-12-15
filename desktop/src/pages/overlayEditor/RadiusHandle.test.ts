@@ -15,5 +15,6 @@ describe("radiusAfterDrag", () => {
     expect(radiusAfterDrag("round", 200)).toBe("round");
     expect(radiusAfterDrag("sharp", -200)).toBe("sharp");
     expect(radiusAfterDrag("soft", 4)).toBe("soft");
+    expect(radiusAfterDrag("soft", -4)).toBe("soft");
   });
 });

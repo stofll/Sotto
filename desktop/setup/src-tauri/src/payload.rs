@@ -178,6 +178,11 @@ mod tests {
             Err("payload_invalid")
         );
         assert!(!path.exists());
+
+        let bytes = b"not an executable";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(extract(bytes, &hash, &path), Err("payload_invalid"));
+        assert!(!path.exists());
     }
     #[test]
     fn never_overwrites_existing_file() {

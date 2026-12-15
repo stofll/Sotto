@@ -70,6 +70,8 @@ class GigaAMBenchmarkTest(unittest.TestCase):
         metadata, _, record, _ = map(json.loads, self.args.output.read_text(encoding="utf-8").splitlines())
         self.assertEqual((metadata["os"], metadata["cpu"]), ("macos", "Apple M4"))
         self.assertEqual(record["audio_seconds"], 1.0000005)
+        self.assertTrue(record["first_after_load"])
+        self.assertEqual(record["repeat"]["text"], "fixture transcript")
 
     def test_records_linux_cpu_brand_and_affinity(self):
         self.write_selection(1.0)

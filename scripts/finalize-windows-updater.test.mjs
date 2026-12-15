@@ -26,6 +26,7 @@ test("selects the signed setup for both old and new Windows clients without chan
 });
 test("refuses incomplete or mismatched releases", () => {
   assert.throws(() => withSetupUpdater(input, { ...options, version: "1.2.3" }), /version/);
+  assert.throws(() => withSetupUpdater({ ...input, version: "1.2.3" }, options), /manifest version/i);
   assert.throws(() => withSetupUpdater(input, { ...options, signature: "" }), /signature/);
   assert.throws(() => withSetupUpdater(input, { ...options, executable: Buffer.from("bad") }), /executable/);
   assert.throws(() => withSetupUpdater({ ...input, platforms: {} }, options), /target/);

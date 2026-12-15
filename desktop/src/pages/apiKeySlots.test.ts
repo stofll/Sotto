@@ -46,6 +46,17 @@ describe("collectSlots", () => {
     expect(slot!.info.available).toBe(false);
   });
 
+  it("показывает один слот для двух профилей с общим ключом", () => {
+    const config = ai({
+      profiles: [
+        { id: "voice", name: "Voice", provider: "compatible", model: "a", api_key_ref: "key_shared" },
+        { id: "text", name: "Text", provider: "compatible", model: "b", api_key_ref: "key_shared" },
+      ],
+    });
+
+    expect(collectSlots(config, { key_shared: filled }).map(slot => slot.ref)).toEqual(["key_shared"]);
+  });
+
   it("не дублирует слот, если на тот же ref уже ссылается профиль", () => {
     const config = ai({
       profiles: [{ id: "profile_a", name: "Neura", provider: "compatible", model: "m", api_key_ref: "key_shared" }],

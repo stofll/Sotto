@@ -254,7 +254,9 @@ def test_fresh_install_can_add_a_key(app, page):
     dialog.get_by_placeholder("sk-...", exact=True).fill("synthetic-secret")
     dialog.get_by_role("button", name="Сохранить ключ", exact=True).click()
     expect(dialog).not_to_be_visible()
-    ref = ui.calls("save_api_key")[-1]["args"]["key_id"]
+    [create] = ui.calls("save_api_key")
+    assert create["args"]["key"] == "synthetic-secret"
+    ref = create["args"]["key_id"]
     assert [
         slot["ref"] for slot in ui.state()["config"]["ai_processing"]["key_slots"]
     ] == [ref]
@@ -398,6 +400,12 @@ def test_api_key_create_reveal_replace_delete(app, page):
     dialog.get_by_role("button", name="Сохранить ключ", exact=True).click()
     expect(dialog).not_to_be_visible()
     ref = ui.state()["config"]["ai_processing"]["key_slots"][0]["ref"]
+    [create] = ui.calls("save_api_key")
+    assert create["args"] == {
+        "key_id": ref,
+        "key": "synthetic-not-a-real-secret",
+        "label": "Synthetic key",
+    }
     row = page.get_by_test_id(f"key-{ref}")
     expect(row).to_contain_text("Synthetic key")
     expect(row).not_to_contain_text("synthetic-not-a-real-secret")
@@ -410,6 +418,9 @@ def test_api_key_create_reveal_replace_delete(app, page):
     expect(
         row.get_by_placeholder("Новое значение ключа", exact=True)
     ).not_to_be_visible()
+    _, replace = ui.calls("save_api_key")
+    assert replace["args"]["key_id"] == ref
+    assert replace["args"]["key"] == "synthetic-replacement"
     page.reload()
     ui.nav("integrations")
     row.get_by_role("button", name="Действия с ключом", exact=True).click()

@@ -399,6 +399,47 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_corrections_respect_names_and_sentence_boundaries() {
+        let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);
+        for (input, expected) in [
+            ("по ширене", "по ширине"),
+            ("сделать атамарным", "сделать атомарным"),
+            ("готово. Ширене", "готово. Ширине"),
+            ("готово!\nШирене", "готово!\nШирине"),
+            ("готово\nШирене", "готово\nШирине"),
+            ("проф. Ширене", "проф. Ширене"),
+            ("это Ширене и ШИРЕНЕ", "это Ширене и ШИРЕНЕ"),
+            ("ширене-тест и `ширене`", "ширене-тест и `ширене`"),
+            (
+                "мне жаля, что оса летит, жаля меня",
+                "мне жаль, что оса летит, жаля меня",
+            ),
+            (
+                "оса летит, жаля. Что дальше?",
+                "оса летит, жаля. Что дальше?",
+            ),
+            ("оса летит, жаля\nчто дальше", "оса летит, жаля\nчто дальше"),
+        ] {
+            assert_eq!(corrector.apply(input), expected, "{input}");
+        }
+        let custom = RussianSpellingCorrector::new(true, Some("ru"), &["ширене".into()]);
+        assert_eq!(custom.apply("ширене"), "ширене");
+    }
+
+    #[test]
+    fn a_stray_vowel_can_only_be_trimmed_at_the_end() {
+        for (input, allowed) in [
+            ("проверкаэ", true),
+            ("провеэрка", false),
+            ("проверкаа", true),
+            ("проверкаи", false),
+        ] {
+            let letters: Vec<_> = input.chars().collect();
+            assert_eq!(mechanical_edit(&letters, "проверка"), allowed, "{input}");
+        }
+    }
+
+    #[test]
     fn respects_language_switch_and_custom_vocabulary() {
         for language in [None, Some("auto"), Some("en"), Some("uk")] {
             assert_eq!(

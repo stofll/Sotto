@@ -213,8 +213,8 @@ def test_history_reprocess_preview_before_apply(app, page):
                 "model": "test-model",
                 "profile_name": "Test",
                 "elapsed_seconds": 0.1,
-                "ai_json": "{}",
-                "stats_json": "{}",
+                "ai_json": '{"provider":"openai"}',
+                "stats_json": '{"elapsed_seconds":0.1}',
             }
         },
     )
@@ -222,6 +222,8 @@ def test_history_reprocess_preview_before_apply(app, page):
     expect(
         card.get_by_role("button", name="Заменить текст", exact=True)
     ).to_be_visible()
+    [preview] = ui.calls("preview_history_ai_processing")
+    assert preview["args"]["id"] == ENTRIES[0]["id"]
     assert not ui.calls("apply_history_ai_processing")
     updated = {**ENTRIES[0], "text": "Synthetic revised transcript"}
     ui.queue(
@@ -229,6 +231,13 @@ def test_history_reprocess_preview_before_apply(app, page):
     )
     card.get_by_role("button", name="Заменить текст", exact=True).click()
     expect(card).to_contain_text("Synthetic revised transcript")
+    [call] = ui.calls("apply_history_ai_processing")
+    assert call["args"] == {
+        "id": ENTRIES[0]["id"],
+        "text": updated["text"],
+        "aiJson": '{"provider":"openai"}',
+        "statsJson": '{"elapsed_seconds":0.1}',
+    }
     expect(
         card.get_by_role("button", name="Заменить текст", exact=True)
     ).not_to_be_visible()
@@ -604,6 +613,7 @@ def test_history_offers_an_answer_a_check_turned_down(app, page):
         card.get_by_role("button", name="Вариант LLM", exact=True)
     ).not_to_be_visible()
     [call] = ui.calls("apply_history_ai_processing")
+    assert call["args"]["id"] == TURNED_DOWN["id"]
     assert call["args"]["text"] == variant
     # The row's own status goes back, so Rust can recognise the answer.
     assert '"rejected_text"' in call["args"]["aiJson"]
@@ -640,6 +650,7 @@ def test_history_reprocess_offers_a_turned_down_answer(app, page):
     card.get_by_role("button", name="Заменить текст", exact=True).click()
     expect(card).to_contain_text("Synthetic turned-down answer")
     [call] = ui.calls("apply_history_ai_processing")
+    assert call["args"]["id"] == ENTRIES[0]["id"]
     assert call["args"]["text"] == "Synthetic turned-down answer"
 
 

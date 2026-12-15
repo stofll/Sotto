@@ -72,6 +72,15 @@ it("keeps pause cleanup opt-in", async () => {
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
 });
 
+it("keeps pause cleanup off when a legacy profile lacks the flag", async () => {
+  const legacy = structuredClone(config);
+  Reflect.deleteProperty(legacy.text_formatting, "normalize_ellipsis");
+  const user = userEvent.setup();
+  render(<TextPage config={legacy} onConfigChanged={vi.fn()} previewDraft={null} onPreviewDraftChange={vi.fn()}/>);
+  await user.click(screen.getByRole("button", { name: /^Очистка/ }));
+  expect(screen.getByRole("button", { name: "Убирать многоточия пауз" }).getAttribute("aria-pressed")).toBe("false");
+});
+
 describe.each(["ru", "en"] as const)("cleanup in %s", locale => {
   describe.each(["dark", "light"] as const)("%s theme", theme => {
     it.each(switches)("retries $key without writing other flags", async entry => {

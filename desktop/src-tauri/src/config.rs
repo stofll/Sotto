@@ -891,6 +891,10 @@ mod tests {
             initialize_onboarding_at(&path, || has_models).unwrap();
             let config = Config::load_at(&path).unwrap();
             assert_eq!(config.get("onboarding_completed"), Some(json!(completed)));
+            assert_eq!(
+                config.get("onboarding_step"),
+                (!completed).then(|| json!(0))
+            );
             if let Some(initial) = initial {
                 for (key, value) in initial.as_object().unwrap() {
                     assert_eq!(config.get(key), Some(value.clone()));
@@ -1275,6 +1279,14 @@ mod tests {
     }
 
     #[test]
+    fn custom_accent_requires_six_hex_digits_after_the_hash() {
+        assert!(validate(&json!({"ui_accent": "#abC123"})).is_ok());
+        for accent in ["#gggggg", "0000000", "#abc"] {
+            assert!(validate(&json!({"ui_accent": accent})).is_err(), "{accent}");
+        }
+    }
+
+    #[test]
     fn microphone_selection_accepts_legacy_indexes_and_names() {
         assert_eq!(microphone_selection(Some(json!(1))), Some("1".into()));
         assert_eq!(
@@ -1282,6 +1294,7 @@ mod tests {
             Some("name:USB Mic".into())
         );
         assert_eq!(microphone_selection(Some(Value::Null)), None);
+        assert_eq!(microphone_selection(Some(json!(""))), None);
         assert_eq!(microphone_selection(Some(json!(-1))), None);
     }
 
@@ -2089,6 +2102,10 @@ mod tests {
     #[test]
     fn effective_language_resolves_fresh_install_defaults_and_preserves_explicit_choice() {
         assert_eq!(effective_language(&json!({"ui_language":"ru"})), "ru");
+        assert_eq!(
+            with_effective_language(&json!({"ui_language":"ru","language":""}))["language"],
+            "ru"
+        );
         assert_eq!(
             effective_language(&json!({"ui_language":"ru","model": "gigaam-v4"})),
             "ru"

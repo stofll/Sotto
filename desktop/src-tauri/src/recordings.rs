@@ -297,13 +297,26 @@ mod tests {
 
     #[test]
     fn a_saved_recording_is_a_playable_wav_named_by_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let pcm = crate::wav::f32_to_pcm16(&[0.0, 0.5, -0.5]);
-        let name = save_in(dir.path(), Some(50), 7, &pcm).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _guard = crate::test_support::EnvGuard::set("SOTTO_DATA_DIR", root.path());
+        let folder = root.path().join("recordings");
+        assert_eq!(dir(), folder);
+        let saving = save(
+            &json!({"debug_save_recordings": true}),
+            7,
+            &[0.0, 0.5, -0.5],
+        )
+        .unwrap();
+        let name = tauri::async_runtime::block_on(saving).unwrap().unwrap();
         assert!(name.ends_with("-7.wav"));
-        let bytes = std::fs::read(dir.path().join(&name)).unwrap();
+        let bytes = read(&name).unwrap();
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(bytes.len(), 44 + 3 * 2);
+        assert!(existing_names().contains(&name));
+
+        remove(std::slice::from_ref(&name));
+        assert!(!folder.join(&name).exists());
+        assert!(read(&name).is_err());
     }
 
     #[test]
@@ -314,7 +327,7 @@ mod tests {
         assert_eq!(limit(&json!({ "debug_max_recordings": "ten" })), Some(50));
 
         let dir = tempfile::tempdir().unwrap();
-        for stamp in ["1000-1", "1001-1", "1002-1", "1003-1"] {
+        for stamp in ["1000-1", "1000-2", "1001-1", "1002-1", "1003-1"] {
             std::fs::write(dir.path().join(format!("{stamp}.wav")), b"x").unwrap();
         }
         std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
@@ -358,8 +371,10 @@ mod tests {
         use tauri::async_runtime::block_on;
         let pending = Pending::default();
         pending.put(1, written("a.wav"));
+        pending.put(2, written("b.wav"));
         assert_eq!(block_on(pending.take(1)).as_deref(), Some("a.wav"));
         assert_eq!(block_on(pending.take(1)), None);
+        assert_eq!(block_on(pending.take(2)).as_deref(), Some("b.wav"));
 
         for session in 0..(MAX_PENDING as u64 + 4) {
             pending.put(session, written(&format!("{session}.wav")));

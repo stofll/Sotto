@@ -1216,6 +1216,22 @@ mod tests {
     fn config_from_ai_processing_defaults_to_local() {
         let config = AiConfig::from_ai_processing(&serde_json::json!({}));
         assert_eq!(config.pipeline_mode, "local");
+        assert_eq!(config.late_answer, LateAnswerMode::Notify);
+    }
+
+    #[test]
+    fn saved_late_answer_preferences_control_timeout_handling() {
+        for (setting, expected) in [
+            ("silent", LateAnswerMode::Silent),
+            ("off", LateAnswerMode::Off),
+            ("notify", LateAnswerMode::Notify),
+            ("unknown", LateAnswerMode::Notify),
+        ] {
+            let config = AiConfig::from_ai_processing(&serde_json::json!({
+                "llm_late_answer": setting,
+            }));
+            assert_eq!(config.late_answer, expected);
+        }
     }
 
     #[test]
@@ -2383,10 +2399,12 @@ mod tests {
         let input = "слово ".repeat(40);
         let mut config = base_config();
         config.late_answer = LateAnswerMode::Off;
+        let provider = Arc::new(DelayedEcho(20));
+        let running = Arc::downgrade(&provider);
         let outcome = finish_with_provider(
             &input,
             &config,
-            Arc::new(DelayedEcho(20)),
+            provider,
             "system",
             &input,
             Duration::from_secs(12),
@@ -2395,5 +2413,10 @@ mod tests {
         .await;
         assert!(outcome.status.fallback);
         assert!(outcome.late.is_none());
+        tokio::task::yield_now().await;
+        assert!(
+            running.upgrade().is_none(),
+            "provider still running after timeout"
+        );
     }
 }

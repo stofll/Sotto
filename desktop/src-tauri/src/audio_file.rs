@@ -1245,8 +1245,9 @@ mod tests {
 
     #[test]
     fn rejects_a_missing_file() {
-        let path = std::env::temp_dir().join("sotto-no-such-file-4f9a.wav");
-        let _ = std::fs::remove_file(&path);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("missing.wav");
+        assert!(decode_clip(&path, 16000, 1.0).is_err());
 
         let error = decode_to_pcm16k_mono(&path).expect_err("a missing file must not decode");
 

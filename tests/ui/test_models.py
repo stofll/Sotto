@@ -19,6 +19,7 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
         models=models,
     )
     ui.nav("models")
+    selections = []
 
     def select(model_id):
         card = page.get_by_test_id(f"model-{model_id}")
@@ -29,6 +30,8 @@ def test_expanded_catalog_selection_preserves_russian_and_keyboard_access(
             "button", name="Выбрать" if locale == "ru" else "Use", exact=True
         ).click()
         ui.saved("model", model_id)
+        selections.append(model_id)
+        assert [call["args"]["model"] for call in ui.calls("set_model")] == selections
         expect(card).to_have_attribute("aria-pressed", "true")
         assert ui.state()["config"]["language"] == "ru"
 
@@ -75,6 +78,8 @@ def test_select_installed_model_with_keyboard(app, page):
     model.press("Enter")
     page.get_by_role("dialog").get_by_role("button", name="Выбрать", exact=True).click()
     ui.saved("model", "gigaam")
+    [selection] = ui.calls("set_model")
+    assert selection["args"] == {"model": "gigaam"}
     expect(model).to_have_attribute("aria-pressed", "true")
     page.reload()
     ui.nav("models")
@@ -313,6 +318,8 @@ def test_model_selection_failure_preserves_previous(app, page):
     page.get_by_test_id("model-gigaam").click()
     page.get_by_role("dialog").get_by_role("button", name="Выбрать", exact=True).click()
     expect(page.get_by_role("alert")).to_contain_text("Synthetic model load failure")
+    [selection] = ui.calls("set_model")
+    assert selection["args"]["model"] == "gigaam"
     expect(page.get_by_test_id("model-tiny")).to_have_attribute("aria-pressed", "true")
     assert ui.state()["config"]["model"] == "tiny"
 

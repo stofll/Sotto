@@ -94,7 +94,11 @@ test('voice animation draws only visible canvases and repaints on entry or pause
     assert.deepEqual(paints, [3, 5]);
     enter(0);
     assert.deepEqual(paints, [4, 5]);
+    reduced = false;
+    voice.onMotionChange(false);
+    assert.equal(frames.size, 1);
     voice.destroy();
+    assert.equal(frames.size, 0);
   } finally {
     for (const [key, value] of Object.entries(original)) globalThis[key] = value;
   }

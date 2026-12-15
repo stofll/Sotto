@@ -306,6 +306,43 @@ mod tests {
     }
 
     #[test]
+    fn apostrophes_and_dashes_need_a_word_on_both_sides() {
+        assert_eq!(
+            filter(
+                "‘слово’ 'don't' O’Neill и кто-то —да нет—",
+                PunctuationMode::None
+            ),
+            "слово don't O’Neill и кто-то да нет"
+        );
+        assert_eq!(
+            filter(
+                "Он сказал ' don't! ' и « да! »",
+                PunctuationMode::NoSentenceBreaks
+            ),
+            "Он сказал 'don't' и «да»"
+        );
+    }
+
+    #[test]
+    fn removed_breaks_lowercase_prose_but_keep_names_and_identifiers() {
+        let filter = PunctuationFilter {
+            enabled: true,
+            mode: PunctuationMode::NoSentenceBreaks,
+            lowercase_after_breaks: true,
+        };
+        for (input, expected) in [
+            ("Готово! (Затем проверим)", "Готово (затем проверим)"),
+            ("Готово? «Затем проверим»", "Готово «затем проверим»"),
+            ("Готово! #Затем", "Готово #Затем"),
+            ("Готово! Анна и Лев", "Готово Анна и Лев"),
+            ("Готово! ТЕСТ. Затем...", "Готово ТЕСТ затем"),
+            ("Готово! Тест2", "Готово Тест2"),
+        ] {
+            assert_eq!(filter.apply(input), expected, "{input}");
+        }
+    }
+
+    #[test]
     fn technical_content_and_abbreviations_are_preserved() {
         for mode in [PunctuationMode::NoSentenceBreaks, PunctuationMode::None] {
             let input = "См. рис. 2: https://example.test/a?q=8,8, a.b@example.test; `x = 8.8;` и Cargo.toml.";

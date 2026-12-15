@@ -3171,6 +3171,17 @@ mod tests {
         assert!(!final_dir.exists());
     }
 
+    #[cfg(desktop)]
+    #[test]
+    fn cleanup_rechecks_that_the_bundle_directory_still_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let checked = checked_bundle_files(dir.path(), |_| true).unwrap();
+        checked.verify_location(dir.path()).unwrap();
+        assert!(checked
+            .verify_location(&dir.path().join("missing"))
+            .is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_rejects_a_directory_replaced_after_inspection() {
@@ -3373,6 +3384,8 @@ mod tests {
         assert!(turbo.loaded, "turbo must be loaded when reported loaded");
         let tiny = models.iter().find(|m| m.id == "tiny").unwrap();
         assert!(!tiny.selected && !tiny.loaded, "tiny must be neither");
+        assert_eq!(tiny.ram_bytes, Some(410 * 1024 * 1024));
+        assert_eq!(tiny.ram, "~0.4 GB");
     }
 
     #[cfg(sotto_sherpa)]
@@ -3384,6 +3397,8 @@ mod tests {
         let gigaam = models.iter().find(|m| m.id == "gigaam-v3").unwrap();
         assert!(gigaam.selected, "gigaam must be selected when requested");
         assert!(gigaam.loaded, "gigaam must be loaded when reported loaded");
+        assert_eq!(gigaam.ram_bytes, Some(512 * 1024 * 1024));
+        assert_eq!(gigaam.ram, "~0.5 GB");
     }
 
     #[test]

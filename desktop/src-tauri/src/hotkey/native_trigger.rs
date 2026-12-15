@@ -914,6 +914,15 @@ mod platform {
             ),
             Some(TriggerEvent::OtherInput)
         );
+        assert_eq!(
+            classify_raw_input(
+                &raw,
+                NativeTrigger::RightCtrl,
+                false,
+                &mut WinModifiers::default()
+            ),
+            None
+        );
         raw.header.dwType = RIM_TYPEKEYBOARD;
         raw.data.keyboard.VKey = WIN_VK_RCONTROL;
         assert_eq!(
@@ -924,6 +933,25 @@ mod platform {
                 &mut WinModifiers::default()
             ),
             None
+        );
+    }
+
+    #[test]
+    fn physical_right_ctrl_press_and_release_are_delivered_to_the_trigger() {
+        let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
+        raw.header.dwType = RIM_TYPEKEYBOARD;
+        raw.header.hDevice = 1;
+        raw.data.keyboard.VKey = WIN_VK_RCONTROL;
+        let mut modifiers = WinModifiers::default();
+        let trigger = NativeTrigger::RightCtrl;
+        assert_eq!(
+            classify_raw_input(&raw, trigger, false, &mut modifiers),
+            Some(TriggerEvent::Down)
+        );
+        raw.data.keyboard.Flags = WIN_RI_KEY_BREAK as u16;
+        assert_eq!(
+            classify_raw_input(&raw, trigger, true, &mut modifiers),
+            Some(TriggerEvent::Up)
         );
     }
 
@@ -1670,6 +1698,33 @@ mod tests {
     }
 
     #[test]
+    fn mac_left_side_modifiers_never_start_a_right_side_binding() {
+        for (trigger, key, flags) in [
+            (
+                NativeTrigger::RightCtrl,
+                59,
+                MAC_FLAG_CONTROL | MAC_DEVICE_LCTRL,
+            ),
+            (
+                NativeTrigger::RightAlt,
+                58,
+                MAC_FLAG_ALTERNATE | MAC_DEVICE_LALT,
+            ),
+            (
+                NativeTrigger::RightCmd,
+                55,
+                MAC_FLAG_COMMAND | MAC_DEVICE_LCMD,
+            ),
+        ] {
+            assert_eq!(
+                classify_mac_flags_changed(key, flags, trigger),
+                Some(TriggerEvent::OtherInput)
+            );
+            assert_eq!(classify_mac_flags_changed(key, 0, trigger), None);
+        }
+    }
+
+    #[test]
     fn preheld_modifiers_cancel_only_toggle_even_if_released_first() {
         for (trigger, key, flags, left) in [
             (
@@ -1691,7 +1746,19 @@ mod tests {
                 MAC_DEVICE_LCMD,
             ),
         ] {
-            for other in [1 << 17, 2, 4, left, 1 << 23] {
+            for other in [
+                1 << 17,
+                2,
+                4,
+                left,
+                1 << 23,
+                MAC_FLAG_CONTROL,
+                MAC_FLAG_COMMAND,
+                MAC_FLAG_ALTERNATE,
+            ] {
+                if flags & other != 0 {
+                    continue;
+                }
                 let down = classify_mac_flags_changed(key, flags | other, trigger).unwrap();
                 let up = classify_mac_flags_changed(key, 0, trigger).unwrap();
                 let mut machine = TriggerStateMachine::new(trigger);
@@ -1704,6 +1771,16 @@ mod tests {
                 assert_eq!(machine.handle(up, true), Some(TriggerAction::Toggle));
             }
         }
+    }
+
+    #[test]
+    fn pressing_fn_interrupts_a_modifier_tap_but_releasing_it_does_not() {
+        let trigger = NativeTrigger::RightCtrl;
+        assert_eq!(
+            classify_mac_flags_changed(63, 1 << 23, trigger),
+            Some(TriggerEvent::OtherInput)
+        );
+        assert_eq!(classify_mac_flags_changed(63, 0, trigger), None);
     }
 
     #[test]

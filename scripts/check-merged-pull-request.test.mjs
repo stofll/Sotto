@@ -105,6 +105,13 @@ test('requires every repeated job, including the real Rust tests', async () => {
   assert.equal(await standIn.check(), false);
 });
 
+test('duplicate successful jobs make the required result ambiguous', async () => {
+  const f = github();
+  const jobs = f.state.jobs[f.state.runs['ui-tests.yml'][0].id];
+  jobs.push({ ...jobs.find(job => job.name === 'browser-ui') });
+  assert.equal(await f.check(), false);
+});
+
 test('release reuse requires both halves of each split browser run', async () => {
   const f = github();
   const id = f.state.runs['ui-tests.yml'][0].id;

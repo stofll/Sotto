@@ -110,9 +110,19 @@ mod tests {
         let wav = encode_pcm16_mono(&[0, 1, -1], 16_000);
         assert_eq!(decode_pcm16_mono(&wav[..wav.len() - 1]), None);
         assert_eq!(decode_pcm16_mono(&wav[..20]), None);
-        let mut stereo = wav.clone();
-        stereo[22] = 2;
-        assert_eq!(decode_pcm16_mono(&stereo), None);
+        assert_eq!(decode_pcm16_mono(&wav[..wav.len() - 2]), None);
+        for (start, invalid) in [
+            (0, &b"RIFX"[..]),
+            (8, b"AIFF"),
+            (16, &18_u32.to_le_bytes()),
+            (20, &3_u16.to_le_bytes()),
+            (22, &2_u16.to_le_bytes()),
+            (35, &[1]), // Corrupt only the high byte of bits per sample.
+        ] {
+            let mut damaged = wav.clone();
+            damaged[start..start + invalid.len()].copy_from_slice(invalid);
+            assert_eq!(decode_pcm16_mono(&damaged), None, "offset {start}");
+        }
     }
 
     #[test]

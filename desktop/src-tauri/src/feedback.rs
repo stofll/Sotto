@@ -165,6 +165,19 @@ mod tests {
         assert!(report.lines().any(|line| line == "Model: custom"));
     }
     #[test]
+    fn public_summary_includes_supported_nondefault_modes() {
+        for mode in ["hybrid", "cloud"] {
+            let config = serde_json::json!({
+                "ai_processing": {"pipeline_mode": mode},
+                "recording_mode": "push_to_talk"
+            });
+            let report = summary("1.0", &config);
+            assert!(report.contains(&format!("Pipeline: {mode}\n")));
+            assert!(report.contains("Recording: push_to_talk\n"));
+        }
+    }
+
+    #[test]
     fn public_summary_reports_defaults_for_a_fresh_config() {
         let report = summary("1.0", &serde_json::json!({}));
         assert!(report.lines().any(|line| line == "Model: not_selected"));
@@ -185,6 +198,37 @@ mod tests {
         assert!(!report.contains("token"));
         assert!(report.contains("first_callback_ms=42"));
         assert!(report.contains("ERROR ai"));
+    }
+
+    #[test]
+    fn public_logs_reject_invalid_metadata_even_for_allowed_timings() {
+        let row = |ts: &str, level: &str| {
+            serde_json::json!({"ts":ts, "level":level, "target":"sotto_lib::audio",
+                "message":"capture timing: first_callback_ms=42"})
+            .to_string()
+        };
+        let empty = project_logs("");
+        for record in [
+            row("private", "INFO"),
+            row("2026", "private"),
+            row(&"1".repeat(33), "INFO"),
+        ] {
+            assert_eq!(project_logs(&record), empty);
+        }
+        let timestamp = "2026-09-14T12:00:00.123456+00:00";
+        assert!(project_logs(&row(timestamp, "INFO")).contains(timestamp));
+    }
+
+    #[test]
+    fn public_logs_limit_even_well_formed_timing_details() {
+        let prefix = "capture timing: first_callback_ms=";
+        for (length, visible) in [(199, true), (200, false)] {
+            let message = format!("{prefix}{}", "1".repeat(length - prefix.len()));
+            let row = serde_json::json!({"ts":"2026", "level":"INFO", "message":message});
+            let report = project_logs(&row.to_string());
+            assert_eq!(report.contains(&message), visible);
+            assert_eq!(report.contains("[message omitted]"), !visible);
+        }
     }
 
     #[test]

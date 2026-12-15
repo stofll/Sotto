@@ -32,6 +32,18 @@ test('a deployment build rejects metadata without a release tag', async () => {
   assert.equal(fetch.mock.calls.length, 0);
 });
 
+test('deployment metadata accepts a 40-character tag and rejects longer tags', async () => {
+  const tag = 'v1.2.3-beta.'.padEnd(40, '1');
+  process.env.SOTTO_RELEASE_METADATA = JSON.stringify({ tag_name: tag });
+  const valid = await import('../src/data/release.ts?max-tag');
+  assert.equal((await valid.latestRelease()).version, tag);
+
+  process.env.SOTTO_RELEASE_METADATA = JSON.stringify({ tag_name: tag + '1' });
+  const invalid = await import('../src/data/release.ts?oversized-tag');
+  await assert.rejects(invalid.latestRelease(), /Invalid SOTTO_RELEASE_METADATA/);
+  assert.equal(fetch.mock.calls.length, 0);
+});
+
 test('a build with no deployment metadata shares a failed lookup', async () => {
   delete process.env.SOTTO_RELEASE_METADATA;
   const { latestRelease } = await import('../src/data/release.ts?local');

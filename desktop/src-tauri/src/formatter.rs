@@ -4535,6 +4535,103 @@ mod tests {
     }
 
     #[test]
+    fn templates_keep_their_own_case_spacing_and_terminal_punctuation() {
+        let mut config = default_fmt();
+        config.replacement_rules = normalize_replacement_rules(Some(&serde_json::json!([
+            {"find":"подпись", "kind":"template", "replace":"с уважением,  Анна"},
+            {"find":"адрес", "replace":"первая строка\n  вторая строка"},
+            {"find":"имя", "replace":"анна"}
+        ])));
+        let formatter = Formatter::from_config(&config);
+        assert_eq!(formatter.process("подпись"), "с уважением,  Анна");
+        assert_eq!(formatter.process("адрес"), "первая строка\n  вторая строка");
+        assert_eq!(formatter.process("имя"), "Анна.");
+    }
+
+    #[test]
+    fn removal_rules_clean_dangling_commas_only_when_cleanup_is_enabled() {
+        let mut config = default_fmt();
+        config.replacement_rules = vec![word_rule("лишнее", ""), word_rule("далее", "потом")];
+        let input = "готово, лишнее";
+        assert_eq!(Formatter::from_config(&config).process(input), "Готово.");
+        config.text_formatting.enabled = false;
+        assert_eq!(
+            Formatter::from_config(&config).process(input).trim(),
+            "готово,"
+        );
+    }
+
+    #[test]
+    fn hesitation_removal_preserves_initials_compounds_and_fractional_units() {
+        let cleaner = FillerWordsRemover::new(true, Some("ru"));
+        for text in [
+            "Э. Иванов",
+            "буква Э в слове",
+            "э-почта",
+            "йо-мм",
+            "одна треть мм",
+            "две пятых мм",
+            "два запятая007 мм",
+        ] {
+            assert_eq!(cleaner.apply(text), text, "{text}");
+        }
+        assert_eq!(cleaner.apply("Э начинаем").trim(), "начинаем");
+        assert_eq!(cleaner.apply("думаю мм").trim(), "думаю");
+    }
+
+    #[test]
+    fn repetition_cleanup_distinguishes_dictated_codes_from_false_starts() {
+        let remover = DuplicateWordsRemover::new(true);
+        for text in [
+            "код: семь семь ноль",
+            "номер № два два",
+            "версия, один один",
+            "релиз новый три три",
+            "два запятая ноль ноль семь",
+            "код один, два два",
+            "числа 77 77",
+            "`let a a = 1`",
+        ] {
+            assert_eq!(remover.apply(text), text, "{text}");
+        }
+        for (text, expected) in [
+            ("два два", "два"),
+            ("новый три три", "новый три"),
+            ("код. два два", "код. два"),
+            ("код десять десять", "код десять"),
+            ("точка точка", "точка"),
+        ] {
+            assert_eq!(remover.apply(text).trim(), expected, "{text}");
+        }
+        let loops = PhraseLoopCollapser::new(true);
+        for text in [
+            "`echo test echo test echo test`",
+            "размер два на два на два на два мм",
+        ] {
+            assert_eq!(loops.apply(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn chat_lowercasing_keeps_pronouns_initials_and_mixed_case_names() {
+        let chat = ChatStartLowercaser {
+            enabled: true,
+            removing_breaks: false,
+        };
+        for (text, expected) in [
+            ("Hello there", "hello there"),
+            ("I agree", "I agree"),
+            ("I'm here", "I'm here"),
+            ("И. Иванов", "И. Иванов"),
+            ("GitHub issue", "GitHub issue"),
+            ("Wi-Fi сеть", "Wi-Fi сеть"),
+            ("Тест2 готов", "Тест2 готов"),
+        ] {
+            assert_eq!(chat.apply(text), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn cleanup_keeps_conjunctions_compounds_and_technical_punctuation() {
         let cleaner = CommaCleaner::new(true);
         for text in [
@@ -6760,6 +6857,25 @@ mod custom_words_tests {
         assert_eq!(step.apply("alpha 7"), "alpha 7");
         step.set_enabled(true);
         assert_eq!(step.apply("alpha 7"), "7:beta");
+    }
+
+    #[test]
+    fn replacement_variants_respect_word_edges_and_literal_pipes() {
+        let rules = normalize_replacement_rules(Some(&serde_json::json!([
+            {"find":"код | код доступа | C++", "replace":"ключ", "split_variants":true, "preserve_case":true},
+            {"find":"foo|bar", "replace":"literal"},
+            {"find":"v1|v2", "replace":"version", "match":"contains", "split_variants":true}
+        ])));
+        let step = ContextReplacements::new(true, rules);
+        for (input, expected) in [
+            ("кодек декод код_1 C++17", "кодек декод код_1 C++17"),
+            ("Код доступа: КОД, код!", "Ключ: КЛЮЧ, ключ!"),
+            ("(C++)", "(Ключ)"),
+            ("foo|bar foo bar", "literal foo bar"),
+            ("`v1|v2.txt` v1 v2", "`version.txt` v1 v2"),
+        ] {
+            assert_eq!(step.apply(input), expected, "{input}");
+        }
     }
 
     #[test]

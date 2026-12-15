@@ -309,6 +309,35 @@ mod tests {
     }
 
     #[test]
+    fn a_spoken_period_preserves_mixed_case_and_only_marks_the_final_break() {
+        let step = VoicePunctuation {
+            enabled: true,
+            language: Some("ru".into()),
+        };
+        for (input, expected, terminal) in [
+            (
+                "готово точка iPhone работает",
+                "готово. iPhone работает",
+                false,
+            ),
+            (
+                "готово точка iPhone работает точка",
+                "готово. iPhone работает.",
+                true,
+            ),
+            ("скажи «точка»", "скажи «точка»", false),
+            ("«готово точка»", "«готово.»", true),
+            ("готово точка\nдоступа нет", "готово.\nДоступа нет", false),
+        ] {
+            assert_eq!(
+                step.apply_after_filter(input, None),
+                (expected.to_owned(), terminal),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn preserves_lexical_collocations_and_line_starts() {
         for phrase in [
             "это моя точка зрения",

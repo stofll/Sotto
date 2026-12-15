@@ -101,6 +101,12 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(flags['numeric_tokens_removed'], {'12':1})
         self.assertEqual(flags['latin_tokens_removed'], {})
 
+    def test_word_loss_uses_the_input_length_and_distinguishes_empty_input(self):
+        self.assertEqual(suspicious('one two', 'one')['word_loss_fraction'], 0.5)
+        self.assertEqual(suspicious('one', 'one two')['word_loss_fraction'], 0)
+        self.assertTrue(suspicious('one', '  ')['empty_output'])
+        self.assertFalse(suspicious('  ', '')['empty_output'])
+
     def test_added_negation_has_changed_span_and_context(self):
         flags=suspicious('мы работаем','мы не работаем')
         self.assertEqual(flags['negations_removed'],{})

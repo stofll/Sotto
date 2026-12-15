@@ -223,6 +223,7 @@ def test_emergency_copy_stays_visible_until_dismissed(app, page):
     ui.emit(
         "paste-failed", {"session_id": 1, "message": message, "emergency_copy": True}
     )
+    expect(page.locator(".sidebar-footer")).to_contain_text("Ошибка")
     ui.emit("recording-started", 2)
     notice = page.locator(".window-banner").filter(has_text=message)
     expect(notice).to_be_visible()

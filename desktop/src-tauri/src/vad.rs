@@ -449,6 +449,51 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_at_the_limit_skips_detection_and_keeps_every_sample() {
+        let samples = vec![0.0; 4 * SAMPLE_RATE];
+        let mut checks = 0;
+        let ranges = recognition_segments_unless(&samples, 4, || {
+            checks += 1;
+            checks > 1
+        })
+        .unwrap();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..samples.len());
+    }
+
+    #[test]
+    fn equally_close_pauses_prefer_the_first_and_ignore_short_gaps() {
+        // Four seconds is 250 frames, with a preferred cut at frame 200.
+        let mut frames = vec![(true, 1.0); 300];
+        frames[160..176].fill((false, 0.0));
+        frames[193..208].fill((false, 0.0));
+        frames[224..240].fill((false, 0.0));
+        let end = frames.len() * FRAME;
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..168 * FRAME, 168 * FRAME..end]
+        );
+        frames[192] = (false, 0.0);
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..200 * FRAME, 200 * FRAME..end]
+        );
+    }
+
+    #[test]
+    fn continuous_speech_uses_the_quietest_window_inside_the_allowed_interval() {
+        // The tail after frame 150 fits the four-second limit exactly.
+        let mut frames = vec![(true, 1.0); 400];
+        frames[90..95].fill((true, 0.0));
+        frames[148..153].fill((true, 0.1));
+        let end = frames.len() * FRAME;
+        assert_eq!(
+            segment_ranges(end, &frames, 4),
+            [0..150 * FRAME, 150 * FRAME..end]
+        );
+    }
+
+    #[test]
     fn a_longer_limit_cuts_at_the_pause_nearest_four_fifths() {
         let length = 250 * SAMPLE_RATE;
         let mut frames = vec![(true, 1.0); length / FRAME];

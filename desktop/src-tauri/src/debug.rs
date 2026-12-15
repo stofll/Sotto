@@ -216,6 +216,14 @@ mod tests {
     #[test]
     fn log_level_is_read_case_insensitively() {
         assert_eq!(
+            log_level_from_config(&json!({"log_level":"Error"})),
+            log::LevelFilter::Error
+        );
+        assert_eq!(
+            log_level_from_config(&json!({"log_level":"WARN"})),
+            log::LevelFilter::Warn
+        );
+        assert_eq!(
             log_level_from_config(&json!({ "log_level": "DEBUG" })),
             log::LevelFilter::Debug
         );
