@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import ts from 'typescript';
-
-const source = await readFile(new URL('../src/scripts/voice.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const { initVoice } = await import(`data:text/javascript,${encodeURIComponent(compiled)}`);
+import { initVoice } from '../src/scripts/voice.ts';
 
 test('voice animation draws only visible canvases and repaints on entry or paused resize', () => {
   const original = {

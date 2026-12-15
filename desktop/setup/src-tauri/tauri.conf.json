@@ -4,7 +4,7 @@
   "version": "../../package.json",
   "identifier": "com.sotto.setup",
   "build": {
-    "beforeDevCommand": "pnpm --dir .. setup:dev",
+    "beforeDevCommand": "bun run --cwd .. setup:dev",
     "devUrl": "http://127.0.0.1:1421",
     "frontendDist": "../dist"
   },

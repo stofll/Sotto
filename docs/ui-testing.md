@@ -4,7 +4,7 @@ The UI suite uses Python, pytest and Playwright against Sotto's production front
 
 ## Run
 
-Use the repository's Node and pnpm versions. Install frontend dependencies with `pnpm install --frozen-lockfile` in `desktop/`, then run from the repository root:
+Use the repository's Node and Bun versions. Install frontend dependencies with `bun install --frozen-lockfile` in `desktop/`, then run from the repository root:
 
 ```bash
 uv sync --locked --project tests/ui
@@ -16,9 +16,9 @@ Python 3.12 or newer is required. `tests/ui/uv.lock` pins Python dependencies; C
 
 The session fixture creates a fresh minified build and a separate test harness in a temporary directory, then serves the build through `vite preview` on an available loopback port. It clears `TAURI_ENV_DEBUG` for the build and uses the Windows frontend target by default; select `--ui-build-platform macos` for the macOS target. The development server receives the same target platform, as it does under `tauri dev`. It neither reuses nor overwrites `desktop/dist`, and stops its own server at teardown.
 
-CI runs each browser and mode with two pytest-xdist workers using `-n 2 --dist loadfile`. Each worker gets its own temporary harness directory, server port, Vite dependency cache, browser process and `test-results/gwN/` artifact directory. In production mode the first worker builds the frontend and the others serve that same build. Dev servers keep their per-worker dependency caches in `desktop/node_modules/.vite-tests-*`, apart from `pnpm dev`, and load each entry once before the first test so Vite's cold transforms do not count against a test's navigation timeout. Local commands remain serial unless you pass the same flags; `--headed` runs are easiest to inspect without them.
+CI runs each browser and mode with two pytest-xdist workers using `-n 2 --dist loadfile`. Each worker gets its own temporary harness directory, server port, Vite dependency cache, browser process and `test-results/gwN/` artifact directory. In production mode the first worker builds the frontend and the others serve that same build. Dev servers keep their per-worker dependency caches in `desktop/node_modules/.vite-tests-*`, apart from `bun run dev`, and load each entry once before the first test so Vite's cold transforms do not count against a test's navigation timeout. Local commands remain serial unless you pass the same flags; `--headed` runs are easiest to inspect without them.
 
-Use `--ui-mode dev` to exercise Vite's development server and React StrictMode's extra effect setup/cleanup cycle. Production tests catch failures caused by minification, chunk loading and the absence of development-only behavior. Both modes are required in CI. Do not launch `pnpm tauri dev` for this suite; no Rust build, microphone, model download, credentials or existing Sotto installation is needed.
+Use `--ui-mode dev` to exercise Vite's development server and React StrictMode's extra effect setup/cleanup cycle. Production tests catch failures caused by minification, chunk loading and the absence of development-only behavior. Both modes are required in CI. Do not launch `bun run tauri dev` for this suite; no Rust build, microphone, model download, credentials or existing Sotto installation is needed.
 
 Useful focused runs:
 
@@ -31,7 +31,7 @@ uv run --locked --project tests/ui pytest tests/ui -k cancellation
 uv run --locked --project tests/ui ruff check tests/ui
 uv run --locked --project tests/ui ruff format --check tests/ui
 cd desktop
-pnpm exec tsc -p ../tests/ui/tsconfig.json
+bun x tsgo -p ../tests/ui/tsconfig.json
 ```
 
 ## Refresh README screenshots

@@ -14,7 +14,7 @@ REM Requires:
 REM   - Visual Studio BuildTools 2022 (vcvars64.bat)
 REM   - LLVM at C:\LLVM\bin (set via LIBCLANG_PATH for bindgen)
 REM   - NSIS 3.x installed (winget install NSIS.NSIS)
-REM   - desktop dependencies installed with pnpm install --frozen-lockfile
+REM   - desktop dependencies installed with bun install --frozen-lockfile
 
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
 if errorlevel 1 (
@@ -56,7 +56,7 @@ if not defined SOTTO_SIGNING_PASSWORD_EXPORTED (
 )
 if not exist "%TAURI_SIGNING_PRIVATE_KEY_PATH%" (
     echo [build-installer] signing key not found: %TAURI_SIGNING_PRIVATE_KEY_PATH%
-    echo [build-installer] regenerate from desktop/: pnpm exec tauri signer generate -w %%USERPROFILE%%\.tauri\sotto.key
+    echo [build-installer] regenerate from desktop/: bun x tauri signer generate -w %%USERPROFILE%%\.tauri\sotto.key
     exit /b 1
 )
 

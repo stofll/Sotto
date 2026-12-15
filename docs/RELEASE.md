@@ -85,8 +85,8 @@ cargo outdated --exit-code 1
 cargo audit
 
 # Check for outdated npm packages
-cd desktop
-pnpm outdated
+cd ..
+bun outdated
 ```
 
 If advisories are found, upgrade affected dependencies in a separate PR before proceeding with the release.
@@ -111,15 +111,15 @@ cd desktop/src-tauri
 cargo test --all-targets
 
 # Frontend typecheck and tests
-cd desktop
-pnpm exec tsc --noEmit
-pnpm test
+cd ..
+bun x tsgo --noEmit
+bun run test
 
 # Frontend production build (catches Vite/ESBuild issues)
-pnpm build
+bun run build
 
 # Full Tauri build (smoke test)
-pnpm tauri build
+bun run tauri build
 ```
 
 ### 5. Code Signing Checklist
@@ -156,7 +156,7 @@ Two conditions worth knowing before shopping, because neither is obvious from a 
 - [ ] **Windows Authenticode certificate** loaded in CI secrets (`WINDOWS_CERT_BASE64`, `WINDOWS_CERT_PASSWORD`).
 - [ ] **Apple Developer Program** certificate in the existing `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` and `APPLE_SIGNING_IDENTITY` secrets, plus notarization credentials (`APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`).
 - [ ] `tauri.conf.json` has `bundle.windows.signing` configured (or a CI override); on macOS the `APPLE_SIGNING_IDENTITY` variable already overrides the ad-hoc identity in `tauri.macos.conf.json`.
-- [ ] Test signing locally before tagging: `pnpm tauri build --bundles nsis` (Windows) / `pnpm tauri build --bundles app` followed by `sh scripts/build-dmg.sh` (macOS).
+- [ ] Test signing locally before tagging: `bun run tauri build --bundles nsis` (Windows) / `bun run tauri build --bundles app` followed by `sh scripts/build-dmg.sh` (macOS).
 
 ### 6. Bundle Target List
 
@@ -224,7 +224,7 @@ It runs on the updater path too (`/UPDATE`), where it matters most: an update fr
 The keypair was generated with:
 
 ```bash
-pnpm exec tauri signer generate -w ~/.tauri/sotto.key
+bun x tauri signer generate -w ~/.tauri/sotto.key
 ```
 
 - **Public half** — already committed as `plugins.updater.pubkey` in `desktop/src-tauri/tauri.conf.json`. An installed build refuses any update whose signature does not match it.
@@ -305,7 +305,7 @@ So instead of a flag, the release build moves the target directory itself: whisp
 
 `scripts/build-installer.sh` sets `CARGO_TARGET_DIR` to `<repo drive>:/sotto-build`; override with `SOTTO_BUILD_DIR`. The bundle therefore lands in `$CARGO_TARGET_DIR/release/bundle/nsis`, **not** under `desktop/src-tauri`.
 
-The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/pnpm-lock.yaml`. Cargo builds the GigaAM Multilingual v2 adapter for Windows x64, macOS arm64 and Linux x86_64. Windows packages it beside the executable and macOS signs it in `Sotto.app/Contents/Frameworks`. Both Linux formats ship the adapter under `usr/lib/sotto` and the runtime notices under `usr/share/doc/sotto`.
+The Windows wrapper verifies and stages the pinned Sherpa runtime before compiling, including on a clean checkout, and uses the CLI from `desktop/bun.lock`. Cargo builds the GigaAM Multilingual v2 adapter for Windows x64, macOS arm64 and Linux x86_64. Windows packages it beside the executable and macOS signs it in `Sotto.app/Contents/Frameworks`. Both Linux formats ship the adapter under `usr/lib/sotto` and the runtime notices under `usr/share/doc/sotto`.
 
 The release SBOM includes `native-components.json` with archive SHA-256 pins, the GigaAM adapter's Sherpa source revision, the vendored Whisper source version and each platform's ONNX Runtime version. Review it alongside the Cargo and runtime locks when updating native dependencies.
 
@@ -323,7 +323,7 @@ It runs automatically at the end of `build-installer.sh` and as a step in `relea
 
 ### Build Commands
 
-Windows releases go through the wrapper, not `pnpm tauri build` directly — it is what exports the signing password and the path flags above:
+Windows releases go through the wrapper, not `bun run tauri build` directly — it is what exports the signing password and the path flags above:
 
 ```bash
 bash scripts/build-installer.sh
@@ -332,13 +332,13 @@ bash scripts/build-installer.sh
 ```bash
 # macOS arm64
 cd desktop
-pnpm tauri build --bundles app --target aarch64-apple-darwin
+bun run tauri build --bundles app --target aarch64-apple-darwin
 cd ..
 sh scripts/build-dmg.sh desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Sotto.app Sotto_X.Y.Z_aarch64.dmg
 
 # Windows x64
 cd desktop
-pnpm tauri build --bundles nsis --target x86_64-pc-windows-msvc
+bun run tauri build --bundles nsis --target x86_64-pc-windows-msvc
 ```
 
 The disk image script applies the [DMG artwork and icon arrangement](installer-design.md#macos-dmg) without Finder automation, so it behaves the same locally and on the release runner. It needs `uv`. Open the produced DMG on a Mac to verify the background, icon alignment and installation before publishing.

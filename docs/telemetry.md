@@ -22,7 +22,7 @@ The public PostHog project ingest token is compiled into a release build:
 
 ```powershell
 $env:SOTTO_POSTHOG_API_KEY = "phc_..."
-pnpm tauri build
+bun run tauri build
 ```
 
 `POSTHOG_API_KEY` is accepted as a fallback build variable for release builds. Debug builds accept only `SOTTO_POSTHOG_DEV_API_KEY`, which must point to a separate development project; they never fall back to the production token. This must be a public project ingest token, never a PostHog personal or administrative API key.

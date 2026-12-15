@@ -140,7 +140,7 @@ sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shar
 # This build script downloads its native archive without checking a hash, where
 # `sherpa-rs` carried a SHA-256 table. `scripts/fetch-sherpa-runtime.sh` fetches
 # and verifies it instead, against `scripts/sherpa-runtime.lock`, and hands the
-# result over through SHERPA_ONNX_LIB_DIR. CI and `pnpm tauri` prepare it first;
+# result over through SHERPA_ONNX_LIB_DIR. CI and `bun run tauri` prepare it first;
 # .cargo/config.toml prevents an unchecked download by direct Cargo commands
 # without that preparation.
 sherpa-onnx = { version = "=1.13.8" }
@@ -220,11 +220,17 @@ harness = false
 # Remove this override when a compatible fixed version is published.
 sherpa-onnx-sys = { git = "https://github.com/k2-fsa/sherpa-onnx", rev = "1a9d234ab95567eba8c2e89873a87d70b79633e2" }
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.bench]
 opt-level = 3
 lto = "thin"
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = "thin"
 panic = "unwind"  # Required for catch_unwind around whisper-rs state.full()

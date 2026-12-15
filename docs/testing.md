@@ -1,20 +1,24 @@
 # Testing
 
-Run the frontend checks from the repository root:
+Run `bun install --frozen-lockfile` in `desktop/`, then `cargo xtask check` from the repository root to run the frontend checks in parallel. Run `cargo test --locked --manifest-path xtask/Cargo.toml` to test the runner itself.
+
+To include the Windows setup frontend, the site and tests under `scripts/`, also run `bun install --frozen-lockfile` in `site/` and make sure `sh` is on `PATH`. Then run `cargo xtask check --all` from the repository root.
+
+To run the individual checks, start at the repository root and use the following commands.
 
 ```bash
 cd desktop
-pnpm install --frozen-lockfile
-pnpm exec tsc --noEmit
-pnpm exec tsc --noEmit -p ../tests/ui/tsconfig.json
-pnpm lint
-pnpm test
-pnpm i18n:check
-pnpm build
-pnpm bundle:check
+bun install --frozen-lockfile
+bun x tsgo --noEmit
+bun x tsgo --noEmit -p ../tests/ui/tsconfig.json
+bun run lint
+bun run test
+bun run i18n:check
+bun run build
+bun run bundle:check
 ```
 
-`pnpm bundle:check` reads the built `dist/` and compares each window's startup JavaScript against a budget declared in `desktop/check-bundle-size.mjs`. Vite's own 500 kB notice only warns; this step fails.
+`bun run bundle:check` reads the built `dist/` and compares each window's startup JavaScript against a budget declared in `desktop/check-bundle-size.mjs`. Vite's own 500 kB notice only warns; this step fails.
 
 Raising a budget is a deliberate decision, not a way to make the check quiet.
 
@@ -29,7 +33,7 @@ cargo test --locked --workspace
 
 Build the frontend before Cargo checks: Tauri reads `desktop/dist`. On Windows x64, macOS arm64 and Linux x86_64, prepare the verified Sherpa runtime before direct Cargo commands using the steps in [Development](development.md) and [Rust CI](../.github/workflows/rust-ci.yml); plain Cargo does not run the bundling hook. Use CPU defaults unless testing the appropriate platform's GPU feature.
 
-The [`sotto` CLI](cli.md) uses the internal Cargo target `sottoctl` to avoid overwriting the desktop executable on case-insensitive filesystems. Run `cargo test --locked -p sottoctl` for its integration tests with synthetic profiles and temporary databases. From `desktop/`, `pnpm build:cli` stages the public executable in a separate `bin` folder. PR CI runs that executable with `--version` on all three platforms.
+The [`sotto` CLI](cli.md) uses the internal Cargo target `sottoctl` to avoid overwriting the desktop executable on case-insensitive filesystems. Run `cargo test --locked -p sottoctl` for its integration tests with synthetic profiles and temporary databases. From `desktop/`, `bun run build:cli` stages the public executable in a separate `bin` folder. PR CI runs that executable with `--version` on all three platforms.
 
 CI runs formatting once on Linux and Clippy on Linux, Windows, and macOS so platform-specific code is also linted. The CI workflow is authoritative for the operating-system matrix. Run relevant checks locally before a pull request; CI repeats them on clean runners. Local success does not replace CI, and CI does not replace native verification.
 

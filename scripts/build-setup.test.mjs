@@ -8,7 +8,7 @@ import { validatePayload, parseArgs } from "./build-setup.mjs";
 
 test("requires explicit payload, digest and destination", () => {
   assert.throws(() => parseArgs(["--payload", "file.exe"]));
-  assert.throws(() => parseArgs(["--payload", "--output"]));
+  assert.throws(() => parseArgs(["--payload", "--output"]), /Usage: bun run setup:package/);
   assert.throws(() => parseArgs(["--payload", "a", "--payload", "b"]));
   assert.deepEqual(parseArgs(["--payload", "a b.exe", "--sha256", "abc", "--output", "out.exe"]),
     { "--payload": "a b.exe", "--sha256": "abc", "--output": "out.exe" });

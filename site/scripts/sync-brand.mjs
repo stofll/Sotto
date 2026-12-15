@@ -4,7 +4,7 @@
  * icon from before the identity was redrawn.
  *
  * `desktop/src-tauri/icons/icon-source-1024.png` is the source of truth. Run
- * `pnpm brand` after it changes, then `pnpm og`.
+ * `bun run brand` after it changes, then `bun run og`.
  *
  * Two copies of the plated icon: a 96 px PNG for the favicon and the social
  * image, and a 56 px WebP for the header and the download dialog, which draw it

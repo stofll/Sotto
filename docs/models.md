@@ -180,7 +180,7 @@ The `sherpa-onnx` 1.13.8 crate — the Rust API maintained in the Sherpa-ONNX re
 
 Its build script downloads the archive for the target platform unless `SHERPA_ONNX_LIB_DIR` points at one already on disk, and it does not verify what it downloads. The repository's Cargo configuration deliberately sets the variable to a file path by default; the build script rejects it before any download.
 
-CI and the `pnpm tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
+CI and the `bun run tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
 
 On Linux the fetch script also checks both extracted libraries against [their SHA-256 values](../scripts/linux-runtime.sha256) and restores a damaged cache from the verified archive. Development binaries load private copies under `sotto-runtime` so rebuilding the dependency cannot truncate a library already in use.
 

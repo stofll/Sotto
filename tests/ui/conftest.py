@@ -135,7 +135,7 @@ def build_env(pytestconfig=None):
 def _vite_server(work, args, *, env=None, log_prefix="vite"):
     env = dict(os.environ if env is None else env)
     # Dev servers sharing a dependency cache, with each other or with a running
-    # `pnpm dev`, swap optimized dependencies under one another (504s). Keep one
+    # `bun run dev`, swap optimized dependencies under one another (504s). Keep one
     # per worker between runs: a cold cache can outlast the first page load.
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
     env["SOTTO_VITE_CACHE_DIR"] = str(

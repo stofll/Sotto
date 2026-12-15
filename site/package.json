@@ -4,15 +4,15 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "packageManager": "pnpm@11.9.0",
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
     "typecheck": "astro check",
-    "test": "node --test tests/*.test.mjs",
-    "brand": "node scripts/sync-brand.mjs",
-    "og": "node scripts/generate-og.mjs"
+    "test": "bun test",
+    "brand": "bun scripts/sync-brand.mjs",
+    "og": "bun scripts/generate-og.mjs"
   },
   "dependencies": {
     "astro": "7.4.7",
@@ -26,5 +26,10 @@
     "fontkit": "3.0.0",
     "sharp": "0.35.5",
     "typescript": "6.0.3"
+  },
+  "workspaces": ["."],
+  "overrides": {
+    "css-select@6.0.0>css-what": "8.1.0",
+    "svgo@4.1.0>css-what": "8.1.0"
   }
 }

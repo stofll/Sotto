@@ -95,3 +95,4 @@ desktop/src-tauri/sotto.db
 
 # Browser UI test artifacts (traces, screenshots and reports).
 test-results/
+xtask/target/

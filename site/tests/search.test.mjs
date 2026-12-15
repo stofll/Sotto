@@ -20,7 +20,7 @@ const decode = (value) => value.replace(/&(?:amp|lt|gt|quot|apos|#39|#x27);/g,
 const fileFor = (url) => `${decodeURIComponent(url.pathname).slice(1)}${url.pathname.endsWith('/') ? 'index.html' : ''}`;
 const pages = [];
 for await (const file of glob('**/*.html', { cwd: dist })) pages.push(file);
-assert.ok(pages.length >= 6, 'Run pnpm build before pnpm test');
+assert.ok(pages.length >= 6, 'Run bun run build before bun run test');
 
 test('indexable pages have canonical URLs, reciprocal locale links and social images', async () => {
   const canonicals = [];

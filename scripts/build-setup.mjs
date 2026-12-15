@@ -26,7 +26,7 @@ export function parseArgs(args) {
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
     if (!["--payload", "--sha256", "--output"].includes(args[i]) || !args[i + 1] || args[i + 1].startsWith("--")) {
-      throw new Error("Usage: pnpm setup:package --payload <NSIS.exe> --sha256 <hash> --output <Setup.exe>");
+      throw new Error("Usage: bun run setup:package --payload <NSIS.exe> --sha256 <hash> --output <Setup.exe>");
     }
     if (options[args[i]]) throw new Error("Duplicate argument");
     options[args[i]] = args[i + 1];
@@ -45,9 +45,8 @@ function main() {
   if (payload === output || existsSync(output)) throw new Error("Output must be a new file, separate from the NSIS payload");
   const { version } = JSON.parse(readFileSync(join(root, "desktop/package.json"), "utf8"));
   validatePayload(payload, version, args["--sha256"]);
-  const pnpm = process.env.npm_execpath;
-  if (!pnpm) throw new Error("Run through pnpm setup:package");
-  execFileSync(process.execPath, [pnpm, "setup:build"], { cwd: join(root, "desktop"), stdio: "inherit" });
+  const runner = process.versions.bun ? process.execPath : "bun";
+  execFileSync(runner, ["run", "setup:build"], { cwd: join(root, "desktop"), stdio: "inherit" });
   const native = join(root, "desktop/setup/src-tauri");
   // Isolate setup artifacts from any caller's application/GPU target directory.
   const target = join(native, "target");

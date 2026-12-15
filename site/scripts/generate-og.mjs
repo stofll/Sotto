@@ -2,11 +2,11 @@
  * Renders the social preview images, one per locale, into public/og/.
  *
  * The copy comes from the dictionaries (Node strips the TypeScript types on
- * import), so a changed headline only needs `pnpm og` to reach the card. Text
+ * import), so a changed headline only needs `bun run og` to reach the card. Text
  * is drawn as outlines with fontkit: sharp rasterizes SVG with whatever fonts
  * the system has, and the site's own faces are not among them.
  *
- * Run with `pnpm og` after changing the headline, the palette or the wordmark.
+ * Run with `bun run og` after changing the headline, the palette or the wordmark.
  */
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

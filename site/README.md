@@ -2,29 +2,29 @@
 
 The landing page for [Sotto](https://github.com/stofll/Sotto), built with Astro and served as static HTML.
 
-It lives in this repository but installs separately: `site/` has its own `pnpm-lock.yaml` and is **not** a member of the `desktop/` workspace. Changing the landing page cannot touch the app's dependency graph, and a copy edit does not run the three-OS build matrix: `ui-tests.yml` ignores `site/**` outright, while `rust-ci.yml` filters per job. The difference matters, because every required status check on `main` lives in `rust-ci.yml` — a workflow that never starts reports no contexts at all, and a site-only pull request would wait on them forever, whereas a job skipped by `if:` counts as passed.
+It lives in this repository but installs separately: `site/` has its own `bun.lock` and is **not** a member of the `desktop/` workspace. Changing the landing page cannot touch the app's dependency graph, and a copy edit does not run the three-OS build matrix: `ui-tests.yml` ignores `site/**` outright, while `rust-ci.yml` filters per job. The difference matters, because every required status check on `main` lives in `rust-ci.yml` — a workflow that never starts reports no contexts at all, and a site-only pull request would wait on them forever, whereas a job skipped by `if:` counts as passed.
 
 ## Commands
 
 ```bash
-pnpm install     # from this directory
-pnpm dev         # http://localhost:4321
-pnpm build       # static output in dist/
-pnpm typecheck   # astro check
-pnpm test        # after pnpm build: native catalog and generated search metadata
-pnpm brand       # re-copy the icon from the desktop app
-pnpm og          # regenerate the social preview images, one per locale
+bun install --frozen-lockfile
+bun run dev         # http://localhost:4321
+bun run build       # static output in dist/
+bun run typecheck   # astro check
+bun run test        # after bun run build: native catalog and generated search metadata
+bun run brand       # re-copy the icon from the desktop app
+bun run og          # regenerate the social preview images, one per locale
 ```
 
 ## Layout
 
 `src/data/product.ts` holds facts that are not translated: links, model names, download sizes. Verify languages and sizes against [`desktop/src-tauri/src/model.rs`](../desktop/src-tauri/src/model.rs), which controls the actual downloads; [`docs/models.md`](../docs/models.md) explains the families. Whisper sizes use decimal MB/GB rounded from the shipped artifact, including quantization. The catalog tests detect drift from the native manifest.
 
-`src/i18n/` holds everything a translator touches. `types.ts` is the contract: adding a string there makes `pnpm typecheck` fail for any locale that has not translated it yet, which is what keeps English and Russian from drifting apart. Russian terminology follows [`README.ru.md`](../README.ru.md) — «диктовка», «распознавание», «оверлей», «горячая клавиша».
+`src/i18n/` holds everything a translator touches. `types.ts` is the contract: adding a string there makes `bun run typecheck` fail for any locale that has not translated it yet, which is what keeps English and Russian from drifting apart. Russian terminology follows [`README.ru.md`](../README.ru.md) — «диктовка», «распознавание», «оверлей», «горячая клавиша».
 
 ## Brand and colour
 
-`desktop/src-tauri/icons/icon-source-1024.png` is the only source of truth for the mark. `pnpm brand` copies the plated icon out of it twice: a 96 px PNG for the favicon and the social images, and a 56 px WebP for the header and the download dialog. Do not hand-place another copy: the site once drifted onto the previous icon exactly that way.
+`desktop/src-tauri/icons/icon-source-1024.png` is the only source of truth for the mark. `bun run brand` copies the plated icon out of it twice: a 96 px PNG for the favicon and the social images, and a 56 px WebP for the header and the download dialog. Do not hand-place another copy: the site once drifted onto the previous icon exactly that way.
 
 The palette is called Quiet: cool paper, ink and one pen blue by day, cool graphite with the same blue at night, with three steps each for backgrounds, text and borders in `src/styles/base.css`. Each token names its light and dark value once with `light-dark()`. It is chosen to sit apart from the orange-on-black look of developer tools, and its grey matches the overlay's default Graphite preset and the graphite icon. One hue, `--accent`, is kept for the download buttons, the second line of the headline, live state (the caret, the paste and progress) and the current step in the cleanup pipeline. The cleanup marks tell their steps apart by shape rather than by colour. Links in running text are underlined rather than coloured. Text colours clear WCAG AA against the page, the cards and the raised surface in both themes. On the dark page the button blue is too dim to read as text, so text and marks use `--accent-text`, which equals `--accent` by day.
 
@@ -32,7 +32,7 @@ The theme follows the system until the reader picks the other one with the switc
 
 The overlay is the app's own, in its own colours rather than the site's tokens: the hero loads it from `desktop/src/overlay/`, and the stand-in pill that precedes it is drawn in the Graphite preset of `overlayPalette.ts`. The messenger on the hero's desktop draws another app, so its greys are its own.
 
-The hero's desktop and the features stage share one wallpaper: misty hills in `src/assets/wallpaper/`, drawn by `scripts/wallpaper.html` rather than photographed, so it carries no licence and matches the palette. To redraw it, open that file in a browser, call `draw(2400, 1500, 4242)`, save the PNG and encode it to WebP at 2400 and 1200 pixels wide with quality 78. `pnpm og` reuses the large file for the social images.
+The hero's desktop and the features stage share one wallpaper: misty hills in `src/assets/wallpaper/`, drawn by `scripts/wallpaper.html` rather than photographed, so it carries no licence and matches the palette. To redraw it, open that file in a browser, call `draw(2400, 1500, 4242)`, save the PNG and encode it to WebP at 2400 and 1200 pixels wide with quality 78. `bun run og` reuses the large file for the social images.
 
 ## Download buttons
 
@@ -40,7 +40,7 @@ The hero's desktop and the features stage share one wallpaper: misty hills in `s
 
 ## Type
 
-One self-hosted family, Golos Text, sets headings and running text from one variable file per subset; headings differ by weight and tracking rather than by a second face. Labels use the system's monospace face, which costs nothing to load. Only the Latin and Cyrillic subsets are loaded. `Base.astro` preloads the Latin file on every page, since spaces, digits and product names come from it, and the Cyrillic one on Russian pages. `pnpm og` draws the social images from the static 400 and 600 cuts of the same family, because fontkit cannot instance a variable WOFF2.
+One self-hosted family, Golos Text, sets headings and running text from one variable file per subset; headings differ by weight and tracking rather than by a second face. Labels use the system's monospace face, which costs nothing to load. Only the Latin and Cyrillic subsets are loaded. `Base.astro` preloads the Latin file on every page, since spaces, digits and product names come from it, and the Cyrillic one on Russian pages. `bun run og` draws the social images from the static 400 and 600 cuts of the same family, because fontkit cannot instance a variable WOFF2.
 
 Sizes are in rem and the root size is never pinned, so a reader who has enlarged their browser default gets a larger page. Page copy has a floor of 12px and labels a floor of 11px.
 
@@ -66,7 +66,7 @@ Every window shows something the app actually does, drawn from the app's own nam
 
 The model section introduces four examples; the full catalog and its filters live in a native disclosure that also works without JavaScript. Privacy details live on the dedicated localized page, linked from the header and footer, with a short answer in the FAQ.
 
-For the demonstrations, the app band, keyboard, model filtering, responsive layout and no-JavaScript regression checks, start `pnpm dev` or `pnpm preview`, set `SOTTO_SITE_URL` to its loopback URL, and run `uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium` from the repository root. Set `SOTTO_SITE_CHECKS_DIR` to a temporary directory for visual review captures. These checks cover both locales, system appearances, phone and desktop widths, and normal and reduced motion. The captures cover both themes.
+For the demonstrations, the app band, keyboard, model filtering, responsive layout and no-JavaScript regression checks, start `bun run dev` or `bun run preview`, set `SOTTO_SITE_URL` to its loopback URL, and run `uv run --locked --project tests/ui pytest tests/ui/test_site_browser.py --browser chromium` from the repository root. Set `SOTTO_SITE_CHECKS_DIR` to a temporary directory for visual review captures. These checks cover both locales, system appearances, phone and desktop widths, and normal and reduced motion. The captures cover both themes.
 
 `src/components/` renders the markup. Sections read their strings through `translationsFor(Astro.currentLocale)` rather than receiving them as props.
 
@@ -90,11 +90,11 @@ The digits fade up in sequence over a third of a second. The reduced-motion bloc
 
 ## Search and AI assistants
 
-The landing page's `<title>` and description carry the search terms, while the social card keeps the headline. Each locale gets its own social image from `pnpm og`, which draws the dictionary's headline with the site's fonts.
+The landing page's `<title>` and description carry the search terms, while the social card keeps the headline. Each locale gets its own social image from `bun run og`, which draws the dictionary's headline with the site's fonts.
 
 The FAQ section answers questions people ask before installing, with stable links to individual answers. Structured data connects the website, localized pages, app and FAQ; it describes actual content without promising rich results. `/llms.txt` and `/ru/llms.txt` provide optional text summaries from the same dictionaries and model catalog, with links back to the answers and documentation.
 
-See [Search and agent discovery](SEARCH.md) for indexing checks, the Cloudflare and webmaster-console setup, measurement, and content priorities. `pnpm test` after a build checks both locales, canonical and alternate links, sitemap membership, social assets, FAQ parity, and the summaries. The site workflow also runs these checks when the native model manifest changes.
+See [Search and agent discovery](SEARCH.md) for indexing checks, the Cloudflare and webmaster-console setup, measurement, and content priorities. `bun run test` after a build checks both locales, canonical and alternate links, sitemap membership, social assets, FAQ parity, and the summaries. The site workflow also runs these checks when the native model manifest changes.
 
 ## Hosting
 
@@ -110,7 +110,7 @@ The deploy job looks up the latest stable release with the workflow's read-only 
 
 These live in the Cloudflare and GitHub dashboards, not in this repository.
 
-1. Create the Worker once — `pnpm dlx wrangler@4.134.0 deploy` from `site/`, or let the first CI run create it.
+1. Create the Worker once — `bun x wrangler@4.134.0 deploy` from `site/`, or let the first CI run create it.
 2. Attach the domain: **Workers & Pages → sotto-site → Settings → Domains & Routes → Add custom domain**. Cloudflare issues the certificate and writes the DNS record itself. `.today` is not in the HSTS preload list, so turn on **SSL/TLS → Edge Certificates → Always Use HTTPS**: without it a first visit over plain HTTP is served as-is, before the `Strict-Transport-Security` header from `_headers` has taken effect.
 3. Add `www` as a second custom domain, then redirect it: **Rules → Redirect Rules**, hostname equals `www.sotto.today`, 301 to `https://sotto.today` with the path preserved. `_redirects` cannot do this — it has no notion of hostnames — so the rule has to live at the zone level.
 4. Create a scoped API token — **My Profile → API Tokens**, template *Edit Cloudflare Workers*, restricted to this account and zone — and store it as the `CLOUDFLARE_API_TOKEN` repository secret, with the account ID as `CLOUDFLARE_ACCOUNT_ID`. Both are read by the `production` environment, which is where the branch protection belongs.

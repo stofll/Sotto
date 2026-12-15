@@ -12,10 +12,10 @@ On a fresh installation the default is the current user's Local AppData folder f
 
 ## Development and preview
 
-Install frontend dependencies using the pinned Node and pnpm versions in [Development](development.md). From desktop/:
+Install frontend dependencies using the pinned Node and Bun versions in [Development](development.md). From desktop/:
 
 ```powershell
-pnpm setup:dev
+bun run setup:dev
 ```
 
 Open the loopback address printed by Vite. Browser mode is explicitly marked as a preview and never executes installation commands. The Install button simulates progress; ?demo=error exercises its error screen.
@@ -23,7 +23,7 @@ Open the loopback address printed by Vite. Browser mode is explicitly marked as 
 For the native preview, stop the separate setup:dev server first, then run:
 
 ```powershell
-pnpm setup:native
+bun run setup:native
 ```
 
 A debug build without an embedded NSIS package is also a preview. A packaged executable can be opened with --preview to inspect its UI without installing or launching Sotto. The setup has its own application identifier, com.sotto.setup; WebView cache is separate from com.sotto.app. No Sotto config, history, recordings or models are opened by preview mode.
@@ -35,7 +35,7 @@ First build the normal Windows NSIS package through the existing [release wrappe
 ```powershell
 $payload = (Resolve-Path 'D:/sotto-build/release/bundle/nsis/Sotto_0.1.3_x64-setup.exe').Path
 $digest = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
-pnpm setup:package --payload $payload --sha256 $digest --output 'D:/sotto-build/Sotto_0.1.3_x64-setup-ui.exe'
+bun run setup:package --payload $payload --sha256 $digest --output 'D:/sotto-build/Sotto_0.1.3_x64-setup-ui.exe'
 ```
 
 The build rejects a version/architecture filename mismatch, an invalid digest, a non-executable payload, an existing output file and a payload without the SottoSetupOptionsV1 capability marker. Rebuild NSIS from current source before packaging this shell: previously published packages cannot honor the independent shortcut choices. For a downloaded release, use the published digest rather than treating a freshly computed digest as authenticity verification. The setup version is read from desktop/package.json; there is no second release version to bump.
@@ -62,10 +62,10 @@ For now, uninstalling continues through Windows Installed apps and the existing 
 
 ```powershell
 # From desktop/
-pnpm setup:build
-pnpm setup:check
-pnpm i18n:check
-pnpm test
+bun run setup:build
+bun run setup:check
+bun run i18n:check
+bun run test
 
 # From desktop/setup/src-tauri/
 cargo fmt --all -- --check

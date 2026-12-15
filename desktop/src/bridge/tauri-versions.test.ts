@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import frontendLock from "../../pnpm-lock.yaml?raw";
+import frontendLock from "../../bun.lock?raw";
 import applicationLock from "../../src-tauri/Cargo.lock?raw";
 import setupLock from "../../setup/src-tauri/Cargo.lock?raw";
 
 function frontendVersion(name: string): string {
-  const entry = frontendLock.split(`      '${name}':`)[1];
-  const version = entry?.match(/\n        version: (\d+\.\d+\.\d+)/)?.[1];
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const version = frontendLock.match(
+    new RegExp(`"${escaped}":\\s*\\["${escaped}@(\\d+\\.\\d+\\.\\d+)"`),
+  )?.[1];
   if (!version) throw new Error(`Missing locked frontend dependency: ${name}`);
   return version;
 }

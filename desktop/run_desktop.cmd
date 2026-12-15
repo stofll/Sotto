@@ -8,7 +8,7 @@ REM
 REM Prerequisites (one-time):
 REM   1. Rust:       winget install Rustlang.Rustup   (or https://rustup.rs)
 REM   2. Node.js:    winget install OpenJS.NodeJS.LTS
-REM   3. pnpm:       npm install -g pnpm
+REM   3. Bun:        use the version in .bun-version
 REM   4. CMake:      required by whisper-rs-sys build script
 REM   5. LLVM:       required by bindgen (set LIBCLANG_PATH)
 REM   6. MSVC:       Visual Studio Build Tools 2022
@@ -32,9 +32,9 @@ echo [1/2] Verifying frontend deps...
 cd /d "%DESKTOP_DIR%"
 if not exist node_modules (
     echo    Installing frontend deps...
-    pnpm install
-    if %errorlevel% neq 0 (
-        echo ERROR: pnpm install failed
+    bun install --frozen-lockfile
+    if errorlevel 1 (
+        echo ERROR: bun install --frozen-lockfile failed
         exit /b 1
     )
 )
@@ -48,7 +48,7 @@ echo    Press Ctrl+C in this terminal to stop.
 echo.
 
 set RUST_LOG=info
-pnpm tauri dev
+bun run tauri dev
 
 if %errorlevel% neq 0 (
     echo.
@@ -56,11 +56,11 @@ if %errorlevel% neq 0 (
     echo Troubleshooting:
     echo   1. Rust installed?    rustc --version
     echo   2. Cargo available?   cargo --version
-    echo   3. Tauri CLI?         pnpm tauri --version
+    echo   3. Tauri CLI?         bun run tauri --version
     echo   4. WebView2?          winget install Microsoft.EdgeWebView2Runtime
     echo   5. CMake + LLVM on PATH ^(whisper-rs-sys / bindgen^)?
     echo.
-    echo For first-build issues, try: cargo clean ^&^& pnpm tauri dev
+    echo For first-build issues, try: cargo clean ^&^& bun run tauri dev
 )
 
 cd /d "%PROJECT_ROOT%"
