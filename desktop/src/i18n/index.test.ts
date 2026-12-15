@@ -41,5 +41,7 @@ describe("interface locale", () => {
     expect(document.documentElement.lang).toBe("pt-BR");
     expect(t("Подготовить кэш")).toBe("Preparar cache");
     expect(t("Замены и шаблоны")).toBe("Substituições e modelos de texto");
+    expect(t("фраза-триггер (варианты через |)")).toBe("frase de ativação (variantes separadas por |)");
+    expect(t("Многострочный текст шаблона (переносы строк и отступы сохраняются)")).toBe("Texto do modelo com várias linhas (quebras e recuos são preservados)");
   });
 });
