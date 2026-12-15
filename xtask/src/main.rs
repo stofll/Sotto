@@ -627,7 +627,8 @@ mod tests {
         let cli = desktop.join("node_modules/@tauri-apps/cli");
         fs::create_dir_all(&cli).unwrap();
         fs::create_dir(desktop.join("src-tauri")).unwrap();
-        fs::create_dir(&scripts).unwrap();
+        fs::create_dir_all(scripts.join("runtime")).unwrap();
+        fs::write(scripts.join("runtime/test.dll"), "fixture").unwrap();
         fs::copy(
             repo_root().unwrap().join("desktop/package.json"),
             desktop.join("package.json"),
@@ -651,11 +652,14 @@ mod tests {
         fs::write(
             cli.join("tauri.js"),
             r#"const assert = require("node:assert/strict");
-            assert.equal(process.env.SHERPA_ONNX_LIB_DIR, require("node:path").resolve("../scripts/runtime"));
+            const fs = require("node:fs");
+            // Windows may expose the same directory through its long name or 8.3 alias.
+            const dll = require("node:path").join(process.env.SHERPA_ONNX_LIB_DIR, "test.dll");
+            assert.equal(fs.readFileSync(dll, "utf8"), "fixture");
             const target = "x86_64-pc-windows-msvc";
             assert.equal(process.env.CARGO_BUILD_TARGET, target);
             assert.deepEqual(process.argv.slice(2), ["build", "--target", target, "--", "--locked"]);
-            require("node:fs").writeFileSync("cli-ran", "ok");"#,
+            fs.writeFileSync("cli-ran", "ok");"#,
         )
         .unwrap();
         let result = run_tauri(
