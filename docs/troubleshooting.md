@@ -74,6 +74,8 @@ Include the OS, architecture, app version, selected model, and whether the failu
 
 Cloud STT and LLM formatting are opt-in. Verify the selected provider, endpoint, model, and key in the Integrations settings, then retry with local processing to separate provider failures from the local pipeline.
 
+For Gemini transcription, Sotto limits the [inline audio request](https://ai.google.dev/gemini-api/docs/audio) to 20 MB, including the Base64-encoded WAV, model name and language settings. This fits about 7 minutes 49 seconds of 16 kHz mono audio. Sotto rejects larger requests before sending them. Split a longer recording or use local transcription. Sotto does not upload it to the Files API.
+
 If a check rejects an LLM answer, History → Details → LLM shows the saved answer with a warning and a copy button. The main transcript keeps the accepted text; open **LLM variant** and choose **Replace text** to accept the rejected answer manually. File transcription also shows saved rejected answers under Details → LLM.
 
 The LLM timeout in the Integrations settings is the whole budget for one dictation, including retries and the pause between them, not the limit for a single attempt. When it runs out, the transcription is delivered without cloud formatting rather than held back.

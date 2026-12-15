@@ -41,9 +41,8 @@ const MAX_ERROR_CODE_CHARS: usize = 48;
 const ELEVENLABS_BASE_URL: &str = "https://api.elevenlabs.io/v1";
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const AZURE_SPEECH_API_VERSION: &str = "2025-10-15";
-/// Gemini accepts inline audio only in a request under 20 MB, about seven
-/// minutes of 16 kHz WAV once base64-encoded. Longer audio would have to go
-/// through the Files API, which keeps the upload on Google's side for two days.
+/// The inline audio limit applies to the whole JSON request, including Base64.
+/// https://ai.google.dev/gemini-api/docs/audio
 const GEMINI_INLINE_LIMIT_BYTES: usize = 20_000_000;
 
 /// Which API the request speaks. Chosen from the profile's provider id by
@@ -459,15 +458,6 @@ fn build_upload(req: &CloudSttRequest, language: Option<&str>) -> Result<Upload,
             )
         }
         CloudSttProvider::Gemini => {
-            // Sized from the sample count, so a long file is refused before
-            // it is encoded at all.
-            let wav_len = req.audio.len().saturating_mul(2).saturating_add(44);
-            if wav_len.div_ceil(3).saturating_mul(4) > GEMINI_INLINE_LIMIT_BYTES {
-                return Err(
-                    "cloud STT audio exceeds the Gemini inline limit (about 7 minutes)".to_string(),
-                );
-            }
-            let wav = audio_to_wav_bytes(&req.audio);
             let mut body = json!({
                 "model": req.model,
                 // Interactions are kept on Google's side by default; a
@@ -476,20 +466,36 @@ fn build_upload(req: &CloudSttRequest, language: Option<&str>) -> Result<Upload,
                 "input": [{
                     "type": "audio",
                     "mime_type": "audio/wav",
-                    "data": base64::engine::general_purpose::STANDARD.encode(&wav),
+                    "data": "",
                 }],
             });
             if let Some(language) = language {
                 body["generation_config"] =
                     json!({ "transcription_config": { "language_codes": [language] } });
             }
-            let body = body.to_string().into_bytes();
+            // Base64 needs no JSON escaping. Measure the envelope with an empty
+            // data string so even an oversized file needs no WAV allocation.
+            let wav_len = req.audio.len().saturating_mul(2).saturating_add(44);
+            let encoded = wav_len.div_ceil(3).saturating_mul(4);
+            let length = body.to_string().len().saturating_add(encoded);
+            if length > GEMINI_INLINE_LIMIT_BYTES {
+                return Err(
+                    "cloud STT request exceeds the Gemini inline limit (20 MB including metadata)"
+                        .to_string(),
+                );
+            }
+            body["input"][0]["data"] = Value::String(
+                base64::engine::general_purpose::STANDARD.encode(audio_to_wav_bytes(&req.audio)),
+            );
+            let mut bytes = Vec::with_capacity(length);
+            serde_json::to_writer(&mut bytes, &body).map_err(|error| error.to_string())?;
+            debug_assert_eq!(bytes.len(), length);
             Ok(Upload {
                 url: format!("{base}/interactions"),
                 auth: ("x-goog-api-key", req.api_key.clone()),
                 content_type: "application/json".to_string(),
-                content_length: body.len(),
-                body: body.into(),
+                content_length: bytes.len(),
+                body: bytes.into(),
             })
         }
     }
@@ -1001,28 +1007,33 @@ mod tests {
     }
 
     #[test]
-    fn gemini_refuses_audio_past_the_inline_limit_before_sending() {
-        let req = CloudSttRequest {
+    fn gemini_limits_the_complete_inline_request_including_model_and_language() {
+        let mut req = CloudSttRequest {
             provider: CloudSttProvider::Gemini,
             base_url: GEMINI_BASE_URL.into(),
             api_key: "k".into(),
             model: "gemini-3.5-transcribe".into(),
             language: None,
-            // Eight minutes of 16 kHz audio.
-            audio: Arc::new(vec![0.0; 16_000 * 60 * 8]),
+            // The default model leaves room for 7,499,937 samples after WAV and Base64 padding.
+            audio: Arc::new(vec![0.0; 7_499_937]),
             timeout_seconds: 5,
         };
-        let error = build_upload(&req, None).err().unwrap();
-        assert!(error.contains("inline limit"), "{error}");
-        let upload = build_upload(
-            &CloudSttRequest {
-                audio: Arc::new(vec![0.0; 16_000 * 60 * 7]),
-                ..req
-            },
-            None,
-        )
-        .ok()
-        .unwrap();
-        assert!(upload.content_length < GEMINI_INLINE_LIMIT_BYTES);
+        let upload = build_upload(&req, None).unwrap();
+        assert_eq!(
+            upload.body.as_bytes().unwrap().len(),
+            GEMINI_INLINE_LIMIT_BYTES
+        );
+        drop(upload);
+        let check_limit =
+            |request: &CloudSttRequest, language| match build_upload(request, language) {
+                Err(error) => assert!(error.contains("inline limit"), "{error}"),
+                Ok(upload) => panic!("accepted {} bytes", upload.content_length),
+            };
+        check_limit(&req, Some("ru"));
+        req.model.push('x');
+        check_limit(&req, None);
+        req.model.pop();
+        Arc::make_mut(&mut req.audio).push(0.0);
+        check_limit(&req, None);
     }
 }

@@ -482,6 +482,26 @@ async fn gemini_sends_the_audio_inline_and_unstored() {
 }
 
 #[tokio::test]
+async fn gemini_counts_the_language_settings_in_the_sent_body() {
+    let (base_url, captured) = spawn_mock(
+        "HTTP/1.1 200 OK",
+        r#"{"steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}]}"#,
+    );
+    let mut request = request_for(CloudSttProvider::Gemini, base_url, "gemini-3.5-transcribe");
+    request.language = Some("ru".into());
+    transcribe(request).await.unwrap();
+    let cap = captured.lock().unwrap();
+    let length: usize = cap.header("content-length").unwrap().parse().unwrap();
+    assert_eq!(length, cap.body.len());
+    let body: serde_json::Value = serde_json::from_slice(&cap.body).unwrap();
+    assert_eq!(body["store"], false);
+    assert_eq!(
+        body["generation_config"]["transcription_config"]["language_codes"],
+        serde_json::json!(["ru"])
+    );
+}
+
+#[tokio::test]
 async fn a_response_without_the_adapters_transcript_is_malformed() {
     // An OpenAI-shaped answer from an Azure endpoint is not a transcript.
     let (base_url, _) = spawn_mock("HTTP/1.1 200 OK", r#"{"text":"hi"}"#);
