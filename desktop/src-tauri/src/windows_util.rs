@@ -127,15 +127,21 @@ pub fn clear_captured_hwnd() {
     *crate::mutex_recover::lock(&CAPTURED) = None;
 }
 
+fn validate_paste_target(hwnd: HWND) -> Result<(), String> {
+    // SAFETY: IsWindow checks an opaque handle without changing focus.
+    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
+        return Err("paste target no longer exists".into());
+    }
+    Ok(())
+}
+
 /// Restore the dictation target without injecting Alt, which activates menu
 /// access keys in editors such as Notepad. Refuse to paste into another app
 /// when Windows denies the foreground request. Returns whether focus changed.
 fn force_focus(hwnd: HWND) -> Result<bool, String> {
+    validate_paste_target(hwnd)?;
     // SAFETY: Win32 validates these opaque handles; no pointers are dereferenced.
     unsafe {
-        if hwnd == 0 || IsWindow(hwnd) == 0 {
-            return Err("paste target no longer exists".into());
-        }
         if GetForegroundWindow() == hwnd {
             return Ok(false);
         }
@@ -364,16 +370,17 @@ pub fn send_wm_paste(hwnd: HWND) -> Result<(), String> {
     Ok(())
 }
 
-/// Length in `u16` units of the text stored in a `CF_UNICODETEXT`
-/// buffer, or `None` if `buf` holds no NUL terminator at all.
-///
-/// `buf` is the whole allocation as reported by `GlobalSize`, so the
-/// terminator may sit anywhere inside it — including the last slot, or
-/// not at all when the writing process got the format wrong. Split out
-/// from `clipboard_contains` because that function needs a real
-/// clipboard and cannot run in CI; this part can.
-fn text_len_until_nul(buf: &[u16]) -> Option<usize> {
-    buf.iter().position(|&unit| unit == 0)
+/// Decode only complete UTF-16 units through the first terminator. GlobalSize
+/// can include trailing padding, or a foreign block can be missing its NUL.
+fn clipboard_text_matches(bytes: &[u8], expected: &str) -> bool {
+    let (units, _) = bytes.as_chunks::<2>();
+    let Some(end) = units.iter().position(|pair| *pair == [0, 0]) else {
+        return false;
+    };
+    let text = units[..end].iter().copied().map(u16::from_le_bytes);
+    char::decode_utf16(text)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .eq(expected.chars())
 }
 
 /// Read the current clipboard text and compare it to `expected`.
@@ -400,50 +407,23 @@ pub fn clipboard_contains(expected: &str) -> bool {
     // on the way out; the handle is only used while it is open and locked,
     // and the one raw read is bounded by `GlobalSize` (see below).
     unsafe {
-        // windows-sys 0.52: `OpenClipboard(hwnd: HWND) -> BOOL`. The
-        // documented failure sentinel is a zero return — `.is_err()` is
-        // invalid here because `BOOL = i32` (not `Result`). Passing a
-        // null HWND lets any process open the clipboard.
+        // A null owner is sufficient for readback.
         if OpenClipboard(0) == 0 {
             return false;
         }
         let result = match GetClipboardData(CF_UNICODETEXT) {
             0 => false,
             handle => {
-                // `GetClipboardData` returns `HANDLE (= isize)`; `GlobalLock`
-                // expects `HGLOBAL (= *mut c_void)`. The underlying handle
-                // is the same — explicit cast.
+                // CF_UNICODETEXT is a global memory block.
                 let hg = handle as HGLOBAL;
-                let ptr = GlobalLock(hg) as *const u16;
+                let ptr = GlobalLock(hg) as *const u8;
                 if ptr.is_null() {
                     false
                 } else {
-                    // Bound the read by the allocation instead of scanning
-                    // for the first NUL: the buffer is written by an
-                    // arbitrary foreign process (commonly a clipboard
-                    // manager), so a missing terminator would otherwise walk
-                    // off the end of someone else's memory. `GlobalSize`
-                    // returns the block size in bytes; `CF_UNICODETEXT` is
-                    // UTF-16, hence `/ 2` for the unit count. A 0 here means
-                    // an error: an empty clipboard string is still a lone
-                    // terminator, so a real block is never shorter than one
-                    // unit. Either way there is nothing to compare.
-                    let units = GlobalSize(hg) / 2;
-                    let matched = if units == 0 {
-                        false
-                    } else {
-                        // SAFETY: `ptr` is the locked start of a block of at
-                        // least `units * 2` bytes, so `units` u16s are in
-                        // bounds. The clipboard stays open (and the handle
-                        // locked) for the whole lifetime of `buf`.
-                        let buf = std::slice::from_raw_parts(ptr, units);
-                        match text_len_until_nul(buf) {
-                            Some(len) => String::from_utf16_lossy(&buf[..len]) == expected,
-                            // No terminator inside the allocation: treat the
-                            // contents as not ours rather than reading on.
-                            None => false,
-                        }
-                    };
+                    // SAFETY: GlobalSize reports the locked allocation in bytes.
+                    // Keep the entire view inside the lock, including the comparison.
+                    let bytes = std::slice::from_raw_parts(ptr, GlobalSize(hg));
+                    let matched = clipboard_text_matches(bytes, expected);
                     // Balance the GlobalLock. The lock count is per-handle
                     // and persists after CloseClipboard, so skipping this
                     // leaks a lock on every single readback.
@@ -472,8 +452,12 @@ mod tests {
 
     #[test]
     fn focus_restoration_rejects_null_and_non_window_handles() {
+        // SAFETY: only query the desktop handle, never try to focus it.
+        let desktop = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+        assert!(validate_paste_target(desktop).is_ok());
         // HWND_MESSAGE is a special parent value, never a focusable window.
         for handle in [0, windows_sys::Win32::UI::WindowsAndMessaging::HWND_MESSAGE] {
+            assert!(validate_paste_target(handle).is_err());
             assert!(force_focus(handle).is_err());
         }
     }
@@ -568,54 +552,28 @@ mod tests {
         let _also_typed: VIRTUAL_KEY = VK_SHIFT;
     }
 
-    /// A well-formed `CF_UNICODETEXT` block: the terminator sits before
-    /// the end of the allocation (Windows rounds block sizes up), and only
-    /// the text in front of it belongs to the clipboard contents.
     #[test]
-    fn text_len_stops_at_the_terminator() {
-        let buf: Vec<u16> = "hi\0\0\0".encode_utf16().collect();
-        assert_eq!(text_len_until_nul(&buf), Some(2));
+    fn readback_requires_a_terminator_and_an_exact_text_match() {
+        let expected = "caf\u{e9}\r\n\u{1f642}";
+        let mut bytes: Vec<_> = expected.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(!clipboard_text_matches(&bytes, expected));
+        bytes.push(0);
+        assert!(!clipboard_text_matches(&bytes, expected));
+        bytes.push(0);
+        assert!(clipboard_text_matches(&bytes, expected));
+        bytes.extend([1, 0, 0, 0]);
+        assert!(clipboard_text_matches(&bytes, expected));
+        assert!(!clipboard_text_matches(&bytes, "caf\u{e9}"));
+        assert!(!clipboard_text_matches(&bytes, "caf\u{e9}\n\u{1f642}"));
+        assert!(!clipboard_text_matches(&bytes, &format!("{expected}!")));
     }
 
-    /// An empty clipboard string is a lone terminator — length 0, not
-    /// "no terminator".
     #[test]
-    fn text_len_of_an_empty_string_is_zero() {
-        assert_eq!(text_len_until_nul(&[0]), Some(0));
-    }
-
-    /// The terminator may legitimately be the very last unit of the
-    /// block. Off-by-one here would report the buffer as unterminated and
-    /// discard a valid readback.
-    #[test]
-    fn text_len_accepts_a_terminator_in_the_last_slot() {
-        let buf: Vec<u16> = "abc\0".encode_utf16().collect();
-        assert_eq!(text_len_until_nul(&buf), Some(3));
-    }
-
-    /// The case the bound exists for: a foreign process wrote text with
-    /// no terminator inside the block. Reading on would leave the
-    /// allocation, so the answer is "no length", and the caller reports
-    /// a mismatch.
-    #[test]
-    fn text_len_is_none_without_a_terminator() {
-        let buf: Vec<u16> = "abc".encode_utf16().collect();
-        assert_eq!(text_len_until_nul(&buf), None);
-    }
-
-    /// A zero-length block has nothing to scan — also "no length".
-    #[test]
-    fn text_len_of_an_empty_buffer_is_none() {
-        assert_eq!(text_len_until_nul(&[]), None);
-    }
-
-    /// `clipboard_contains` is the success-signal after a paste attempt.
-    /// It must not panic on an empty/closed clipboard — return `false`
-    /// gracefully. Hard to assert "no panic" except by running it.
-    #[test]
-    fn clipboard_contains_does_not_panic_when_clipboard_unavailable() {
-        // In a test environment the clipboard may or may not be openable;
-        // either path must be non-panicking.
-        let _ = clipboard_contains("anything");
+    fn readback_distinguishes_empty_text_from_an_unreadable_block() {
+        assert!(!clipboard_text_matches(&[], ""));
+        assert!(!clipboard_text_matches(&[0], ""));
+        assert!(clipboard_text_matches(&[0, 0], ""));
+        assert!(!clipboard_text_matches(&[0, 0], "x"));
+        assert!(clipboard_text_matches(&[0, 0xd8, 0, 0], "\u{fffd}"));
     }
 }

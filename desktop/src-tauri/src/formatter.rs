@@ -6568,6 +6568,11 @@ mod custom_words_tests {
         assert_eq!(correct(&terms, "микрофкоп"), "микроскоп");
         assert_eq!(correct(&terms, "микрофкот"), "микрофкот");
         assert_eq!(correct(&terms[..1], "микрофкот"), "микроскоп");
+        // A Cyrillic rival must not suppress a requested Latin transliteration.
+        assert_eq!(
+            correct(&["Microscope", "микрофлора"], "микрофкот"),
+            "Microscope"
+        );
     }
 
     #[test]

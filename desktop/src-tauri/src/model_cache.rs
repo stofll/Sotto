@@ -262,12 +262,16 @@ mod native {
             .then_some(stored)
         }
 
+        fn has_interrupted_export(&self, preparation_id: Option<u32>) -> bool {
+            preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists()
+        }
+
         pub(super) fn info(&self) -> Option<CacheInfo> {
             let size = self.source.expected_bytes;
             let preparation_id = crate::mutex_recover::lock(&ACTIVE)
                 .get(self.entry.public_id)
                 .and_then(Operation::preparation_id);
-            if preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists() {
+            if self.has_interrupted_export(preparation_id) {
                 if let Ok(_guard) = Reservation::claim(self.entry, Operation::Removing) {
                     self.reclaim_interrupted();
                 }
@@ -573,7 +577,9 @@ mod native {
             let dir = cache.graph.parent().unwrap();
             fs::create_dir(dir).unwrap();
             let interrupted = dir.join(STAGING_NAME);
+            assert!(!cache.has_interrupted_export(None));
             fs::write(&interrupted, b"unfinished").unwrap();
+            assert!(!cache.has_interrupted_export(Some(1)));
             let keep = [
                 "model.onnx",
                 "own.ort",

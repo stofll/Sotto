@@ -362,6 +362,11 @@ fn free_space_verdict(
     })
 }
 
+#[cfg(any(windows, test))]
+fn windows_file_size(high: u32, low: u32) -> u64 {
+    (u64::from(high) << 32) | u64::from(low)
+}
+
 /// How many bytes of `*.part` are usable for a resume. `0` — start over.
 ///
 /// A file no shorter than expected is not a resume: either the previous attempt
@@ -625,7 +630,7 @@ async fn download_file(
                 ));
             }
             let info = unsafe { info.assume_init() };
-            let length = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+            let length = windows_file_size(info.nFileSizeHigh, info.nFileSizeLow);
             if info.nNumberOfLinks != 1 || info.dwFileAttributes & 0x400 != 0 || length != offset {
                 return Err(ModelDownloadError::Other("unsafe partial download".into()));
             }
@@ -861,12 +866,7 @@ async fn assemble_bundle(
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(ModelDownloadError::Cancelled);
         }
-        let remaining_bytes = spec
-            .artifacts
-            .iter()
-            .map(|artifact| remaining_download_bytes(&work_dir, artifact))
-            .fold(0_u64, u64::saturating_add);
-        if remaining_bytes > 0 {
+        if let Some(remaining_bytes) = bundle_space_to_check(&work_dir, &spec.artifacts) {
             ensure_free_space(&work_dir, remaining_bytes)?;
         }
         let completed = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -956,6 +956,15 @@ async fn assemble_bundle(
         path: final_dir,
         bytes: total_bytes,
     })
+}
+
+/// A fully staged bundle needs no additional download slack.
+fn bundle_space_to_check(dir: &Path, artifacts: &[DownloadSpec]) -> Option<u64> {
+    let remaining_bytes = artifacts
+        .iter()
+        .map(|artifact| remaining_download_bytes(dir, artifact))
+        .fold(0_u64, u64::saturating_add);
+    (remaining_bytes > 0).then_some(remaining_bytes)
 }
 
 /// Bytes still to fetch for one artifact, for the bundle's pre-flight check.
@@ -1717,6 +1726,12 @@ mod tests {
     }
 
     #[test]
+    fn windows_resume_length_keeps_both_words_above_four_gib() {
+        assert_eq!(windows_file_size(1, 9), 4_294_967_305);
+        assert_eq!(windows_file_size(u32::MAX, u32::MAX), u64::MAX);
+    }
+
+    #[test]
     fn resume_verdict_continues_only_a_real_prefix() {
         // The failure here is silent: a wrong offset does not break the
         // download, it quietly assembles a corrupt file — only the SHA-256 at
@@ -2101,6 +2116,19 @@ mod tests {
         assert!(!missing.exists());
         assert!(available_bytes(dir.path()).is_some());
         assert!(available_bytes(&missing).is_some());
+    }
+
+    #[test]
+    fn a_fully_staged_bundle_skips_the_free_space_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = tiny_spec("http://127.0.0.1:1".into(), b"abcde");
+        let file = dir.path().join(&spec.file_name);
+        let artifacts = [spec];
+        std::fs::write(part_path_for(&file), b"abcd").unwrap();
+        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), Some(1));
+
+        std::fs::write(file, b"abcde").unwrap();
+        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), None);
     }
 
     #[test]

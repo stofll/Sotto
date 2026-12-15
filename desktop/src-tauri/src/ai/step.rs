@@ -172,6 +172,14 @@ impl LateAnswerMode {
             _ => Self::Notify,
         }
     }
+
+    // The HTTP client and the pending answer must agree on when to give up.
+    fn request_timeout(self, budget: Duration) -> Duration {
+        match self {
+            Self::Off => budget,
+            _ => budget + LATE_ANSWER_GRACE,
+        }
+    }
 }
 
 impl AiConfig {
@@ -421,13 +429,8 @@ pub async fn ai_process_text_with_status(
     }
     let user_message = wrap_dictation(text);
 
-    // The HTTP client gives up on its own clock: kept to the attempt budget, it
-    // would cut off the very request a late answer waits for.
     let budget = attempt_budget(config, text);
-    let http_timeout = match config.late_answer {
-        LateAnswerMode::Off => budget,
-        _ => budget + LATE_ANSWER_GRACE,
-    };
+    let http_timeout = config.late_answer.request_timeout(budget);
     let provider: Arc<dyn Provider> = Arc::from(build_provider(config, api_key, http_timeout));
     finish_with_provider(
         text,
@@ -705,7 +708,7 @@ async fn finish_with_provider(
                 config: config.clone(),
                 status: status.clone(),
                 started: info.started,
-                give_up_at: info.started + budget + LATE_ANSWER_GRACE,
+                give_up_at: info.started + config.late_answer.request_timeout(budget),
             });
         return CallOutcome {
             text: text.to_string(),
@@ -1221,16 +1224,19 @@ mod tests {
 
     #[test]
     fn saved_late_answer_preferences_control_timeout_handling() {
-        for (setting, expected) in [
-            ("silent", LateAnswerMode::Silent),
-            ("off", LateAnswerMode::Off),
-            ("notify", LateAnswerMode::Notify),
-            ("unknown", LateAnswerMode::Notify),
+        let budget = Duration::from_secs(12);
+        let extended = budget + LATE_ANSWER_GRACE;
+        for (setting, expected, timeout) in [
+            ("silent", LateAnswerMode::Silent, extended),
+            ("off", LateAnswerMode::Off, budget),
+            ("notify", LateAnswerMode::Notify, extended),
+            ("unknown", LateAnswerMode::Notify, extended),
         ] {
             let config = AiConfig::from_ai_processing(&serde_json::json!({
                 "llm_late_answer": setting,
             }));
             assert_eq!(config.late_answer, expected);
+            assert_eq!(config.late_answer.request_timeout(budget), timeout);
         }
     }
 

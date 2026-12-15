@@ -187,15 +187,18 @@ fn adopt_from(old: &Path, new: &Path) {
             continue;
         };
         let target = new.join(name);
-        // `rename` fails across volumes, which `SOTTO_LOG_DIR` allows.
-        let moved = std::fs::rename(&path, &target).is_ok()
-            || (std::fs::copy(&path, &target).is_ok() && std::fs::remove_file(&path).is_ok());
-        if !moved {
+        if !move_recording(&path, &target) {
             log::warn!("could not move a recording out of the logs folder");
         }
     }
     // Only when empty: anything else in there is not ours to delete.
     let _ = std::fs::remove_dir(old);
+}
+
+fn move_recording(path: &Path, target: &Path) -> bool {
+    // `rename` fails across volumes, which `SOTTO_LOG_DIR` allows.
+    std::fs::rename(path, target).is_ok()
+        || (std::fs::copy(path, target).is_ok() && std::fs::remove_file(path).is_ok())
 }
 
 /// Recordings of dictations that have not ended yet.
@@ -351,6 +354,22 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         adopt_from(&folder, &folder);
         assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn a_failed_move_preserves_the_recording_for_a_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("1000-1.wav");
+        let target = root.path().join("recordings/1000-1.wav");
+        std::fs::write(&source, b"RIFF").unwrap();
+
+        assert!(!move_recording(&source, &target));
+        assert_eq!(std::fs::read(&source).unwrap(), b"RIFF");
+
+        std::fs::create_dir(target.parent().unwrap()).unwrap();
+        assert!(move_recording(&source, &target));
+        assert_eq!(std::fs::read(target).unwrap(), b"RIFF");
+        assert!(!source.exists());
     }
 
     #[test]

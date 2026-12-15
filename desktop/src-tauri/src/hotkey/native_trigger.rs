@@ -10,6 +10,8 @@
 //! - Other platforms: rejected cleanly.
 
 use std::sync::{LazyLock, Mutex};
+#[cfg(any(windows, target_os = "macos", test))]
+use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
@@ -265,6 +267,13 @@ fn dispatch_events(
     });
 }
 
+// Queued input during a hold must not postpone the physical release check.
+#[cfg(any(windows, target_os = "macos", test))]
+fn physical_check_timeout(armed_at: Instant, now: Instant) -> Duration {
+    let deadline = armed_at + Duration::from_millis(250);
+    deadline.saturating_duration_since(now)
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn process_events(
     trigger: NativeTrigger,
@@ -273,17 +282,15 @@ fn process_events(
     mut handle: impl FnMut(&mut TriggerStateMachine, TriggerEvent),
 ) {
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::{Duration, Instant};
     let mut machine = TriggerStateMachine::new(trigger);
-    let interval = Duration::from_millis(250);
-    let mut next = Instant::now();
+    let mut armed_at = Instant::now();
     loop {
         let event = if machine.is_down() {
-            match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            match rx.recv_timeout(physical_check_timeout(armed_at, Instant::now())) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
-                    next = Instant::now() + interval;
+                    armed_at = Instant::now();
                     if platform::physically_down(trigger) {
                         continue;
                     }
@@ -292,7 +299,7 @@ fn process_events(
             }
         } else {
             let Ok(event) = rx.recv() else { break };
-            next = Instant::now() + interval;
+            armed_at = Instant::now();
             event
         };
         // Disconnecting the channel still drains buffered inputs. Discard them
@@ -1657,6 +1664,18 @@ mod tests {
             assert_eq!(
                 sm.handle(TriggerEvent::Up, true),
                 (!trigger.is_mouse()).then_some(TriggerAction::Toggle)
+            );
+        }
+    }
+
+    #[test]
+    fn physical_release_check_waits_only_for_the_remaining_hold_interval() {
+        let pressed = Instant::now();
+        for (elapsed, remaining) in [(0, 250), (100, 150), (250, 0), (300, 0)] {
+            let now = pressed + Duration::from_millis(elapsed);
+            assert_eq!(
+                physical_check_timeout(pressed, now),
+                Duration::from_millis(remaining)
             );
         }
     }

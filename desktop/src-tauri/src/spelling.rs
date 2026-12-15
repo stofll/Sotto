@@ -443,8 +443,18 @@ mod tests {
     fn russian_words_and_compounds_have_distinct_spelling_boundaries() {
         assert!(is_lowercase_russian_word("во-первых"));
         assert!(!known_russian_word("во-первых"));
-        for text in ["-слово", "слово-", "x-слово", "СлоВо2", "Надежда", "Лев"]
-        {
+        // Spellbook accepts numbers and strips trailing periods from abbreviations.
+        for text in [
+            "",
+            "2026",
+            "слово.",
+            "-слово",
+            "слово-",
+            "x-слово",
+            "СлоВо2",
+            "Надежда",
+            "Лев",
+        ] {
             assert!(!is_lowercase_russian_word(text), "{text}");
         }
         let corrector = RussianSpellingCorrector::new(true, Some("ru"), &[]);

@@ -175,15 +175,14 @@ pub fn runtime_path(executable: &Path) -> Option<PathBuf> {
     }
 }
 
+// Share the DLL beside Sotto and keep the working directory out of the search.
+#[cfg(windows)]
+const RUNTIME_SEARCH_FLAGS: u32 =
+    LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+
 #[cfg(windows)]
 fn load_from(path: &Path) -> Result<Library, libloading::Error> {
-    // Share the DLL beside Sotto and keep the working directory out of the search.
-    unsafe {
-        Library::load_with_flags(
-            path,
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    }
+    unsafe { Library::load_with_flags(path, RUNTIME_SEARCH_FLAGS) }
 }
 
 #[cfg(unix)]
@@ -226,6 +225,18 @@ fn built_runtime_exports_the_recognizer_api() {
         library.get::<Decode>(b"SottoGigaamDecode\0").unwrap();
         library.get::<Destroy>(b"SottoGigaamDestroy\0").unwrap();
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn runtime_lookup_is_limited_to_the_application_and_system32() {
+    for directory in [
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR,
+        LOAD_LIBRARY_SEARCH_SYSTEM32,
+    ] {
+        assert_eq!(RUNTIME_SEARCH_FLAGS & directory, directory);
+    }
+    assert_eq!(RUNTIME_SEARCH_FLAGS.count_ones(), 2);
 }
 
 #[cfg(all(test, windows))]

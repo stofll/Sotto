@@ -47,6 +47,10 @@ const SAMPLE_RATE: usize = 16_000;
 /// most offline models' training utterances.
 pub(crate) const FRAGMENT_SECONDS: usize = 25;
 
+fn is_speech(score: f32) -> bool {
+    score > SPEECH_THRESHOLD
+}
+
 /// Split a recording into fragments of at most `max_seconds`. Keep every
 /// sample exactly once, preferring the middle of a pause near four fifths of
 /// the limit.
@@ -93,7 +97,7 @@ impl FragmentDetector {
             }
             let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
             self.frames
-                .push((self.detector.predict_f32(frame) > SPEECH_THRESHOLD, energy));
+                .push((is_speech(self.detector.predict_f32(frame)), energy));
         }
         (!cancelled()).then_some(())
     }
@@ -294,7 +298,7 @@ pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Opt
         if cancelled() {
             return None;
         }
-        if detector.predict_f32(frame) > SPEECH_THRESHOLD {
+        if is_speech(detector.predict_f32(frame)) {
             let start = speech_range_from_frames(samples.len(), index, index).start;
             return Some(
                 trim_decision(samples.len(), Some(start..samples.len()))
@@ -339,9 +343,7 @@ fn analyze_speech_unless(
             was_cancelled = cancelled();
             !was_cancelled
         })
-        .filter_map(|(index, frame)| {
-            (detector.predict_f32(frame) > SPEECH_THRESHOLD).then_some(index)
-        });
+        .filter_map(|(index, frame)| is_speech(detector.predict_f32(frame)).then_some(index));
     let analysis = analyze_speech_frames(samples.len(), frames);
     if was_cancelled || cancelled() {
         return Err(AnalysisCancelled);
@@ -400,6 +402,13 @@ mod tests {
 
     fn prepare_dictation(config: Option<&Value>, audio: Arc<Vec<f32>>) -> PreparedDictation {
         prepare_dictation_unless(config, audio, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+
+    #[test]
+    fn speech_requires_a_score_strictly_above_half() {
+        assert!(!is_speech(0.5_f32.next_down()));
+        assert!(!is_speech(0.5));
+        assert!(is_speech(0.5_f32.next_up()));
     }
 
     #[test]
