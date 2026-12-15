@@ -7,7 +7,7 @@ Use the same platform you intend to test on. Native audio, window, and bundle be
 Common to all platforms:
 
 - **Rust** stable toolchain — <https://rustup.rs>. The version is pinned by `rust-toolchain.toml` at the repository root.
-- **Node.js** from [`.node-version`](../.node-version) and **pnpm** from the `packageManager` field in [`desktop/package.json`](../desktop/package.json).
+- **Bun** from [`.bun-version`](../.bun-version) and **Node.js** from [`.node-version`](../.node-version). Bun manages frontend dependencies. Node runs the release preparation scripts.
 - **CMake** — required by the `whisper-rs-sys` build script
 - **LLVM / libclang** — required by `bindgen` (set `LIBCLANG_PATH`)
 
@@ -29,27 +29,27 @@ From the repository root:
 
 ```bash
 cd desktop
-pnpm install --frozen-lockfile
-pnpm tauri dev
+bun install --frozen-lockfile
+bun run tauri dev
 ```
 
-The `pnpm tauri dev` and `pnpm tauri build` commands verify the pinned Sherpa native archive before Tauri starts Cargo. An invalid archive stops the build. A direct Cargo invocation requires the verified `SHERPA_ONNX_LIB_DIR` setup below.
+From the repository root, `cargo xtask dev` and `cargo xtask build` invoke the same wrapper as `bun run tauri dev` and `bun run tauri build` in `desktop/`. The wrapper verifies the pinned Sherpa native archive before Tauri starts Cargo. An invalid archive stops the build. A direct Cargo invocation requires the verified `SHERPA_ONNX_LIB_DIR` setup below.
 
 Cargo builds the GigaAM Multilingual v2 adapter automatically on Windows x64, macOS arm64 and Linux x86_64 (glibc). The first build fetches its pinned Sherpa fork and CMake dependencies and caches them in the Cargo target tree. Both GigaAM v4 and Multilingual v2 are listed under GigaAM in Models.
 
-On macOS, `pnpm tauri dev` runs `target/debug/Sotto` directly rather than an application bundle, which matters for anything that needs Accessibility — the hotkey and automatic paste. That binary is a separate TCC client from an installed `/Applications/Sotto.app`, and macOS attributes its request to the process that launched it, so the grant has to go to the terminal you run the build from. Granting it to the installed copy does nothing for a development run. Builds are signed ad hoc, which also means every rebuild changes the code hash and silently invalidates an existing grant while the switch in Settings stays on; `tccutil reset Accessibility com.sotto.app` clears the stale entry for the bundle, and [a stable identity](#keep-the-macos-permissions-across-builds) stops it from going stale at all.
+On macOS, `bun run tauri dev` runs `target/debug/Sotto` directly rather than an application bundle, which matters for anything that needs Accessibility — the hotkey and automatic paste. That binary is a separate TCC client from an installed `/Applications/Sotto.app`, and macOS attributes its request to the process that launched it, so the grant has to go to the terminal you run the build from. Granting it to the installed copy does nothing for a development run. Builds are signed ad hoc, which also means every rebuild changes the code hash and silently invalidates an existing grant while the switch in Settings stays on; `tccutil reset Accessibility com.sotto.app` clears the stale entry for the bundle, and [a stable identity](#keep-the-macos-permissions-across-builds) stops it from going stale at all.
 
-The frontend-only development server is available with `pnpm dev`, but application commands require Tauri; there is no HTTP backend fallback. Use the isolated [browser UI harness](ui-testing.md) to exercise synthetic states without launching the native application. A full Tauri build also requires the native prerequisites and model/runtime assets described in [Models](models.md).
+The frontend-only development server is available with `bun run dev`, but application commands require Tauri; there is no HTTP backend fallback. Use the isolated [browser UI harness](ui-testing.md) to exercise synthetic states without launching the native application. A full Tauri build also requires the native prerequisites and model/runtime assets described in [Models](models.md).
 
-On Windows, debug builds and `pnpm tauri dev` leave the installed copy's autostart entry alone. If an older development build registered itself, quit the development instance completely, including its tray process. Then open the installed Sotto once to restore the login command from its saved autostart setting.
+On Windows, debug builds and `bun run tauri dev` leave the installed copy's autostart entry alone. If an older development build registered itself, quit the development instance completely, including its tray process. Then open the installed Sotto once to restore the login command from its saved autostart setting.
 
-When updating Tauri, keep the JavaScript core API and the Rust `tauri` crate on the same minor version, and keep each JavaScript plugin on the exact version of its Rust counterpart, as required by [Tauri's compatibility guide](https://v2.tauri.app/develop/updating-dependencies/#sync-npm-packages-and-cargo-crates-versions). The application and Windows setup share frontend dependencies, so update and verify both Cargo lockfiles alongside `desktop/pnpm-lock.yaml`; the bridge tests check core and dialog version compatibility for both applications.
+When updating Tauri, keep the JavaScript core API and the Rust `tauri` crate on the same minor version, and keep each JavaScript plugin on the exact version of its Rust counterpart, as required by [Tauri's compatibility guide](https://v2.tauri.app/develop/updating-dependencies/#sync-npm-packages-and-cargo-crates-versions). The application and Windows setup share frontend dependencies, so update and verify both Cargo lockfiles alongside `desktop/bun.lock`; the bridge tests check core and dialog version compatibility for both applications.
 
 On Windows there is also a launcher: `desktop\run_desktop.cmd`.
 
 ### Prepare native dependencies for direct Cargo checks
 
-Build the frontend first with `pnpm --dir desktop build`. Direct Cargo builds fail before the Sherpa dependency can download an unchecked archive unless `SHERPA_ONNX_LIB_DIR` names an existing directory. On Windows, run the following from the repository root in a PowerShell session with MSVC, CMake and libclang available:
+Build the frontend first with `bun run --cwd desktop build`. Direct Cargo builds fail before the Sherpa dependency can download an unchecked archive unless `SHERPA_ONNX_LIB_DIR` names an existing directory. On Windows, run the following from the repository root in a PowerShell session with MSVC, CMake and libclang available:
 
 ```powershell
 $env:SHERPA_ONNX_LIB_DIR = ./scripts/fetch-sherpa-runtime.ps1 -Target win-x64-shared
@@ -79,7 +79,7 @@ On macOS arm64, prepare the verified static runtime from the repository root wit
 
 ```bash
 cd desktop
-pnpm tauri build
+bun run tauri build
 ```
 
 Windows artifacts land in `desktop\src-tauri\target\release\`:
@@ -95,11 +95,11 @@ scripts/build-installer.sh
 
 That wrapper uses a build directory outside the checkout by default and prints the artifact path. See [Release process](RELEASE.md) for its required signing and telemetry inputs; calling `build-installer.bat` directly is rejected.
 
-The wrapper verifies the pinned Sherpa archive, builds its release runtime and stages the DLLs before compiling the application. It also repairs a warm Cargo cache whose runtime DLLs were removed. Install the desktop dependencies with `pnpm install --frozen-lockfile` first: the wrapper uses the repository's locked Tauri CLI.
+The wrapper verifies the pinned Sherpa archive, builds its release runtime and stages the DLLs before compiling the application. It also repairs a warm Cargo cache whose runtime DLLs were removed. Install the desktop dependencies with `bun install --frozen-lockfile` first: the wrapper uses the repository's locked Tauri CLI.
 
-On Linux x86_64, run `pnpm tauri build --ci --bundles deb,appimage -- --locked` from `desktop/`. The packages land under `src-tauri/target/release/bundle/`. Use `APPIMAGE_EXTRACT_AND_RUN=1` on hosts without FUSE.
+On Linux x86_64, run `bun run tauri build --ci --bundles deb,appimage -- --locked` from `desktop/`. The packages land under `src-tauri/target/release/bundle/`. Use `APPIMAGE_EXTRACT_AND_RUN=1` on hosts without FUSE.
 
-On macOS `pnpm tauri build` produces the application in `desktop/src-tauri/target/release/bundle/macos/Sotto.app`, together with the updater archive. The disk image is a separate step that needs `uv` and no Finder automation permission:
+On macOS `bun run tauri build` produces the application in `desktop/src-tauri/target/release/bundle/macos/Sotto.app`, together with the updater archive. The disk image is a separate step that needs `uv` and no Finder automation permission:
 
 ```bash
 sh scripts/build-dmg.sh desktop/src-tauri/target/release/bundle/macos/Sotto.app Sotto.dmg
@@ -118,7 +118,7 @@ python3 scripts/macos-signing.py init
 Then sign each build before installing it. The disk image is packed from the ad-hoc application, so build the application on its own and sign that copy:
 
 ```bash
-pnpm --dir desktop tauri build --bundles app
+bun run --cwd desktop tauri build --bundles app
 python3 scripts/macos-signing.py sign desktop/src-tauri/target/release/bundle/macos/Sotto.app
 ```
 
@@ -178,7 +178,7 @@ For `dtolnay/rust-toolchain`, resolve and review the intended `stable` branch re
 
 ## Dependency updates and audit
 
-Dependabot (`.github/dependabot.yml`) proposes monthly Cargo, pnpm, uv and GitHub Actions major and minor version updates, grouping minor releases per ecosystem and limiting each to two open version-update pull requests. Patch-only version proposals are skipped, though an allowed update can still change transitive patch versions in a lockfile. Major upgrades arrive individually for review, and changes to `whisper-rs` and `cpal` also need the benchmark and native microphone checks from [Testing](testing.md). The Sherpa bindings are excluded because they move together with `scripts/sherpa-runtime.lock`, and React minor releases are held while 19.3 would add about 30 kB to every window's startup chunk. Dependabot security updates are separate from this filter, and the weekly security audit continues to check all lockfiles for known advisories.
+Dependabot (`.github/dependabot.yml`) proposes monthly Cargo, npm, uv and GitHub Actions major and minor version updates, grouping minor releases per ecosystem and limiting each to two open version-update pull requests. Patch-only version proposals are skipped, though an allowed update can still change transitive patch versions in a lockfile. Major upgrades arrive individually for review, and changes to `whisper-rs` and `cpal` also need the benchmark and native microphone checks from [Testing](testing.md). The Sherpa bindings are excluded because they move together with `scripts/sherpa-runtime.lock`, and React minor releases are held while 19.3 would add about 30 kB to every window's startup chunk. Dependabot security updates are separate from this filter, and the weekly security audit continues to check all lockfiles for known advisories.
 
 The lockfile audit lives in `.github/actions/dependency-audit`. The required `Dependency security audit` check runs it on application pull requests, and `security-audit.yml` runs it every Monday, which is what catches an advisory published against an unchanged `main` or the landing page's lockfile.
 

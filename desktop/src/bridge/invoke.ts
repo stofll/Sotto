@@ -13,7 +13,7 @@ export async function invoke<T>(method: string, params?: unknown): Promise<T> {
   if (!hasTauri()) {
     throw new Error(
       `invoke('${method}') requires Tauri runtime. ` +
-      `Run via 'pnpm tauri dev' or 'pnpm tauri build'.`
+      `Run via 'bun run tauri dev' or 'bun run tauri build'.`
     );
   }
   try {

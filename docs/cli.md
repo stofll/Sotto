@@ -34,14 +34,14 @@ Updates at the same location keep the link working. Sotto remembers a successful
 
 ## Build from source
 
-To build the CLI separately, use the project's [Rust, Node.js, pnpm and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
+To build the CLI separately, use the project's [Rust, Node.js, Bun and native compiler prerequisites](development.md#prerequisites). Build from the repository root.
 
 ```sh
 cd desktop
-pnpm build:cli
+bun run build:cli
 ```
 
-The build prints the path to the standalone executable. From `desktop`, run `.\src-tauri\target\debug\bin\sotto.exe --help` in Windows PowerShell or `./src-tauri/target/debug/bin/sotto --help` on macOS. For an optimized build, use `pnpm build:cli --release` and replace `debug` with `release` in the paths below.
+The build prints the path to the standalone executable. From `desktop`, run `.\src-tauri\target\debug\bin\sotto.exe --help` in Windows PowerShell or `./src-tauri/target/debug/bin/sotto --help` on macOS. For an optimized build, use `bun run build:cli --release` and replace `debug` with `release` in the paths below.
 
 The source build leaves `PATH` unchanged. To test it instead of an installed copy, put the build's `bin` folder first for the current terminal session. Closing the terminal undoes the change.
 

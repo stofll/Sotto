@@ -12,7 +12,7 @@ export async function on<T>(event: string, handler: EventHandler<T>): Promise<Un
   if (!hasTauri()) {
     throw new Error(
       `events.on('${event}') requires Tauri runtime. ` +
-      `Run via 'pnpm tauri dev' or 'pnpm tauri build'.`
+      `Run via 'bun run tauri dev' or 'bun run tauri build'.`
     );
   }
   return await listen<T>(event, (e) => handler(e.payload));
