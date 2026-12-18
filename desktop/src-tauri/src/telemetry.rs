@@ -17,6 +17,10 @@ use uuid::Uuid;
 
 use crate::config::Config;
 
+mod decisions;
+use decisions::DecisionPayload;
+pub(crate) use decisions::TelemetryDecision;
+
 pub const POSTHOG_CAPTURE_URL: &str = "https://eu.i.posthog.com/capture/";
 
 const TELEMETRY_ENABLED_KEY: &str = "telemetry_enabled";
@@ -30,7 +34,7 @@ const MAX_OUTBOX_ROWS: i64 = 1_000;
 const OUTBOX_TTL_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const MAX_ATTEMPTS: i64 = 8;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const SCHEMA_VERSION: u64 = 2;
+const SCHEMA_VERSION: u64 = 3;
 
 /// The only authority on the usage-session inactivity range. Every writer
 /// clamps to it: a hand-edited config must not make the app refuse unrelated
@@ -317,6 +321,9 @@ pub enum HistoryCopyVariant {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiTelemetryEvent {
+    TelemetryNoticeShown,
+    TelemetryNoticeDismissed,
+    TelemetryDetailsOpened,
     OnboardingStepViewed {
         step: u8,
         is_replay: bool,
@@ -394,6 +401,9 @@ impl<'a> Outcome<'a> {
 struct AppStartedPayload {
     start_mode: &'static str,
     ui_language: &'static str,
+    system_language: &'static str,
+    ui_language_source: &'static str,
+    ui_language_supported: bool,
     onboarding_completed: bool,
     configured_model: String,
     model_downloaded: bool,
@@ -533,6 +543,11 @@ struct EmptyPayload {}
 
 #[derive(Debug, Clone)]
 enum TelemetryEvent {
+    NoticeShown,
+    NoticeDismissed,
+    DetailsOpened,
+    KeptEnabled(DecisionPayload),
+    Enabled(DecisionPayload),
     AppStarted(AppStartedPayload),
     UsageSessionFinished(UsageFinishedPayload),
     TranscriptionCompleted(OutcomePayload),
@@ -555,6 +570,11 @@ impl TelemetryEvent {
     fn name(&self) -> &'static str {
         match self {
             Self::AppStarted(_) => "app.started",
+            Self::NoticeShown => "telemetry.notice_shown",
+            Self::NoticeDismissed => "telemetry.notice_dismissed",
+            Self::DetailsOpened => "telemetry.details_opened",
+            Self::KeptEnabled(_) => "telemetry.kept_enabled",
+            Self::Enabled(_) => "telemetry.enabled",
             Self::UsageSessionFinished(_) => "usage_session.finished",
             Self::TranscriptionCompleted(_) => "transcription.completed",
             Self::TranscriptionFailed(_) => "transcription.failed",
@@ -576,6 +596,10 @@ impl TelemetryEvent {
     fn properties(&self) -> Result<Map<String, Value>, serde_json::Error> {
         let value = match self {
             Self::AppStarted(payload) => serde_json::to_value(payload)?,
+            Self::NoticeShown | Self::NoticeDismissed | Self::DetailsOpened => {
+                return Ok(Map::new())
+            }
+            Self::KeptEnabled(payload) | Self::Enabled(payload) => serde_json::to_value(payload)?,
             Self::UsageSessionFinished(payload) => serde_json::to_value(payload)?,
             Self::TranscriptionCompleted(payload) => serde_json::to_value(payload)?,
             Self::TranscriptionFailed(payload) => serde_json::to_value(payload)?,
@@ -904,6 +928,9 @@ impl Telemetry {
     pub fn record_ui_event(&self, event: UiTelemetryEvent) {
         // UI events never start a dictation usage session.
         let mapped = match event {
+            UiTelemetryEvent::TelemetryNoticeShown => TelemetryEvent::NoticeShown,
+            UiTelemetryEvent::TelemetryNoticeDismissed => TelemetryEvent::NoticeDismissed,
+            UiTelemetryEvent::TelemetryDetailsOpened => TelemetryEvent::DetailsOpened,
             UiTelemetryEvent::OnboardingStepViewed { step, is_replay } => {
                 TelemetryEvent::OnboardingStepViewed(OnboardingStepPayload {
                     step: step.min(3),
@@ -1155,11 +1182,26 @@ fn release_channel(version: &str, debug: bool) -> &'static str {
     }
 }
 
-fn language_wire(language: &str) -> &'static str {
-    match language.trim().to_lowercase().as_str() {
-        "ru" => "ru",
-        "en" => "en",
-        _ => "other",
+fn system_language_wire(tag: &str) -> &'static str {
+    let tag = tag
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let base = parts.next().unwrap_or_default();
+    match (base, parts.next()) {
+        ("pt", Some("br")) => "pt-BR",
+        ("pt", Some("pt")) => "pt-PT",
+        ("zh", Some("hant" | "tw" | "hk" | "mo")) => "zh-Hant",
+        ("zh", Some("hans" | "cn" | "sg")) => "zh-Hans",
+        _ => [
+            "ru", "en", "pt", "de", "fr", "es", "it", "uk", "pl", "nl", "tr", "cs", "ro", "zh",
+            "ja", "ko",
+        ]
+        .into_iter()
+        .find(|code| *code == base)
+        .unwrap_or("other"),
     }
 }
 
@@ -1448,7 +1490,22 @@ fn app_started_payload_from_value(autostart: bool, value: Option<&Value>) -> App
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let ui_language = get_str("ui_language").unwrap_or_default();
+    let config = value.unwrap_or(&Value::Null);
+    let ui_language = crate::ui_text::interface_language(config);
+    let manual = matches!(
+        config
+            .get(crate::ui_text::CONFIG_KEY)
+            .and_then(Value::as_str),
+        Some("ru" | "en")
+    );
+    #[cfg(target_os = "macos")]
+    let system = objc2_foundation::NSLocale::preferredLanguages()
+        .to_vec()
+        .first()
+        .map(|tag| tag.to_string());
+    #[cfg(not(target_os = "macos"))]
+    let system = crate::ui_text::system_locale();
+    let system_language = system_language_wire(system.as_deref().unwrap_or_default());
     let onboarding_completed = value
         .and_then(|v| v.get("onboarding_completed"))
         .and_then(Value::as_bool)
@@ -1538,7 +1595,10 @@ fn app_started_payload_from_value(autostart: bool, value: Option<&Value>) -> App
         } else {
             "interactive"
         },
-        ui_language: language_wire(&ui_language),
+        ui_language,
+        system_language,
+        ui_language_source: if manual { "manual" } else { "auto" },
+        ui_language_supported: matches!(system_language, "ru" | "en"),
         onboarding_completed,
         configured_model,
         model_downloaded,
@@ -1920,6 +1980,46 @@ pub const fn session_timeout_config_key() -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn startup_reports_the_resolved_interface_instead_of_an_empty_preference() {
+        let payload = app_started_payload_from_value(false, Some(&json!({})));
+        assert_eq!(
+            payload.ui_language,
+            crate::ui_text::interface_language(&json!({}))
+        );
+        assert_eq!(payload.ui_language_source, "auto");
+        let manual = app_started_payload_from_value(false, Some(&json!({"ui_language":"en"})));
+        assert_eq!(manual.ui_language_source, "manual");
+        assert_eq!(manual.ui_language, "en");
+        assert_eq!(
+            manual.ui_language_supported,
+            matches!(manual.system_language, "ru" | "en")
+        );
+    }
+
+    #[test]
+    fn system_language_drops_private_subtags_and_unknown_values() {
+        for (tag, expected) in [
+            ("de_DE.UTF-8", "de"),
+            ("fr-CA", "fr"),
+            ("en-US-x-private", "en"),
+            ("pt_BR", "pt-BR"),
+            ("pt-PT", "pt-PT"),
+            ("pt-AO", "pt"),
+            ("zh-Hant-HK", "zh-Hant"),
+            ("zh_TW", "zh-Hant"),
+            ("zh-CN", "zh-Hans"),
+            ("zh-Hans-SG", "zh-Hans"),
+            ("private-data", "other"),
+            ("", "other"),
+        ] {
+            assert_eq!(system_language_wire(tag), expected);
+        }
+        assert!(
+            serde_json::from_str::<UiTelemetryEvent>(r#"{"type":"telemetry_disabled"}"#).is_err()
+        );
+    }
 
     /// A completed outcome with the fields a test cares about filled in.
     fn completed<'a>(

@@ -1560,6 +1560,8 @@ export const en: Record<string, string | string[]> = {
   "Сочетание уже работает. Можно оставить его или выбрать своё.": "The shortcut already works. Keep it or choose your own.",
   "Длительность, число успешных, неудачных и отменённых диктовок, общее время аудио и сэкономленное время — чтобы отличить пробный запуск от регулярного использования.": "Duration, counts of successful, failed and cancelled dictations, total audio time and time saved — to distinguish a trial from regular use.",
   "Что отправляет телеметрия": "What telemetry sends",
+  "При запуске передаются язык системы, доступность перевода и способ выбора языка интерфейса. Мы учитываем показ и закрытие подсказки, просмотр подробностей и выбор пользователя.": "At startup we report the system language, translation availability and how the interface language was chosen. We record when the notice is shown or dismissed, when details are opened and which option you choose.",
+  "При отключении Sotto отправляет последний отчёт с тем же ID установки, местом выбора, языком интерфейса и примерными данными о числе диктовок и сроке использования.": "When you turn telemetry off, Sotto sends one final report with the same installation ID, where you made the choice, the interface language, approximate dictation count and how long you’ve used Sotto.",
   "Шаг {p0} из {p1}": "Step {p0} of {p1}",
   "Не удалось сохранить настройку: {p0}": "Could not save the setting: {p0}",
   "Модель, которой вы пользуетесь сейчас.": "The model you are using now.",

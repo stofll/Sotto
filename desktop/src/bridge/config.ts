@@ -6,14 +6,24 @@ export type ReplacementBaseline = [
   ConfigResult["replacements"] | null,
 ];
 
+export type TelemetryDecision = {
+  source: "first_dictation" | "settings";
+  ui_language: "ru" | "en";
+};
+
 export type SaveConfigChange = (
   change: ConfigChange,
   onError?: (message: string) => void,
   replacementBaseline?: ReplacementBaseline,
+  telemetryDecision?: TelemetryDecision,
 ) => Promise<ConfigResult | null>;
 
 export const STALE_REPLACEMENT_RULES = "stale_replacement_rules";
 
-export function saveConfig(patch: ConfigPatch, replacementBaseline?: ReplacementBaseline): Promise<ConfigResult> {
-  return invoke("save_config", replacementBaseline ? { patch, replacementBaseline } : { patch });
+export function saveConfig(patch: ConfigPatch, replacementBaseline?: ReplacementBaseline, telemetryDecision?: TelemetryDecision): Promise<ConfigResult> {
+  return invoke("save_config", {
+    patch,
+    ...(replacementBaseline && { replacementBaseline }),
+    ...(telemetryDecision && { telemetryDecision }),
+  });
 }

@@ -58,7 +58,7 @@ fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
 }
 
 #[cfg(windows)]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 
     // LOCALE_NAME_MAX_LENGTH is 85 including the terminating NUL.
@@ -79,7 +79,7 @@ fn windows_locale_name(buffer: &[u16], written: i32) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| {

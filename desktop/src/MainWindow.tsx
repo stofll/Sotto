@@ -286,7 +286,7 @@ export function MainWindow() {
 
   /** `onError` receives a failed write's message instead of the window banner,
    *  for callers that show the reason next to their own controls. */
-  const onConfigChanged: SaveConfigChange = (change, onError, replacementBaseline) => {
+  const onConfigChanged: SaveConfigChange = (change, onError, replacementBaseline, telemetryDecision) => {
     // Rust merges each patch with the persisted config, but full profile arrays
     // need the result of the preceding write before the next patch is formed.
     const write = async (): Promise<ConfigResult | null> => {
@@ -294,7 +294,7 @@ export function MainWindow() {
         const current = configRef.current;
         if (!current) return null;
         const partial = typeof change === "function" ? change(current) : change;
-        const result = await saveConfig(partial, replacementBaseline);
+        const result = await saveConfig(partial, replacementBaseline, telemetryDecision);
         if (!result) return null;
         const stale = configWriteError.current;
         if (stale) {

@@ -14,7 +14,13 @@ Events include the application version and release channel. Known cloud service 
 
 Telemetry does not send transcript text, formatted output, prompts, clipboard contents, audio, filenames, filesystem paths, usernames, hostnames, API keys, provider responses, microphone names, focused-window details, or raw errors.
 
-Disabling telemetry stops new capture and delivery; it does not retract events already delivered to the service.
+At startup Sotto reports the system language from a fixed list, whether a translation is available, the resolved interface language and whether it was chosen automatically. It does not send the full system locale. Brazilian and European Portuguese and the two Chinese writing systems have separate labels.
+
+While telemetry is on, Sotto records when the notice appears, when you open the explanation or dismiss the notice, and when you choose to keep telemetry on. Re-enabling telemetry also records a decision. Decisions include where you made the choice, the interface language and ranges for lifetime dictations and days since the first dictation, based on local statistics.
+
+Turning telemetry off in the app stops ordinary capture and delivery immediately. Sotto makes one final attempt to report the change to PostHog, as described in **What telemetry sends**.
+
+The final report includes the decision details, time, app version and release channel, OS, architecture and the same random installation ID. This links the decision to earlier events. Sotto never queues or retries this request. Turning telemetry off does not retract events already sent. Pending ordinary events can resume delivery if you turn telemetry back on.
 
 See [telemetry.md](telemetry.md) for the versioned event contract. That file also contains maintainer-only deployment details and is not a substitute for a privacy notice.
 
@@ -25,7 +31,7 @@ The application may contact:
 - the configured cloud STT or LLM provider, sending the audio/text required by that provider (Gemini cloud STT requests ask Google not to store the interaction);
 - the model hosting endpoint used by the model downloader;
 - GitHub Releases for automatic and manual update checks in installed release builds, for an update download after the user requests installation, and for release notes before installation or after an upgrade when they are not cached;
-- PostHog Cloud EU for telemetry, when the build includes an ingest token and telemetry is enabled.
+- PostHog Cloud EU for telemetry while enabled and one final opt-out report when disabled in the app, if the build includes an ingest token.
 
 For OpenCode Go, each connection check or text formatting operation sends a fresh random session ID. Retries and chunks of the same operation share that ID so the provider can route related requests together.
 

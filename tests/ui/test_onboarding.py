@@ -795,9 +795,13 @@ def test_telemetry_failed_opt_in_retries_and_opt_out_is_immediate(app, page):
     assert ui.state()["config"]["telemetry_enabled"] is False
     dialog.get_by_role("button", name="Включить", exact=True).click()
     ui.saved("telemetry_enabled", True)
+    expect(page.get_by_text("последний отчёт", exact=False)).to_have_count(0)
     control.uncheck()
     ui.saved("telemetry_enabled", False)
     expect(dialog).to_have_count(0)
+    assert telemetry_writes(ui)[-1]["args"]["telemetryDecision"] == {
+        "source": "settings", "ui_language": "ru"
+    }
 
 
 def test_telemetry_dialog_is_shared_with_advanced_settings(app, page):
@@ -826,6 +830,9 @@ def test_unanswered_installation_is_asked_after_a_dictation(app, page):
     expect(question).to_be_visible()
     page.get_by_role("button", name="Закрыть подсказку", exact=True).click()
     expect(question).to_have_count(0)
+    assert [event["type"] for event in telemetry_events(ui)] == [
+        "telemetry_notice_shown", "telemetry_notice_dismissed"
+    ]
     assert ui.state()["config"]["telemetry_enabled"] is None
     page.reload()
     expect(question).to_be_visible()
@@ -853,6 +860,8 @@ def test_telemetry_question_stores_the_answer_once(app, page, answer, value):
         )
         confirm.get_by_role("button", name="Всё равно отключить", exact=True).click()
     ui.saved("telemetry_enabled", value)
+    decision = telemetry_writes(ui)[-1]["args"]["telemetryDecision"]
+    assert decision == {"source": "first_dictation", "ui_language": "ru"}
     expect(question).to_have_count(0)
     page.reload()
     expect(page.get_by_test_id("page-settings")).to_be_visible()
@@ -868,7 +877,26 @@ def test_telemetry_question_explains_before_enabling(app, page):
     page.get_by_role("button", name="Что отправляется", exact=True).click()
     dialog.get_by_role("button", name="Оставить", exact=True).click()
     ui.saved("telemetry_enabled", True)
+    assert [event["type"] for event in telemetry_events(ui)] == [
+        "telemetry_notice_shown", "telemetry_details_opened", "telemetry_details_opened"
+    ]
     expect(page.get_by_text(TELEMETRY_NOTICE, exact=True)).to_have_count(0)
+
+
+def test_telemetry_opt_out_keeps_details_out_of_confirmation_and_config(app, page):
+    ui = app(config={"telemetry_enabled": None}, stats={"total_transcriptions": 1})
+    page.get_by_role("button", name="Что отправляется", exact=True).click()
+    expect(page.get_by_role("dialog")).to_contain_text("последний отчёт")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Отключить", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("checkbox")).to_have_count(0)
+    expect(dialog).not_to_contain_text("последний отчёт")
+    dialog.get_by_role("button", name="Всё равно отключить").click()
+    ui.saved("telemetry_enabled", False)
+    args = telemetry_writes(ui)[-1]["args"]
+    assert args["patch"] == {"telemetry_enabled": False}
+    assert args["telemetryDecision"]["source"] == "first_dictation"
 
 
 def test_introduction_hides_the_telemetry_question(app, page):
