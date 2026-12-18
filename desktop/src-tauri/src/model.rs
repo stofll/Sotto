@@ -47,7 +47,7 @@ const WHISPER_LANGUAGES: &[&str] = &[
 #[cfg(sotto_sherpa)]
 const NEMOTRON_LANGUAGES: &[&str] = &[
     "ar", "bg", "cs", "da", "de", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja", "ko",
-    "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
+    "nl", "no", "pl", "pt", "pt-BR", "ro", "ru", "sk", "sv", "tr", "uk", "vi", "zh",
 ];
 
 #[cfg(sotto_sherpa)]
@@ -2824,6 +2824,7 @@ mod tests {
             .all(|artifact| artifact.download_url.contains("-560ms-int8-")));
         let languages = nemotron.languages.unwrap();
         assert!(languages.contains(&"ru") && languages.contains(&"en"));
+        assert!(languages.contains(&"pt-BR"));
         // Its "adaptation-ready" tier is in the token table but does not
         // transcribe without fine-tuning, so it must not be offered.
         assert!(!languages.contains(&"th"), "adaptation-ready tier offered");

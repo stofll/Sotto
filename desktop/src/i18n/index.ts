@@ -17,12 +17,13 @@
 
 import { useSyncExternalStore } from "react";
 
-export const LOCALES = ["ru", "en"] as const;
+export const LOCALES = ["ru", "en", "pt-BR"] as const;
 export type Locale = (typeof LOCALES)[number];
 
 export const LOCALE_LABELS: Record<Locale, string> = {
   ru: "Русский",
   en: "English",
+  "pt-BR": "Português (Brasil)",
 };
 
 /** Dictionary: key (Russian) → translation. An array holds plural forms. */
@@ -33,6 +34,8 @@ export type Dictionary = Record<string, string | string[]>;
 // downloads it — the overlay window included.
 let english: Dictionary | null = null;
 let englishLoading: Promise<Dictionary> | null = null;
+let portuguese: Dictionary | null = null;
+let portugueseLoading: Promise<Dictionary> | null = null;
 
 let current: Locale = "ru";
 let requested: Locale = "ru";
@@ -57,6 +60,16 @@ export function setLocale(locale: Locale): Promise<void> {
         // Retried on the next switch; meanwhile keys fall back to Russian.
         englishLoading = null;
         console.warn("English interface strings failed to load:", error);
+      },
+    );
+  }
+  if (locale === "pt-BR" && !portuguese) {
+    portugueseLoading ??= import("./pt").then((module) => (portuguese = module.pt));
+    return portugueseLoading.then(
+      () => { if (requested === locale) apply(locale); },
+      (error: unknown) => {
+        portugueseLoading = null;
+        console.warn("Brazilian Portuguese interface strings failed to load:", error);
       },
     );
   }
@@ -90,7 +103,9 @@ export function useLocale(): Locale {
 export function detectLocale(): Locale {
   const tags = typeof navigator === "undefined" ? [] : navigator.languages ?? [navigator.language];
   for (const tag of tags) {
-    const base = tag.toLowerCase().split("-")[0];
+    const normalized = tag.toLowerCase().replace(/_/g, "-");
+    if (normalized === "pt" || normalized.startsWith("pt-")) return "pt-BR";
+    const base = normalized.split("-")[0];
     if ((LOCALES as readonly string[]).includes(base)) return base as Locale;
   }
   return "ru";
@@ -114,7 +129,7 @@ export function applyLocaleFromConfig(value: unknown): Promise<void> {
  * otherwise you get "Aug 15" in the Russian build.
  */
 export function localeTag(): string {
-  return current === "ru" ? "ru-RU" : "en-US";
+  return current === "ru" ? "ru-RU" : current === "pt-BR" ? "pt-BR" : "en-US";
 }
 
 /**
@@ -130,7 +145,7 @@ function interpolate(template: string, params?: Record<string, string | number>)
 }
 
 function lookup(key: string): string | string[] | undefined {
-  return current === "en" ? english?.[key] : undefined;
+  return current === "en" ? english?.[key] : current === "pt-BR" ? portuguese?.[key] : undefined;
 }
 
 /** Translate a string. The key is the Russian original. */

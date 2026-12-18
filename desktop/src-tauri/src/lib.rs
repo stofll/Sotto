@@ -584,11 +584,15 @@ mod model_restore_tests {
         // if validation/loading has not begun when recording stops, restoration
         // already owns the first queue slot.
         queue_model_restore(&tx, "tiny", unloaded_spec()).unwrap();
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         tx.try_send(EngineCommand::PreviewChunk {
             session_id: 1,
             offset: 0,
+            language: None,
             samples: vec![0.0; 160],
         })
         .unwrap();
@@ -628,8 +632,11 @@ mod model_restore_tests {
     #[test]
     fn failed_enqueue_does_not_report_a_pending_restore() {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
         drop(rx);
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
@@ -1258,10 +1265,11 @@ pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureResto
     crate::sounds::play(app, crate::sounds::Cue::Start);
     // Ducking skips our own audio session, so the cue stays audible even
     // though it is still playing when this lands.
-    if let Some(cfg) = config {
+    let language = config.as_ref().and_then(|cfg| cfg.get_string("language"));
+    if let Some(cfg) = config.as_ref() {
         crate::output_volume::duck(cfg.as_value());
     }
-    let armed = start_live_preview(&state, session_id, model.as_deref());
+    let armed = start_live_preview(&state, session_id, model.as_deref(), language.as_deref());
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
     // word: otherwise the window changes shape mid-phrase.
@@ -1336,7 +1344,12 @@ fn preview_has_room(capacity: usize) -> bool {
     capacity > PREVIEW_QUEUE_RESERVE
 }
 
-fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) -> bool {
+fn start_live_preview(
+    state: &AppState,
+    session_id: u64,
+    model: Option<&str>,
+    language: Option<&str>,
+) -> bool {
     let streams = model
         .and_then(|model| crate::model::model_engine(model).ok())
         .is_some_and(|engine| engine.is_streaming());
@@ -1355,7 +1368,11 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
     // chunk per call.
     let rx = state.recorder.attach_live_tap(48);
     let engine_tx = state.engine_cmd_tx.clone();
-    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset { session_id });
+    let language = language.map(str::to_owned);
+    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset {
+        session_id,
+        language: language.clone(),
+    });
     std::thread::spawn(move || {
         // The channel breaks when the recording stops and the tap is detached —
         // that is exactly the exit condition.
@@ -1371,6 +1388,7 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
                 .try_send(crate::whisper::EngineCommand::PreviewChunk {
                     session_id,
                     offset,
+                    language: language.clone(),
                     samples,
                 })
                 .is_err()

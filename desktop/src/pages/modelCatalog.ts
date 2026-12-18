@@ -71,6 +71,7 @@ export function supportsLanguage(model: ModelInfo | undefined, language: string)
   language = language.trim();
   if (!language || language === "auto") return true;
   const languages = modelLanguages(model);
+  if (language === "pt-BR") return languages?.includes(language) ?? false;
   return languages === null || languages.includes(language);
 }
 
@@ -80,6 +81,7 @@ export function supportsLanguage(model: ModelInfo | undefined, language: string)
  */
 export function fallbackLanguage(model: ModelInfo | undefined, language: string | undefined): string | null {
   if (supportsLanguage(model, language ?? "auto")) return null;
+  if (language === "pt-BR" && supportsLanguage(model, "pt")) return "pt";
   return modelLanguages(model)?.[0] ?? null;
 }
 
@@ -155,6 +157,7 @@ export function downloadToastCopy(
  * is when the platform does not know it.
  */
 export function languageName(code: string): string {
+  if (code === "pt-BR") return "Português (Brasil)";
   try {
     const names = new Intl.DisplayNames([getLocale()], { type: "language" });
     const name = names.of(code);

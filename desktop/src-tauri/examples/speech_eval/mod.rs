@@ -254,8 +254,8 @@ async fn open_model(
                     prompt.as_deref(),
                 );
                 state.full(params, samples).map_err(|e| e.to_string())?;
-                let count = state.full_n_segments().map_err(|e| e.to_string())?;
                 let mut text = String::new();
+                let count = state.full_n_segments().map_err(|e| e.to_string())?;
                 for i in 0..count {
                     let segment = state.full_get_segment_text(i).map_err(|e| e.to_string())?;
                     whisper::push_segment(&mut text, &segment);

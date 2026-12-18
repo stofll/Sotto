@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "../bridge/types";
-import { catalogLanguages, downloadToastCopy, fallbackModels, familySections, filterModels, languageSummary, modelMetadata, speechLanguages, supportsLanguage } from "./modelCatalog";
+import { catalogLanguages, downloadToastCopy, fallbackLanguage, fallbackModels, familySections, filterModels, languageName, languageSummary, modelMetadata, speechLanguages, supportsLanguage } from "./modelCatalog";
 
 describe("fallback catalog platforms", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -85,6 +85,18 @@ describe("model catalog filtering", () => {
 });
 
 describe("catalog language list", () => {
+  it("offers Brazilian Portuguese for every model that declares it", () => {
+    const nemotron = model({ id: "nemotron-streaming", languages: ["pt", "pt-BR"] });
+    const otherModel = model({ id: "another-model", languages: ["en", "pt-BR"] });
+    expect(speechLanguages(nemotron, []).map(({ code }) => code)).toContain("pt-BR");
+    expect(speechLanguages(otherModel, []).map(({ code }) => code)).toContain("pt-BR");
+    expect(languageName("pt-BR")).toBe("Português (Brasil)");
+    expect(supportsLanguage(otherModel, "pt-BR")).toBe(true);
+    expect(fallbackLanguage(model({ id: "turbo", languages: ["pt", "en"] }), "pt-BR")).toBe("pt");
+    expect(fallbackLanguage(model({ id: "small.en", languages: ["en"] }), "pt-BR")).toBe("en");
+    expect(supportsLanguage(model({ id: "unknown" }), "pt-BR")).toBe(false);
+    expect(catalogLanguages([nemotron]).map(({ code }) => code)).toContain("pt-BR");
+  });
   it("offers every language the catalogue can transcribe, by name", () => {
     // Japanese comes first in catalog order and second alphabetically: this way
     // the test sees the sorting itself rather than a coincidence of orders.

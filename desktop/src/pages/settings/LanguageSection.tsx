@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Segmented } from "../../components/Shell";
 import { CustomSelect, type SelectOption } from "../../components/CustomSelect";
 import { applyLocaleFromConfig, getLocale, isLocale, LOCALE_LABELS, LOCALES, t, useLocale, type Locale } from "../../i18n";
 import type { ModelInfo } from "../../bridge/types";
@@ -12,11 +11,10 @@ import type { ConfigChanged } from "./controls";
 export function UiLanguagePicker({ value, onConfigChanged }: { value?: Locale; onConfigChanged: ConfigChanged }) {
   const current = value ?? getLocale();
   const [saving, setSaving] = useState(false);
-  // The wrapper exists for the height: Segmented is styled inline, and its
-  // buttons can only be reached through a class from outside.
   return (
     <div className="lang-row__ui-language">
-      <Segmented
+      <CustomSelect<Locale>
+        className="custom-select--language"
         value={current}
         disabled={saving}
         options={LOCALES.map((locale) => ({ value: locale, label: LOCALE_LABELS[locale] }))}

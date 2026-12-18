@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { chooseSetupDirectory, closeSetup, installSotto, launchSotto, newestSetupStatus, onSetupStatus, setupOptions, setupStatus, updateSotto, type SetupInstallOptions, type SetupStatus } from "../bridge/installer";
-import { setLocale, t, useLocale } from "../i18n";
+import { LOCALES, setLocale, t, useLocale } from "../i18n";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
 import { useOutsideClose } from "../components/CustomSelect";
@@ -28,6 +28,7 @@ function errorText(code: string | null): string {
 
 export function Installer() {
   const locale = useLocale();
+  const nextLocale = LOCALES[(LOCALES.indexOf(locale) + 1) % LOCALES.length];
   const [status, setStatus] = useState<SetupStatus | null>(native ? null : {
     phase: "ready", revision: 0, version: "", preview: true, update: new URLSearchParams(location.search).has("update"), error: null,
   });
@@ -171,7 +172,7 @@ export function Installer() {
     </div>
     <header className="setup-toolbar">
       <div className="setup-tools">
-        <button className="btn btn--ghost" onClick={() => setLocale(locale === "ru" ? "en" : "ru")} aria-label={t("Сменить язык")}>{locale === "ru" ? "EN" : "RU"}</button>
+        <button className="btn btn--ghost" onClick={() => void setLocale(nextLocale)} aria-label={t("Сменить язык")}>{locale === "ru" ? "EN" : locale === "en" ? "PT" : "RU"}</button>
         <Hint asChild text={theme === "dark" ? t("Светлая тема") : t("Тёмная тема")}><button className="btn btn--ghost btn--icon" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={theme === "dark" ? t("Светлая тема") : t("Тёмная тема")}><Icon name={theme === "dark" ? "sun" : "moon"} size={18} /></button></Hint>
       </div>
     </header>
