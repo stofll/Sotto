@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "sotto"
-version = "0.5.1-beta.1"
+version = "0.5.1-beta.2"
 dependencies = [
  "arboard",
  "base64 0.22.1",
