@@ -18,7 +18,7 @@ At startup Sotto reports the system language from a fixed list, whether a transl
 
 While telemetry is on, Sotto records when the notice appears, when you open the explanation or dismiss the notice, and when you choose to keep telemetry on. Re-enabling telemetry also records a decision. Decisions include where you made the choice, the interface language and ranges for lifetime dictations and days since the first dictation, based on local statistics.
 
-Turning telemetry off in the app stops ordinary capture and delivery immediately. Sotto makes one final attempt to report the change to PostHog, as described in **What telemetry sends**.
+Turning telemetry off in the app stops new ordinary events and delivery attempts immediately. A request already in progress may still complete. Separately, Sotto makes one final attempt to report the change to PostHog, as described in **What telemetry sends**.
 
 The final report includes the decision details, time, app version and release channel, OS, architecture and the same random installation ID. This links the decision to earlier events. Sotto never queues or retries this request. Turning telemetry off does not retract events already sent. Pending ordinary events can resume delivery if you turn telemetry back on.
 

@@ -52,11 +52,18 @@ def test_update_current_error_retry(app, page):
     ).to_be_visible()
 
 
-def test_update_available_and_install_failure(app, page):
-    ui = app()
+@pytest.mark.parametrize("locale", ["ru", "de"])
+def test_update_available_and_install_failure(app, page, locale):
+    ui = app(config={"ui_language": locale})
+    german = locale == "de"
     ui.nav("info")
     expect(
-        page.get_by_text("Установлена последняя версия.", exact=True)
+        page.get_by_text(
+            "Die neueste Version ist installiert."
+            if german
+            else "Установлена последняя версия.",
+            exact=True,
+        )
     ).to_be_visible()
     ui.queue(
         "check_update",
@@ -69,13 +76,34 @@ def test_update_available_and_install_failure(app, page):
             }
         },
     )
-    page.get_by_role("button", name="Проверить обновления", exact=True).click()
+    page.get_by_role(
+        "button",
+        name="Nach Updates suchen" if german else "Проверить обновления",
+        exact=True,
+    ).click()
     expect(page.get_by_text("Synthetic release notes", exact=True)).to_be_visible()
     ui.queue("install_update", {"hold": True})
-    page.get_by_role("button", name="Обновить до 0.0.6", exact=True).click()
+    page.get_by_role(
+        "button",
+        name="Aktualisieren auf 0.0.6" if german else "Обновить до 0.0.6",
+        exact=True,
+    ).click()
     expect(
-        page.get_by_role("button", name="Получать бета-сборки", exact=True)
+        page.get_by_role(
+            "button",
+            name="Betaversionen erhalten" if german else "Получать бета-сборки",
+            exact=True,
+        )
     ).to_be_disabled()
+    progress = {"downloaded": 2**20}
+    ui.emit("update-download-progress", progress)
+    expect(
+        page.get_by_text("1,0 MB heruntergeladen" if german else "Скачано 1,0 МБ.")
+    ).to_be_visible()
+    ui.emit("update-download-progress", {**progress, "total": 2**21})
+    expect(
+        page.get_by_text("1,0 MB von 2,0 MB" if german else "1,0 МБ из 2,0 МБ")
+    ).to_be_visible()
     ui.settle("install_update", error="Synthetic signature failure")
     expect(page.get_by_text("Synthetic signature failure", exact=False)).to_be_visible()
 

@@ -246,6 +246,19 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 /// Returns `Err` when `SendInput` injects fewer events than requested,
 /// including when UIPI blocks injection.
 pub fn send_ctrl_v_sendinput() -> Result<(), String> {
+    send_ctrl_v_with(|inputs| {
+        // SAFETY: the count and pointer come from the same live INPUT slice.
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        }
+    })
+}
+
+fn send_ctrl_v_with(mut send: impl FnMut(&[INPUT]) -> u32) -> Result<(), String> {
     // SAFETY: `MapVirtualKeyW` is a pure VK→scan-code lookup with no
     // pointer arguments.
     let ctrl_scan = unsafe { MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) } as u16;
@@ -257,19 +270,16 @@ pub fn send_ctrl_v_sendinput() -> Result<(), String> {
         key_input(VK_V, v_scan, KEYEVENTF_KEYUP),
         key_input(VK_CONTROL, ctrl_scan, KEYEVENTF_KEYUP),
     ];
-    // SAFETY: `inputs` is a live array, and both the count and the struct
-    // size passed alongside it are derived from that array — a mismatched
-    // `cbSize` is the documented way to make `SendInput` read wrong.
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
+    let sent = send(&inputs);
     if sent as usize == inputs.len() {
         Ok(())
     } else {
+        // Release only keys left down by the accepted prefix. Never repeat V-down.
+        match sent {
+            1 | 3 => _ = send(&inputs[3..]),
+            2 => _ = send(&inputs[2..]),
+            _ => {}
+        }
         Err(format!(
             "SendInput injected {sent}/{} events (UIPI block?)",
             inputs.len()
@@ -407,6 +417,35 @@ pub fn clipboard_contains(expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_paste_only_releases_keys_left_down() {
+        for (sent, expected) in [
+            (0, vec![]),
+            (1, vec![VK_CONTROL]),
+            (2, vec![VK_V, VK_CONTROL]),
+            (3, vec![VK_CONTROL]),
+            (4, vec![]),
+        ] {
+            let mut first = true;
+            let mut released = Vec::new();
+            let result = send_ctrl_v_with(|events| {
+                if first {
+                    first = false;
+                    return sent;
+                }
+                for event in events {
+                    // SAFETY: the shortcut is built entirely with key_input.
+                    let key = unsafe { event.Anonymous.ki };
+                    assert_eq!(key.dwFlags, KEYEVENTF_KEYUP);
+                    released.push(key.wVk);
+                }
+                events.len() as u32
+            });
+            assert_eq!(result.is_ok(), sent == 4);
+            assert_eq!(released, expected);
+        }
+    }
 
     #[test]
     fn paste_rejects_non_editable_native_controls() {

@@ -51,6 +51,14 @@ type UpdateState =
   | { kind: "downloading"; info: UpdateInfo; progress: UpdateDownloadProgress | null }
   | { kind: "error"; message: string };
 
+function downloadStatus(progress: UpdateDownloadProgress | null) {
+  if (!progress) return t("Скачиваем обновление. Приложение перезапустится само.");
+  const downloaded = formatMb(progress.downloaded);
+  return progress.total
+    ? t("Скачано {p0} из {p1}. Приложение перезапустится само.", { p0: downloaded, p1: formatMb(progress.total) })
+    : t("Скачано {p0}. Приложение перезапустится само.", { p0: downloaded });
+}
+
 // An update is never installed by itself: downloading starts only on an
 // explicit click, either here or on the update notice's «Обновить сейчас»,
 // which opens this page with `installRequested`. The check when the page opens
@@ -162,9 +170,7 @@ function UpdatesCard({ version, config, onConfigChanged, installRequested = fals
               : <div style={{ position: "absolute", inset: 0, width: "40%", background: "linear-gradient(90deg, transparent, var(--accent), transparent)", animation: "progress-sweep 1.15s ease-in-out infinite", borderRadius: 999 }}/>}
           </div>
           <p style={{ margin: "8px 0 0", font: "400 11.5px/1.4 var(--font-sans)", color: "var(--ink-mute)" }}>
-            {state.progress
-              ? t("Скачано {p0}{p1}. Приложение перезапустится само.", { p0: formatMb(state.progress.downloaded), p1: state.progress.total ? ` из ${formatMb(state.progress.total)}` : "" })
-              : t("Скачиваем обновление. Приложение перезапустится само.")}
+            {downloadStatus(state.progress)}
           </p>
         </div>
       )}

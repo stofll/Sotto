@@ -116,6 +116,25 @@ def setup_app(page, setup_server, pytestconfig):
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
+def test_setup_language_menu_keyboard(setup_app, page, theme):
+    page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+    setup_app()
+    picker = page.locator(".setup-tools .custom-select__button")
+    picker.press("Enter")
+    expect(page.get_by_role("option", name="Русский", exact=True)).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(picker).to_be_focused()
+    expect(picker).to_have_accessible_name("Сменить язык Русский")
+    picker.press("Space")
+    expect(page.get_by_role("option", name="Русский", exact=True)).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(page.get_by_role("option", name="English", exact=True)).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(picker).to_have_accessible_name("Switch language English")
+    expect(picker).to_be_focused()
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
 def test_setup_language_menu_reaches_every_translation(setup_app, page, theme):
     page.emulate_media(color_scheme=theme, reduced_motion="reduce")
     setup_app()

@@ -154,7 +154,8 @@ const technical = [
 ];
 function requiredLiterals(key) {
   const tokens = technical.flatMap(pattern => key.match(pattern) ?? []);
-  if (key.startsWith("Поле ") || key.startsWith("JSON словаря ")) {
+  if (key.startsWith("э-э, ммм,")) tokens.push("э-э", "ммм", "uh", "umm");
+  if (key.startsWith("Поле ") || key.startsWith("JSON словаря ") || key.startsWith("В JSON словаря ")) {
     tokens.push(...key.match(/\b(?:id|find|replace|match|kind|word|phrase|contains|regex|rule|template|version|name|description|words)\b/g) ?? []);
   }
   return tokens;

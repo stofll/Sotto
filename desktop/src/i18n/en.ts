@@ -1372,8 +1372,10 @@ export const en: Record<string, string | string[]> = {
   "Установлена последняя версия.": "You are on the latest version.",
   "Скачиваем обновление. Приложение перезапустится само.":
     "Downloading the update. The app will restart itself.",
-  "Скачано {p0}{p1}. Приложение перезапустится само.":
-    "Downloaded {p0}{p1}. The app will restart itself.",
+  "Скачано {p0}. Приложение перезапустится само.":
+    "Downloaded {p0}. The app will restart itself.",
+  "Скачано {p0} из {p1}. Приложение перезапустится само.":
+    "Downloaded {p0} of {p1}. The app will restart itself.",
   "{p0} МБ": "{p0} MB",
   "{p0} КБ": "{p0} KB",
 

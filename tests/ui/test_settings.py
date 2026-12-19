@@ -330,6 +330,7 @@ def test_recording_mode(app, page):
 def test_all_interface_languages_preserve_speech(app, page, theme, output_path):
     ui = app(config={"language": "auto", "theme": theme})
     picker = page.locator(".lang-row__ui-language button")
+    expect(picker).to_have_accessible_name("Язык интерфейса Русский")
     for locale, name in [
         ("de", "Deutsch"),
         ("fr", "Français"),
