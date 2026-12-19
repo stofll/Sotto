@@ -185,7 +185,8 @@ def check_cache_cycle(ui, page, locale, model_id, cache_bytes, expected):
     expect(item).to_be_visible(timeout=2500)
     item.press("Enter")
     dialog = page.get_by_role("dialog")
-    expect(dialog).to_contain_text(f"{cache_bytes / 2**20:.1f}")
+    size = f"{cache_bytes / 2**20:.1f}"
+    expect(dialog).to_contain_text(size.replace(".", ",") if locale == "ru" else size)
     page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
     assert cache_actions(ui) == expected
