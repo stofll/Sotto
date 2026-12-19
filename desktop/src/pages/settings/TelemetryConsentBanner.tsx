@@ -50,7 +50,7 @@ export default function TelemetryConsentBanner({ onConfigChanged, onDismiss }: {
     {dialog === "confirm-disable" && <Modal title={t("Точно отключить аналитику?")} busy={busy} onClose={() => { setDialog(null); clearError(); }}>
       <div className="modal__body telemetry-explanation">
         <p><strong>{t("Никогда не отправляется:")}</strong> {t("аудиозаписи, текст диктовок, буфер обмена, пути к файлам, API-ключи и имя компьютера.")}</p>
-        <p><strong>{t("Что это даёт:")}</strong> {t("быстрые фиксы вставки на вашей ОС, ускорение моделей и приоритет нужных функций.")}</p>
+        <p><strong>{t("Ваш вклад в развитие Sotto:")}</strong> {t("даже без отправки записей и текста вы помогаете находить проблемы, улучшать производительность и определять, какие функции добавить следующими.")}</p>
         {failure}
       </div>
       <div className="modal__foot">

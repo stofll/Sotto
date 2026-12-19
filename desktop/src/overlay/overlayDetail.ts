@@ -35,13 +35,13 @@ export function deliveryLabel(destination: DeliveryDestination | null, length: n
     if (destination === "history") return t("Текст сохранён в истории");
     if (destination === "clipboard") return t("Текст скопирован в буфер");
     if (destination !== "paste") return t("Готово");
-    return length === null ? t("Текст вставлен") : t("{p0} символов вставлено", { p0: length });
+    return length === null ? t("Команда вставки отправлена") : t("На вставку отправлено {p0} симв.", { p0: length });
 }
 
 export interface OverlayDetailInput {
     destination: DeliveryDestination | null;
     state: OverlayDetailState;
-    /// The length of the text actually inserted, from `paste-done`. `null` — the
+    /// The length of the text sent for pasting, from `paste-done`. `null` — the
     /// event arrived without it; then we mention the insertion without a number
     /// rather than stay silent.
     pastedLength: number | null;

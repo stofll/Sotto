@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "./Icon";
 import { Hint } from "./Hint";
 import type { RecordingState } from "../bridge";
-import { t } from "../i18n";
+import { formatDecimal, t } from "../i18n";
 
 // The status pill is narrow and its second line is shared with the model name,
 // so the mode gets a short caption. The full wording lives on the «ИИ» page,
@@ -106,7 +106,7 @@ export type DownloadProgress = { model?: string; downloaded: number; total: numb
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  return `${formatDecimal(bytes / 1024 ** 3, 2)} GB`;
 }
 
 type StatusMotion = "pulse" | "spin";
@@ -198,7 +198,7 @@ export function StatusPill({ state, pipelineMode, loadedModel, loadsOnDemand, do
     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "var(--bg-2)", border: isCloud ? "1px solid var(--accent-soft-2)" : "1px solid var(--line)", borderRadius: "var(--radius)" }}>
       <StatusDot color={dot} motion={motion}/>
       <div className="status-pill__text" style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ font: "500 12px/1.1 var(--font-sans)", color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>{headline}{isCloud && <span className="tag tag--accent" style={{ height: 16, fontSize: 9, padding: "0 5px" }}>Cloud</span>}</div>
+        <div style={{ font: "500 12px/1.1 var(--font-sans)", color: "var(--ink)", display: "flex", alignItems: "center", gap: 6 }}>{headline}{isCloud && <span className="tag tag--accent" style={{ height: 16, fontSize: 9, padding: "0 5px" }}>{t("Облако")}</span>}</div>
         {detail && <Hint asChild ifClipped text={detail}><div style={{ font: "500 10px/1.2 var(--font-mono)", color: "var(--ink-mute)", marginTop: 3, letterSpacing: "0.04em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{detail}</div></Hint>}
       </div>
     </div>

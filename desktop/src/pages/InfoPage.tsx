@@ -11,7 +11,7 @@ import { t } from "../i18n";
 import { FeedbackCard } from "./FeedbackCard";
 import { dictationControls } from "./runtimePresentation";
 import { WhatsNewDialog } from "../components/WhatsNewDialog";
-import { formatFileSize } from "./fileSize";
+import { formatFileSize, formatMb } from "./fileSize";
 
 function KbdSequence({ keys }: { keys: string[] }) {
   return <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>{keys.map((key, i) => <span key={`${key}-${i}`} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><span className="kbd">{key}</span>{i < keys.length - 1 && <span style={{ color: "var(--ink-mute)" }}>+</span>}</span>)}</span>;
@@ -50,10 +50,6 @@ type UpdateState =
   | { kind: "available"; info: UpdateInfo }
   | { kind: "downloading"; info: UpdateInfo; progress: UpdateDownloadProgress | null }
   | { kind: "error"; message: string };
-
-function formatMb(bytes: number) {
-  return t("{p0} МБ", { p0: (bytes / 1024 / 1024).toFixed(1) });
-}
 
 // An update is never installed by itself: downloading starts only on an
 // explicit click, either here or on the update notice's «Обновить сейчас»,

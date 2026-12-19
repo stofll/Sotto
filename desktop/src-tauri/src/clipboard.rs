@@ -4,9 +4,7 @@
 //! - [`copy_to_clipboard`] / [`read_clipboard_text`] — thin shim over `tauri-plugin-clipboard-manager`.
 //! - [`paste_text`] — top-level orchestrator: copy → (Windows: focus-restore +
 //!   modifier-release; macOS: wait for the hotkey modifiers to come up) →
-//!   3-strategy paste fallback. Each strategy runs only
-//!   if the previous one reported an error — every extra attempt is a
-//!   duplicate paste if the earlier one actually worked.
+//!   send the paste shortcut.
 //! - `paste_strategy_1_enigo` — the enigo path, non-Windows ONLY.
 //!
 //! Windows deliberately does not use enigo for the paste keystroke:
@@ -15,8 +13,7 @@
 //! `windows_util::send_ctrl_v_sendinput` (raw virtual-key codes) instead —
 //! that function's doc comment has the full story.
 //!
-//! The paste pipeline is cross-platform with a Windows-only 3-strategy
-//! fallback that mitigates UIPI blocks. macOS falls back to AppleScript.
+//! macOS falls back to AppleScript.
 //! Deliveries go through [`run_delivery`], which picks the thread each
 //! platform needs.
 
@@ -673,17 +670,12 @@ fn send_native_paste(app: &AppHandle, text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use crate::windows_util::{
-            clear_captured_hwnd, get_captured_hwnd, prepare_paste_target, release_stuck_modifiers,
-            send_ctrl_v_sendinput,
+            check_paste_focus, clear_captured_hwnd, get_captured_hwnd, prepare_paste_target,
+            release_stuck_modifiers, send_ctrl_v_sendinput,
         };
         let _ = app;
-        let hwnd = get_captured_hwnd();
-
-        // Even without a captured hwnd (e.g. recording started via the
-        // in-app button rather than a global hotkey press), we still try
-        // Strategy 1 — the modifier+keystroke will reach whichever window
-        // happens to be focused.
-        let Some(h) = hwnd else {
+        let Some(h) = get_captured_hwnd() else {
+            check_paste_focus(None)?;
             return send_ctrl_v_sendinput();
         };
 
@@ -702,40 +694,12 @@ fn send_native_paste(app: &AppHandle, text: &str) -> Result<(), String> {
             return Err(error);
         }
 
-        // Strategy 1: raw-VK SendInput. NOT enigo — see
-        // `send_ctrl_v_sendinput` for why enigo cannot do this under a
-        // non-Latin keyboard layout.
-        //
-        // Escalation is driven by the strategy's OWN error, never by a
-        // clipboard readback. `SendInput` reports failure when UIPI blocks
-        // the injection, which is the case the fallbacks exist for; if it
-        // reports success the keystroke is in the input queue and sending
-        // a second one would paste the text twice.
-        if let Err(error) = send_ctrl_v_sendinput() {
-            log::warn!("paste strategy 1 (SendInput) failed: {error}");
-        } else {
-            let _ = release_stuck_modifiers();
-            clear_captured_hwnd();
-            return Ok(());
-        }
-
-        // Strategy 2: keybd_event legacy fallback.
-        if crate::windows_util::send_ctrl_v_keybd_event().is_ok() {
-            let _ = release_stuck_modifiers();
-            clear_captured_hwnd();
-            return Ok(());
-        }
-
-        // Strategy 3: WM_PASTE directly into the captured HWND.
-        if crate::windows_util::send_wm_paste(h).is_ok() {
-            let _ = release_stuck_modifiers();
-            clear_captured_hwnd();
-            return Ok(());
-        }
-
+        // A partial injection can already have issued Ctrl+V. Never retry
+        // with keybd_event, which cannot report failure.
+        let result = send_ctrl_v_sendinput();
         let _ = release_stuck_modifiers();
         clear_captured_hwnd();
-        Err("all three paste strategies failed".into())
+        result
     }
 
     #[cfg(not(windows))]
@@ -853,10 +817,10 @@ pub(crate) async fn test_paste(app: AppHandle) -> Result<String, String> {
         .await
         .map_err(|_| "paste test worker dropped reply".to_string())?
     {
-        Ok(()) => Ok(
-            crate::ui_text::t("Вставка сработала, текст в буфере обмена: {p0}")
-                .replace("{p0}", &test_text),
-        ),
+        Ok(()) => Ok(crate::ui_text::t(
+            "Команда вставки отправлена. Проверьте, появился ли в поле текст «{p0}».",
+        )
+        .replace("{p0}", &test_text)),
         Err(e) => Err(crate::ui_text::t("Вставка не удалась: {p0}").replace("{p0}", &e)),
     }
 }

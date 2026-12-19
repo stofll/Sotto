@@ -121,6 +121,18 @@ def test_wayland_introduction_and_help_use_actual_grants(
     )
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_introduction_switches_interface_without_starting_a_download(app, page, theme):
+    ui = first_run(app, config={"theme": theme, "language": "auto"})
+    for tag, label in [("pt-PT", "Português (Portugal)"), ("zh-Hant", "繁體中文"), ("uk", "Українська")]:
+        page.locator(".onboarding__toolbar .custom-select__button").click()
+        page.get_by_role("option", name=label, exact=True).click()
+        expect(page.locator("html")).to_have_attribute("lang", tag)
+        expect(page.get_by_test_id("onboarding")).to_be_visible()
+        assert ui.state()["config"]["language"] == "auto"
+        assert not ui.calls("download_model")
+
+
 def telemetry_events(ui):
     return [call["args"]["event"] for call in ui.calls("track_ui_event")]
 

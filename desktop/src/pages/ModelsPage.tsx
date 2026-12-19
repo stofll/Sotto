@@ -279,7 +279,7 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
             «скачана» and «загружена» are too alike for two adjacent labels to
             separate a file on disk from a model in RAM. */}
         {model.loaded && (
-          <Hint asChild text={t("Модель загружена в оперативную память и распознаёт прямо сейчас.")}><span className="model-card2__state model-card2__state--memory">
+          <Hint asChild text={t("Модель загружена в память и готова к распознаванию.")}><span className="model-card2__state model-card2__state--memory">
             {t("В памяти")}
           </span></Hint>
         )}

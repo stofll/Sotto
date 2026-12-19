@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from conftest import INTERFACE_LANGUAGES, interface_text
 
 # Bar plus gap in overlay.css, the pitch OverlayWaveform.tsx counts bars by.
 BAR_PITCH = 6
@@ -104,8 +105,11 @@ def test_overlay_delivery_destination(app, page, locale, theme, destination, ru,
         ui.emit("overlay-reset")
 
 
-def test_overlay_full_lifecycle_and_stale_events(app, page):
-    ui = app("overlay")
+@pytest.mark.parametrize("locale", INTERFACE_LANGUAGES)
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_overlay_full_lifecycle_and_stale_events(app, page, locale, theme):
+    ui = app("overlay", config={"ui_language": locale, "theme": theme})
+    expect(page.locator("html")).to_have_attribute("lang", locale)
     overlay = page.get_by_test_id("overlay")
     expect(overlay).not_to_be_visible()
     ui.emit("recording-started", 10)
@@ -118,7 +122,8 @@ def test_overlay_full_lifecycle_and_stale_events(app, page):
     expect(overlay).to_have_attribute("data-state", "done")
     ui.emit("paste-done", {"session_id": 10, "length": 16})
     expect(overlay).to_have_attribute("data-state", "pasted")
-    expect(overlay).to_contain_text("16")
+    expected = interface_text(locale, "На вставку отправлено {p0} симв.", "Sent for paste: {p0} chars")
+    expect(overlay).to_contain_text(expected.format(p0=16))
     ui.emit("overlay-reset")
     expect(overlay).not_to_be_visible()
     ui.emit("recording-started", 11)
@@ -744,7 +749,7 @@ def test_paste_note_says_a_late_answer_is_still_coming(app, page):
         },
     )
     expect(page.get_by_test_id("overlay")).to_contain_text(
-        "LLM не успела — ответ появится в истории"
+        "LLM не успела. Поздний ответ сохранится в истории"
     )
 
 

@@ -52,7 +52,7 @@ export function useOutsideClose(
   }, [open, ref, onClose, alsoRef]);
 }
 
-export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens" }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash" }) {
+export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, ariaLabel, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens" }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; ariaLabel?: string; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash" }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -110,7 +110,7 @@ export function CustomSelect<T extends string | number | null>({ value, options,
 
   return (
     <div className={`custom-select ${inlineMeta ? "custom-select--inline-meta " : ""}${metaMod ? `custom-select--${metaMod} ` : ""}${className}`} ref={rootRef}>
-      <button className="custom-select__button" type="button" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={() => { if (!open) onOpen?.(); setOpen((current) => !current); }}>
+      <button className="custom-select__button" type="button" disabled={disabled} aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} onClick={() => { if (!open) onOpen?.(); setOpen((current) => !current); }}>
         {selected.icon && <Icon name={selected.icon} size={14}/>}
         <span className="custom-select__text">
           <span className="custom-select__label">{selected.label}</span>

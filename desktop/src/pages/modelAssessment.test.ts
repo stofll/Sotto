@@ -20,7 +20,7 @@ describe("model speed presentation", () => {
   it("reports disk capacity independently of RAM, rounding conservatively", () => {
     expect(downloadSpaceText(assessment)).toBe("");
     const disk = { ...assessment, download: { insufficient: true, required_bytes: 1.001 * 1024 ** 3, available_bytes: 0 } };
-    expect(downloadSpaceText(disk)).toContain("1.01 ГБ");
+    expect(downloadSpaceText(disk)).toContain("1,01 ГБ");
     expect(downloadSpaceText(disk)).toContain("свободно 0 ГБ");
   });
 });

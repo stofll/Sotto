@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::config::Config;
+use crate::ui_text::{supported_locale, system_language_wire};
 
 mod decisions;
 use decisions::DecisionPayload;
@@ -1182,29 +1183,6 @@ fn release_channel(version: &str, debug: bool) -> &'static str {
     }
 }
 
-fn system_language_wire(tag: &str) -> &'static str {
-    let tag = tag
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut parts = tag.split(['-', '_']);
-    let base = parts.next().unwrap_or_default();
-    match (base, parts.next()) {
-        ("pt", Some("br")) => "pt-BR",
-        ("pt", Some("pt")) => "pt-PT",
-        ("zh", Some("hant" | "tw" | "hk" | "mo")) => "zh-Hant",
-        ("zh", Some("hans" | "cn" | "sg")) => "zh-Hans",
-        _ => [
-            "ru", "en", "pt", "de", "fr", "es", "it", "uk", "pl", "nl", "tr", "cs", "ro", "zh",
-            "ja", "ko",
-        ]
-        .into_iter()
-        .find(|code| *code == base)
-        .unwrap_or("other"),
-    }
-}
-
 fn mode_wire(mode: &str) -> &'static str {
     match mode {
         "local" => "local",
@@ -1492,12 +1470,11 @@ fn app_started_payload_from_value(autostart: bool, value: Option<&Value>) -> App
     };
     let config = value.unwrap_or(&Value::Null);
     let ui_language = crate::ui_text::interface_language(config);
-    let manual = matches!(
-        config
-            .get(crate::ui_text::CONFIG_KEY)
-            .and_then(Value::as_str),
-        Some("ru" | "en")
-    );
+    let manual = config
+        .get(crate::ui_text::CONFIG_KEY)
+        .and_then(Value::as_str)
+        .and_then(supported_locale)
+        .is_some();
     #[cfg(target_os = "macos")]
     let system = objc2_foundation::NSLocale::preferredLanguages()
         .to_vec()
@@ -1598,7 +1575,7 @@ fn app_started_payload_from_value(autostart: bool, value: Option<&Value>) -> App
         ui_language,
         system_language,
         ui_language_source: if manual { "manual" } else { "auto" },
-        ui_language_supported: matches!(system_language, "ru" | "en"),
+        ui_language_supported: supported_locale(system_language).is_some(),
         onboarding_completed,
         configured_model,
         model_downloaded,
@@ -1994,7 +1971,7 @@ mod tests {
         assert_eq!(manual.ui_language, "en");
         assert_eq!(
             manual.ui_language_supported,
-            matches!(manual.system_language, "ru" | "en")
+            supported_locale(manual.system_language).is_some()
         );
     }
 

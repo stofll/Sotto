@@ -135,7 +135,7 @@ function PastedOptions({ recipe, onRecipe }: { recipe: Recipe; onRecipe: Props["
         {t("Вспышка")}
       </label>
       <Hint text={quiet ? t("При движении «{p0}» вспышки нет: его можно сменить во вкладке «Стиль».", { p0: motionNames().quiet[0] })
-        : t("Когда текст вставлен, контур корпуса коротко вспыхивает зелёным.")}/>
+        : t("После отправки команды вставки, контур корпуса коротко вспыхивает зелёным.")}/>
     </span>
     <span className="ove-procrow__item">
       <label className="checkbox-row ove-check">
@@ -144,7 +144,7 @@ function PastedOptions({ recipe, onRecipe }: { recipe: Recipe; onRecipe: Props["
         {t("Подпись")}
       </label>
       <Hint text={compact ? t("В маленьком корпусе места для слов нет: показывается только знак.")
-        : t("Рядом с галочкой пишется, сколько символов вставлено. Предупреждение LLM видно всегда.")}/>
+        : t("Рядом с галочкой пишется, сколько символов отправлено на вставку. Предупреждение LLM видно всегда.")}/>
     </span>
     <span className="ove-procrow__item">
       <span className="ove-check">{t("Держится")}</span>
@@ -359,7 +359,7 @@ function BuildTab({ recipe, preferences, onShell, onAddPart, onPartPointerDown, 
       </section>
     </Group>
     <Group {...group("pasted")} title={t("После вставки")} summary={summaries.pasted} phase="pasted"
-      hint={t("Короткая заметка о том, что текст вставлен. Она исчезает сама")}>
+      hint={t("Короткое уведомление об отправке команды вставки. Исчезает само")}>
       <section className="ove-sec"><PastedOptions recipe={recipe} onRecipe={onRecipe}/></section>
     </Group>
     <Group {...group("cancel")} title={t("Отмена")} summary={summaries.cancel}

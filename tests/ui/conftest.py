@@ -21,6 +21,16 @@ from playwright.sync_api import Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 ROOT = Path(__file__).resolve().parents[2]
+LOCALE_DIR = ROOT / "desktop/src/i18n/locales"
+INTERFACE_LANGUAGES = ["ru", "en", *sorted(p.stem for p in LOCALE_DIR.glob("*.json"))]
+
+
+def interface_text(locale, key, english):
+    if locale == "ru":
+        return key
+    if locale == "en":
+        return english
+    return json.loads((LOCALE_DIR / f"{locale}.json").read_text(encoding="utf-8"))[key]
 
 UI_TARGETS = {
     "mode": ("production", "dev"),
@@ -544,7 +554,7 @@ def app(page, ui_server, pytestconfig, monkeypatch, browser_name):
             harness + "\nSottoHarness.install(" + json.dumps(seed) + ");"
         )
         page.goto(url + ("/" if window == "main" else f"/{window}.html"))
-        # English strings load asynchronously after the window first renders
+        # Translations load asynchronously after the window first renders
         # in Russian; clicking before they arrive can hit a shifting layout.
         locale = seed.get("config", {}).get("ui_language", "ru")
         expect(page.locator("html")).to_have_attribute("lang", locale)

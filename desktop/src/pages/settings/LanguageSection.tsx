@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { Segmented } from "../../components/Shell";
 import { CustomSelect, type SelectOption } from "../../components/CustomSelect";
-import { applyLocaleFromConfig, getLocale, isLocale, LOCALE_LABELS, LOCALES, t, useLocale, type Locale } from "../../i18n";
+import { applyLocaleFromConfig, getLocale, isLocale, LOCALE_LABELS, LOCALES, speechLanguage, t, useLocale, type Locale } from "../../i18n";
 import type { ModelInfo } from "../../bridge/types";
 import { fallbackLanguage, speechLanguages } from "../modelCatalog";
 import type { ConfigChanged } from "./controls";
@@ -10,13 +9,13 @@ import type { ConfigChanged } from "./controls";
 // the speech language, and confusing the two is expensive — picking «English» in
 // the hope of switching the interface breaks Russian dictation.
 export function UiLanguagePicker({ value, onConfigChanged }: { value?: Locale; onConfigChanged: ConfigChanged }) {
-  const current = value ?? getLocale();
+  const current = isLocale(value) ? value : getLocale();
   const [saving, setSaving] = useState(false);
-  // The wrapper exists for the height: Segmented is styled inline, and its
-  // buttons can only be reached through a class from outside.
   return (
     <div className="lang-row__ui-language">
-      <Segmented
+      <CustomSelect
+        ariaLabel={t("Язык интерфейса")}
+        searchable
         value={current}
         disabled={saving}
         options={LOCALES.map((locale) => ({ value: locale, label: LOCALE_LABELS[locale] }))}
@@ -48,7 +47,7 @@ export function LanguagePicker({ language, model, models, onConfigChanged }: { l
   // have a dozen each.
   // «Авто» and the language names are built at render time for the current
   // locale, which loads after the first render and changes with the interface.
-  const locale = useLocale();
+  const locale = speechLanguage(useLocale());
   const options: Array<SelectOption<string>> = [
     { value: "auto", label: t("Авто"), icon: "globe" },
     ...speechLanguages(model, models).map((item) => ({

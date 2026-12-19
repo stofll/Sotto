@@ -155,7 +155,9 @@ pub async fn fetch_models(
         return Err(match status.as_u16() {
             401 | 403 => crate::ui_text::t("ключ не подошёл"),
             404 => crate::ui_text::t("провайдер не отдаёт список моделей"),
-            code => crate::ui_text::t("провайдер ответил {p0}").replace("{p0}", &code.to_string()),
+            code => {
+                crate::ui_text::t("провайдер вернул HTTP {p0}").replace("{p0}", &code.to_string())
+            }
         });
     }
 

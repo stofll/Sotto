@@ -326,9 +326,31 @@ def test_recording_mode(app, page):
     )
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_all_interface_languages_preserve_speech(app, page, theme, output_path):
+    ui = app(config={"language": "auto", "theme": theme})
+    picker = page.locator(".lang-row__ui-language button")
+    for locale, name in [
+        ("de", "Deutsch"), ("fr", "Français"), ("es", "Español"), ("it", "Italiano"),
+        ("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"),
+        ("uk", "Українська"), ("pl", "Polski"), ("nl", "Nederlands"),
+        ("tr", "Türkçe"), ("cs", "Čeština"), ("ro", "Română"),
+        ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"), ("ja", "日本語"), ("ko", "한국어"),
+    ]:
+        picker.click()
+        page.get_by_role("option", name=name, exact=True).click()
+        expect(page.locator("html")).to_have_attribute("lang", locale)
+        expect(picker).to_contain_text(name)
+        assert ui.state()["config"]["language"] == "auto"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if locale in {"de", "pt-BR", "zh-Hant", "ko"}:
+            page.screenshot(path=str(Path(output_path) / f"settings-{locale}.png"), animations="disabled")
+
+
 def test_locale_changes_live_and_persists(app, page):
     ui = app()
-    page.get_by_role("button", name="English", exact=True).click()
+    page.locator(".lang-row__ui-language button").click()
+    page.get_by_role("option", name="English", exact=True).click()
     ui.saved("ui_language", "en")
     expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
     page.reload()
@@ -340,9 +362,11 @@ def test_speech_language_labels_follow_the_interface_locale(app, page):
     picker = page.locator(".custom-select--language")
     # English strings load after the first render; the label must not stay Russian.
     expect(picker).to_contain_text("Auto")
-    page.get_by_role("button", name="Русский", exact=True).click()
+    page.locator(".lang-row__ui-language button").click()
+    page.get_by_role("option", name="Русский", exact=True).click()
     expect(picker).to_contain_text("Авто")
-    page.get_by_role("button", name="English", exact=True).click()
+    page.locator(".lang-row__ui-language button").click()
+    page.get_by_role("option", name="English", exact=True).click()
     expect(picker).to_contain_text("Auto")
 
 
@@ -402,7 +426,7 @@ def test_locale_save_failure_keeps_language_and_selection(
 ):
     ui = app(config={"ui_language": locale, "theme": theme})
     ui.queue("save_config", {"hold": True})
-    button = page.get_by_role("button", name=label, exact=True)
+    button = page.locator(".lang-row__ui-language button")
     button.focus()
     expect(button).to_be_focused()
     Path(output_path).mkdir(parents=True, exist_ok=True)
@@ -410,22 +434,24 @@ def test_locale_save_failure_keeps_language_and_selection(
         path=str(Path(output_path) / "locale-focused.png"), animations="disabled"
     )
     button.press("Enter")
+    page.get_by_role("option", name=label, exact=True).press("Enter")
     expect(button).to_be_disabled()
     page.screenshot(
         path=str(Path(output_path) / "locale-pending.png"), animations="disabled"
     )
     expect(page.locator("html")).to_have_attribute("lang", locale)
-    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(button).not_to_contain_text(label)
     ui.settle("save_config", error="Synthetic language save failure")
     expect(page.get_by_role("alert")).to_contain_text("Synthetic language save failure")
     expect(button).to_be_enabled()
     expect(page.locator("html")).to_have_attribute("lang", locale)
-    expect(button).to_have_attribute("aria-pressed", "false")
+    expect(button).not_to_contain_text(label)
     assert ui.state()["config"]["ui_language"] == locale
     button.click()
+    page.get_by_role("option", name=label, exact=True).click()
     ui.saved("ui_language", next_locale)
     expect(page.locator("html")).to_have_attribute("lang", next_locale)
-    expect(button).to_have_attribute("aria-pressed", "true")
+    expect(button).to_contain_text(label)
 
 
 def test_microphone_selection(app, page):
@@ -1216,7 +1242,7 @@ def test_audio_recordings_are_opt_in_with_a_keep_limit(app, page):
     expect(switch).not_to_be_checked()
     expect(keep).to_be_disabled()
     expect(keep).to_have_text("Последние 50")
-    expect(row.get_by_role("button", name="Открыть папку")).to_contain_text("3.0 МБ")
+    expect(row.get_by_role("button", name="Открыть папку")).to_contain_text("3,0 МБ")
 
     switch.check()
     ui.saved("debug_save_recordings", True)

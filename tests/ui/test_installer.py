@@ -116,12 +116,46 @@ def setup_app(page, setup_server, pytestconfig):
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
+def test_setup_language_menu_reaches_every_translation(setup_app, page, theme):
+    page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+    setup_app()
+    page.set_viewport_size({"width": 540, "height": 520})
+    for locale, label, action in [
+        ("en", "English", "Install"),
+        ("de", "Deutsch", "Installieren"),
+        ("fr", "Français", "Installer"),
+        ("es", "Español", "Instalar"),
+        ("it", "Italiano", "Installa"),
+        ("pt-BR", "Português (Brasil)", "Instalar"),
+        ("pt-PT", "Português (Portugal)", "Instalar"),
+        ("uk", "Українська", "Встановити"),
+        ("pl", "Polski", "Zainstaluj"),
+        ("nl", "Nederlands", "Installeren"),
+        ("tr", "Türkçe", "Yükle"),
+        ("cs", "Čeština", "Nainstalovat"),
+        ("ro", "Română", "Instalează"),
+        ("zh-Hans", "简体中文", "安装"),
+        ("zh-Hant", "繁體中文", "安裝"),
+        ("ja", "日本語", "インストール"),
+        ("ko", "한국어", "설치"),
+        ("ru", "Русский", "Установить"),
+    ]:
+        page.locator(".setup-tools .custom-select__button").press("Enter")
+        expect(page.get_by_role("option")).to_have_count(18)
+        page.get_by_role("option", name=label, exact=True).click()
+        expect(page.locator("html")).to_have_attribute("lang", locale)
+        expect(page.get_by_role("button", name=action, exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
 @pytest.mark.parametrize("locale", ["ru", "en"])
 def test_setup_layout_and_keyboard(setup_app, page, theme, locale, output_path):
     page.emulate_media(color_scheme=theme, reduced_motion="reduce")
     setup_app()
     if locale == "en":
         page.get_by_role("button", name="Сменить язык").click()
+        page.get_by_role("option", name="English", exact=True).click()
     page.set_viewport_size({"width": 540, "height": 520})
     button = page.get_by_role(
         "button", name="Install" if locale == "en" else "Установить", exact=True
@@ -192,6 +226,7 @@ def test_options_survive_back_and_reach_installer(
     setup_app()
     if locale == "en":
         page.get_by_role("button", name="Сменить язык").click()
+        page.get_by_role("option", name="English", exact=True).click()
     page.set_viewport_size({"width": 540, "height": 520})
     options = page.get_by_role(
         "button",
@@ -303,6 +338,7 @@ def test_newer_installed_version_is_explained(setup_app, page, locale):
     setup_app()
     if locale == "en":
         page.get_by_role("button", name="Сменить язык").click()
+        page.get_by_role("option", name="English", exact=True).click()
     page.get_by_role(
         "button", name="Install" if locale == "en" else "Установить", exact=True
     ).click()
@@ -344,6 +380,7 @@ def test_update_starts_automatically_and_can_retry(
     page.goto(setup_server + "/?update")
     if locale == "en":
         page.get_by_role("button", name="Сменить язык").click()
+        page.get_by_role("option", name="English", exact=True).click()
     expect(
         page.get_by_role(
             "heading", name="Updating Sotto" if locale == "en" else "Обновляем Sotto"

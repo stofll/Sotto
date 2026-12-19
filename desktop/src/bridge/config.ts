@@ -8,7 +8,7 @@ export type ReplacementBaseline = [
 
 export type TelemetryDecision = {
   source: "first_dictation" | "settings";
-  ui_language: "ru" | "en";
+  ui_language: import("../i18n").Locale;
 };
 
 export type SaveConfigChange = (

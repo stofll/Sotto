@@ -69,7 +69,7 @@ def test_status_and_date_filters_cover_unloaded_rows(app, page):
     expect(page.get_by_text("Ничего не найдено", exact=True)).to_be_visible()
     page.get_by_role("button", name="Неделя", exact=True).click()
     expect(page.get_by_test_id("history-entry-7")).to_be_visible()
-    page.get_by_role("button", name="Fallback", exact=True).click()
+    page.get_by_role("button", name="Сбой LLM", exact=True).click()
     expect(page.get_by_test_id("history-entry-8")).to_be_visible()
     expect(page.get_by_test_id("history-entry-7")).to_have_count(0)
 

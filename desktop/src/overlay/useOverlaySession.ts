@@ -30,7 +30,7 @@ function shortAiProblem(payload?: Pick<TranscriptionPayload, "ai_problem" | "ai_
   }
   if (!ai?.fallback) return "";
   // Still running: the answer, if it comes, goes into the history entry.
-  if (ai.skipped_reason === "provider_timeout" && ai.late_pending) return t("LLM не успела — ответ появится в истории");
+  if (ai.skipped_reason === "provider_timeout" && ai.late_pending) return t("LLM не успела. Поздний ответ сохранится в истории");
   if (ai.skipped_reason === "provider_timeout") return t("LLM не ответила, использован локальный текст");
   if (ai.skipped_reason === "provider_quota_or_rate_limit") return t("Лимит LLM, использован локальный текст");
   return t("Ошибка LLM, использован локальный текст");

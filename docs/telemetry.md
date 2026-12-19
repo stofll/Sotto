@@ -64,7 +64,7 @@ All events contain `schema_version` (`3`), `app_version`, `release_channel`, `os
 Measures launches, version adoption, and a low-cardinality snapshot of enabled product features:
 
 - `start_mode`: `interactive` or `autostart`
-- `ui_language` is the native interface language resolved at launch (`ru` or `en`). `ui_language_source` is `manual` for a supported saved preference and `auto` otherwise. Earlier builds could report automatic choices as `other`.
+- `ui_language` is the native interface language resolved at launch (one of the [supported interface languages](onboarding.md#interface-language)). `ui_language_source` is `manual` for a supported saved preference and `auto` otherwise. Earlier builds could report automatic choices as `other`.
 - `system_language` uses a fixed list of language codes, including `pt-BR`, `pt-PT`, `zh-Hans` and `zh-Hant`. Unrecognized languages become `other`. `ui_language_supported` indicates whether this build has a translation for the system language, independent of the selected language.
 - `onboarding_completed`, `model_downloaded`, `configured_model` (catalogue ID, `custom_local`, or `none`), `speech_language` (`auto`, `ru`, `en`, or `other`), `pipeline_mode`, `recording_mode`
 - `enabled_presets` (allow-listed built-in dictionary IDs), `has_custom_dictionary`, `configured_replacements_bucket`, `llm_profiles_bucket`
@@ -85,6 +85,8 @@ Count reported opt-outs as a lower bound. Keep DAU, WAU and MAU based on unique 
 ### `transcription.completed`
 
 Emitted once for a successful microphone or file transcription. A paste failure is still a completed transcription and is represented by `paste_result: failed`.
+
+For automatic paste, `paste_result: success` means Sotto dispatched the paste command. The target application may still ignore it. Label this metric as command dispatch when comparing builds, since improved focus checks can increase the number of detected failures.
 
 - `source`: `microphone` or `file`
 - `pipeline_mode`: `local`, `hybrid`, `cloud`, or `other`

@@ -1,5 +1,5 @@
 import type { ModelInfo } from "../bridge/types";
-import { getLocale, t, tPlural } from "../i18n";
+import { formatDecimal, getLocale, t, tPlural } from "../i18n";
 
 // Shown only when the backend did not answer `list_models`. The values must
 // match the catalog in `model.rs`, otherwise the fallback list lies about the
@@ -108,7 +108,7 @@ export function modelMetadata(model: ModelInfo): string {
 export function formatDownloadBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / 1024 / 1024)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
+  return `${formatDecimal(bytes / 1024 ** 3, 1)} GB`;
 }
 
 /** A download progress event exactly as it arrives from the backend. */
@@ -202,7 +202,7 @@ export type NamedLanguage = { code: string; name: string };
 export function namedLanguages(codes: Iterable<string>): NamedLanguage[] {
   return [...new Set(codes)]
     .map((code) => ({ code, name: languageName(code) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name, getLocale()));
 }
 
 /**

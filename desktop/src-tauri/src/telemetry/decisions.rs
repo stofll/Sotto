@@ -12,18 +12,25 @@ enum Source {
     Settings,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Interface {
-    Ru,
-    En,
-}
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Interface(&'static str);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TelemetryDecision {
     source: Source,
+    #[serde(deserialize_with = "interface")]
     ui_language: Interface,
+}
+
+fn interface<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Interface, D::Error> {
+    let code = String::deserialize(input)?;
+    crate::ui_text::LOCALES
+        .iter()
+        .copied()
+        .find(|&tag| tag == code)
+        .map(Interface)
+        .ok_or_else(|| serde::de::Error::custom("unsupported interface language"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,6 +173,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decisions_only_accept_installed_interface_codes() {
+        for &tag in crate::ui_text::LOCALES {
+            let decision: TelemetryDecision = serde_json::from_value(serde_json::json!({
+                "source": "settings", "ui_language": tag
+            }))
+            .unwrap();
+            assert_eq!(decision.ui_language.0, tag);
+        }
+        assert!(serde_json::from_str::<TelemetryDecision>(
+            r#"{"source":"settings","ui_language":"en-US-private"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
     fn only_a_new_opt_out_can_send_once() {
         let decision: TelemetryDecision =
             serde_json::from_str(r#"{"source":"settings","ui_language":"en"}"#).unwrap();
@@ -192,7 +214,7 @@ mod tests {
         .unwrap();
         let decision = TelemetryDecision {
             source: Source::FirstDictation,
-            ui_language: Interface::Ru,
+            ui_language: Interface("ru"),
         };
         let row = opt_out_report(&conn, decision.payload(&conn).unwrap(), 1.5).unwrap();
         assert_eq!(row.timestamp, "1970-01-01T00:00:01.500Z");

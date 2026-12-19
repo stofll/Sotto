@@ -17,6 +17,11 @@ const base = {
 };
 
 describe("overlayDetail", () => {
+    it.each([null, 128])("не обещает приём текста после отправки Ctrl+V (%s)", (pastedLength) => {
+        const detail = overlayDetail({ ...base, state: "pasted", pastedLength });
+        expect(detail).toEqual({ kind: "text", text: pastedLength === null ? "Команда вставки отправлена" : "На вставку отправлено 128 симв." });
+    });
+
     it("ничего не обещает, пока текст только распознан", () => {
         const detail = overlayDetail({ ...base, state: "done", pastedLength: 42 });
         // Even when the length is known from somewhere, in this phase it is not

@@ -50,15 +50,15 @@ function transcriptionModelLabel(entry: HistoryEntry): string {
   return model || t("модель не сохранена");
 }
 
-function dayBucketLabel(unix: number): string {
+function dayBucketLabel(unix: number, locale: string): string {
   const date = new Date(unix * 1000);
   const now = new Date();
   const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const diffDays = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
   if (diffDays === 0) return t("Сегодня");
   if (diffDays === 1) return t("Вчера");
-  if (diffDays < 7) return date.toLocaleDateString(localeTag(), { weekday: "long" });
-  return date.toLocaleDateString(localeTag(), { day: "2-digit", month: "long", year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  if (diffDays < 7) return date.toLocaleDateString(locale, { weekday: "long" });
+  return date.toLocaleDateString(locale, { day: "2-digit", month: "long", year: date.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
 /** Above an answer a check turned down. In a long text the check judged one
@@ -165,14 +165,14 @@ export function pagerItems(page: number, pageCount: number): Array<number | "gap
   return items;
 }
 
-function groupByDay(entries: HistoryEntry[]): Array<{ key: string; label: string; entries: HistoryEntry[] }> {
+function groupByDay(entries: HistoryEntry[], locale: string): Array<{ key: string; label: string; entries: HistoryEntry[] }> {
   const groups: Array<{ key: string; label: string; entries: HistoryEntry[] }> = [];
   for (const entry of entries) {
     const d = new Date(entry.timestamp * 1000);
     const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
     let bucket = groups.find((g) => g.key === key);
     if (!bucket) {
-      bucket = { key, label: dayBucketLabel(entry.timestamp), entries: [] };
+      bucket = { key, label: dayBucketLabel(entry.timestamp, locale), entries: [] };
       groups.push(bucket);
     }
     bucket.entries.push(entry);
@@ -701,11 +701,12 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
   }
 
   const pageCount = Math.max(1, Math.ceil(filteredCount / HISTORY_PAGE_SIZE));
+  const locale = localeTag();
   const groups = useMemo(
     () => groupedByDay
-      ? groupByDay(entries)
+      ? groupByDay(entries, locale)
       : (entries.length ? [{ key: "all", label: "", entries }] : []),
-    [entries, groupedByDay],
+    [entries, groupedByDay, locale],
   );
 
   const filterIsActive = query.trim().length > 0 || statusFilter !== "all" || dateFilter !== "all";
@@ -796,7 +797,7 @@ export function HistoryPage({ focus = null, config = null }: { focus?: { id: num
           <EmptyState
             icon="clock"
             title={t("История пуста")}
-            hint={t("Здесь будут появляться последние транскрипции. Хранятся локально, не покидают этот компьютер.")}
+            hint={t("Здесь появятся последние транскрипции. История хранится на этом компьютере.")}
           />
         ) : filteredCount === 0 ? (
           <EmptyState
@@ -938,7 +939,7 @@ function FiltersBar({
           options={[
             { value: "all", label: t("Все") },
             { value: "processed", label: t("Обработано") },
-            { value: "fallback", label: "Fallback" },
+            { value: "fallback", label: t("Сбой LLM") },
             { value: "skipped", label: t("Без LLM") },
           ]}
         />

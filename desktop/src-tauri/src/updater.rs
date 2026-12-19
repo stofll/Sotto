@@ -290,8 +290,7 @@ pub fn unsupported_reason() -> Option<String> {
             "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.",
         ));
     }
-    cfg!(debug_assertions)
-        .then(|| crate::ui_text::t("обновления работают только в собранном приложении"))
+    cfg!(debug_assertions).then(|| crate::ui_text::t("В режиме разработки обновления недоступны"))
 }
 
 /// Records which version an update installs. The updater restarts Sotto with
@@ -601,7 +600,7 @@ mod tests {
         // A debug build must never contact the update server.
         assert_eq!(
             unsupported_reason().as_deref(),
-            Some("обновления работают только в собранном приложении")
+            Some("В режиме разработки обновления недоступны")
         );
     }
 

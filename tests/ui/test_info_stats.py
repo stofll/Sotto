@@ -216,6 +216,24 @@ def test_stats_periods_and_refresh(app, page):
     expect(page.get_by_test_id("page-stats")).to_contain_text(re.compile(r"4\s*321"))
 
 
+@pytest.mark.parametrize("locale", ["ru", "en", "pt-BR", "zh-Hant"])
+def test_heatmap_weekdays_follow_actual_dates(app, page, locale):
+    ui = app(config={"ui_language": locale})
+    region = ui.nav("stats")
+    expect(page.locator("html")).to_have_attribute("lang", locale)
+    duration = {"ru": "30 дней", "en": "30 days", "pt-BR": "30 dias", "zh-Hant": "30天"}
+    expect(region).to_contain_text(duration[locale])
+    cells = region.locator(".heatmap-week").first.locator(".heatmap-cell")
+    expect(cells).to_have_count(7)
+    for row in [0, 2, 4]:
+        day = cells.nth(row).evaluate("""(cell, row) => {
+          const date = new Date();
+          date.setDate(date.getDate() - 83 + row);
+          return new Intl.DateTimeFormat(document.documentElement.lang, {weekday: 'short'}).format(date);
+        }""", row)
+        expect(region.get_by_test_id("heatmap-weekdays").locator("span").nth(row)).to_have_text(day)
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_heatmap_levels_remain_distinct_for_interface_colors(
     app, page, theme, output_path
@@ -295,20 +313,21 @@ def test_heatmap_updates_with_interface_color(app, page, theme):
     assert contrast(after[0], after[-1]) >= 4.0
 
 
-def test_paste_test_waits_before_pasting_and_reports_success(app, page):
+def test_paste_test_waits_before_pasting_and_reports_dispatch(app, page):
     # The countdown is the whole point of the control: pasting on the click
     # itself would deliver the text into this settings window.
     ui = app()
     ui.nav("info")
     ui.queue(
-        "test_paste", {"result": "Paste OK. Text на буфере: Тест вставки Sotto — 1"}
+        "test_paste", {"result": "Команда вставки отправлена. Проверьте, появился ли в поле текст «Тест вставки Sotto — 1»."}
     )
     button = page.get_by_test_id("paste-test")
-    button.click()
+    button.focus()
+    button.press("Enter")
     expect(button).to_be_disabled()
     assert not ui.calls("test_paste")
     expect(page.get_by_test_id("paste-test-result")).to_contain_text(
-        "Paste OK", timeout=10_000
+        "Проверьте, появился ли в поле текст", timeout=10_000
     )
     assert len(ui.calls("test_paste")) == 1
     expect(button).to_be_enabled()

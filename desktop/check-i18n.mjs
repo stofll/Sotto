@@ -103,6 +103,7 @@ if (staleIndex) console.error("keys.json is stale. Run cargo xtask i18n --keys f
 // a plural key and its value have no effect on the initializer's type.
 const enSource = ts.createSourceFile("en.ts", fs.readFileSync("src/i18n/en.ts", "utf8"), ts.ScriptTarget.Latest);
 const translated = new Set();
+const english = Object.create(null);
 for (const statement of enSource.statements) {
   if (!ts.isVariableStatement(statement)) continue;
   for (const { name, initializer } of statement.declarationList.declarations) {
@@ -115,6 +116,8 @@ for (const statement of enSource.statements) {
         continue;
       }
       translated.add(key);
+      const value = property.initializer;
+      english[key] = ts.isArrayLiteralExpression(value) ? value.elements.map(item => item.text) : value.text;
     }
   }
 }
@@ -141,4 +144,60 @@ if (bare.length) {
   for (const b of bare) console.log(`  ${b.file}:${b.line} ${JSON.stringify(b.text)}`);
 }
 
-process.exit(missing.length || stale.length || bare.length || staleIndex ? 1 : 0);
+const { LOCALES } = await import("./src/i18n/index.ts");
+const placeholders = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join(",");
+// Literal commands, file formats and API field names are copied by users.
+const technical = [
+  /⌘V|Ctrl\+V|--toggle-dictation|https?:\/\/(?:api\.example\.com\/v1)?|UTF-8|\bWAV\b|пул реквест/g,
+  /\/v1\/models|claude-\*|gemini-3\.5-transcribe|scribe_v2|MAI-Transcribe|qwen3\.6-plus|<dictation>/g,
+  /\b(?:replacement_rules|base_url|usage_count|true|false)\b/g,
+];
+function requiredLiterals(key) {
+  const tokens = technical.flatMap(pattern => key.match(pattern) ?? []);
+  if (key.startsWith("Поле ") || key.startsWith("JSON словаря ")) {
+    tokens.push(...key.match(/\b(?:id|find|replace|match|kind|word|phrase|contains|regex|rule|template|version|name|description|words)\b/g) ?? []);
+  }
+  return tokens;
+}
+function validateText(tag, key, text, expected) {
+  if (typeof text !== "string" || !text.trim() || /[▁�]|<unk>/.test(text)) return "empty or broken text";
+  if (placeholders(text) !== expected) return "placeholder mismatch";
+  const missing = requiredLiterals(key).filter(token => !text.includes(token));
+  if (missing.length) return "missing " + missing.join(", ");
+  if (tag !== "uk" && tag !== "en" && /[А-Яа-яЁё]/.test(text) && !/[А-Яа-яЁё]/.test(String(english[key]))) {
+    return "unexpected Cyrillic";
+  }
+}
+let invalid = 0;
+const locales = LOCALES.filter(tag => tag !== "ru");
+for (const tag of locales) {
+  const dict = tag === "en" ? english : JSON.parse(fs.readFileSync(`src/i18n/locales/${tag}.json`, "utf8"));
+  let errors = 0;
+  function report(key, reason) {
+    invalid++;
+    if (errors++ < 10) console.error(`${tag}: ${reason} for ${key}`);
+  }
+  const forms = ["uk", "pl", "cs", "ro"].includes(tag) ? 3 :
+    ["tr", "zh-Hans", "zh-Hant", "ja", "ko"].includes(tag) ? 1 : 2;
+  for (const key of new Set([...used, ...Object.keys(dict)])) {
+    const value = dict[key];
+    const plural = plurals.has(key);
+    const expected = placeholders(plural ? key.split("|")[0] : key);
+    if (!used.has(key) || plural !== Array.isArray(value) || (plural && value.length !== forms)) {
+      report(key, "stale key or wrong plural forms");
+      continue;
+    }
+    for (const text of [value].flat()) {
+      const reason = validateText(tag, key, text, expected);
+      if (reason) report(key, reason);
+    }
+  }
+  if (tag === "en") continue;
+  const native = JSON.parse(fs.readFileSync(`src-tauri/src/ui_text/${tag}.json`, "utf8"));
+  for (const [key, text] of Object.entries(native)) {
+    const reason = validateText(tag, key, text, placeholders(key));
+    if (reason) report(key, reason);
+  }
+}
+console.log(`Translation languages: ${locales.length}, invalid translations: ${invalid}`);
+process.exit(missing.length || stale.length || bare.length || staleIndex || invalid ? 1 : 0);
