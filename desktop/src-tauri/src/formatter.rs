@@ -1401,6 +1401,46 @@ mod localized_preview_tests {
     use super::*;
 
     #[test]
+    fn translated_examples_match_as_whole_words_in_the_real_preview() {
+        let fixtures: Value =
+            serde_json::from_str(include_str!("../../src/pages/textExamples.fixture.json"))
+                .unwrap();
+        let source = &fixtures[0];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/i18n/locales");
+        let mut failures = Vec::new();
+        for &tag in &crate::ui_text::LOCALES[2..] {
+            let file = std::fs::read(root.join(format!("{tag}.json"))).unwrap();
+            let strings: Value = serde_json::from_slice(&file).unwrap();
+            let translate = |s: &str| strings[s].as_str().unwrap_or(s).to_owned();
+            let sample = translate(source["sample"].as_str().unwrap());
+            let rules: Vec<_> = source["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(index, pair)| {
+                    serde_json::json!({
+                        "id": index.to_string(),
+                        "find": translate(pair[0].as_str().unwrap()),
+                        "replace": translate(pair[1].as_str().unwrap()),
+                        "match": "word", "split_variants": true, "enabled": true,
+                        "preserve_case": false, "case_sensitive": false
+                    })
+                })
+                .collect();
+            let config =
+                serde_json::json!({"language": tag.split('-').next(), "replacement_rules": rules});
+            let matches = preview_replacements(&sample, &config)
+                .unwrap()
+                .matched_rules;
+            if matches.len() != rules.len() {
+                failures.push(format!("{tag}: {} of {}", matches.len(), rules.len()));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join(", "));
+    }
+
+    #[test]
     fn ui_samples_demonstrate_real_cleanup_and_every_suggested_rule() {
         let fixtures: Value =
             serde_json::from_str(include_str!("../../src/pages/textExamples.fixture.json"))

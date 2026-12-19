@@ -1,5 +1,5 @@
 //! Windows-only helpers for paste: capture/restore foreground HWND, release
-//! stuck modifier keys, verify paste via clipboard readback.
+//! stuck modifier keys, verify clipboard writes.
 //!
 //! All public items are `cfg(windows)`; the module is empty on macOS/Linux.
 //! Hotkey handler and paste pipeline run in different threads (hotkey-handler
@@ -128,18 +128,49 @@ pub fn clear_captured_hwnd() {
 }
 
 fn validate_paste_target(hwnd: HWND) -> Result<(), String> {
-    // SAFETY: IsWindow checks an opaque handle without changing focus.
-    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
-        return Err("paste target no longer exists".into());
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowLongW, ES_READONLY, GWL_STYLE,
+    };
+    let mut name = [0u16; 64];
+    // SAFETY: Win32 validates the handle and writes at most name.len() units.
+    let len = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+    let class = String::from_utf16_lossy(&name[..len as usize]).to_ascii_lowercase();
+    // Custom editors and browsers can accept paste without a native caret.
+    let edit = class == "edit" || class.starts_with("richedit");
+    if matches!(class.as_str(), "" | "button" | "static" | "progman" | "workerw" | "shell_traywnd")
+        // SAFETY: GWL_STYLE reads only the control's style bits.
+        || (edit && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } & ES_READONLY != 0)
+    {
+        return Err(crate::ui_text::t("Выберите поле для ввода текста."));
     }
     Ok(())
+}
+
+pub fn check_paste_focus(expected: Option<HWND>) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GUITHREADINFO, GUI_INMENUMODE,
+    };
+    // SAFETY: all fields are numeric. Thread zero queries the foreground queue.
+    let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0
+        || info.hwndActive == 0
+        || expected.is_some_and(|hwnd| hwnd != info.hwndActive)
+        || info.flags & GUI_INMENUMODE != 0
+    {
+        return Err(crate::ui_text::t("Выберите поле для ввода текста."));
+    }
+    validate_paste_target(info.hwndFocus)
 }
 
 /// Restore the dictation target without injecting Alt, which activates menu
 /// access keys in editors such as Notepad. Refuse to paste into another app
 /// when Windows denies the foreground request. Returns whether focus changed.
 fn force_focus(hwnd: HWND) -> Result<bool, String> {
-    validate_paste_target(hwnd)?;
+    // SAFETY: IsWindow only queries the handle.
+    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
+        return Err("paste target no longer exists".into());
+    }
     // SAFETY: Win32 validates these opaque handles; no pointers are dereferenced.
     unsafe {
         if GetForegroundWindow() == hwnd {
@@ -161,12 +192,7 @@ pub fn prepare_paste_target(hwnd: HWND, clipboard_confirmed: bool) -> Result<(),
     if needs_paste_delay(clipboard_confirmed, restored, released) {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    // Focus may have moved again while the input queue was settling.
-    // SAFETY: this only queries the foreground window handle.
-    if unsafe { GetForegroundWindow() } != hwnd {
-        return Err("paste target lost focus".into());
-    }
-    Ok(())
+    check_paste_focus(Some(hwnd))
 }
 
 fn needs_paste_delay(clipboard_confirmed: bool, restored: bool, released: bool) -> bool {
@@ -195,7 +221,7 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 
 /// Synthesize Ctrl+V via `SendInput` using RAW virtual-key codes.
 ///
-/// This is Strategy 1 of the Windows paste pipeline. It exists because
+/// Use raw virtual keys because
 /// enigo cannot do this correctly under a non-Latin keyboard layout.
 /// `enigo::Key::Unicode('v')` resolves the key through `VkKeyScanW`
 /// against the FOREGROUND WINDOW's layout; with a Russian layout active
@@ -218,9 +244,21 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 /// rather than the VK.
 ///
 /// Returns `Err` when `SendInput` injects fewer events than requested,
-/// which is how a UIPI block surfaces. That is a real signal the caller
-/// can escalate on, unlike `keybd_event` (Strategy 2), which is `void`.
+/// including when UIPI blocks injection.
 pub fn send_ctrl_v_sendinput() -> Result<(), String> {
+    send_ctrl_v_with(|inputs| {
+        // SAFETY: the count and pointer come from the same live INPUT slice.
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        }
+    })
+}
+
+fn send_ctrl_v_with(mut send: impl FnMut(&[INPUT]) -> u32) -> Result<(), String> {
     // SAFETY: `MapVirtualKeyW` is a pure VK→scan-code lookup with no
     // pointer arguments.
     let ctrl_scan = unsafe { MapVirtualKeyW(VK_CONTROL as u32, MAPVK_VK_TO_VSC) } as u16;
@@ -232,19 +270,16 @@ pub fn send_ctrl_v_sendinput() -> Result<(), String> {
         key_input(VK_V, v_scan, KEYEVENTF_KEYUP),
         key_input(VK_CONTROL, ctrl_scan, KEYEVENTF_KEYUP),
     ];
-    // SAFETY: `inputs` is a live array, and both the count and the struct
-    // size passed alongside it are derived from that array — a mismatched
-    // `cbSize` is the documented way to make `SendInput` read wrong.
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
+    let sent = send(&inputs);
     if sent as usize == inputs.len() {
         Ok(())
     } else {
+        // Release only keys left down by the accepted prefix. Never repeat V-down.
+        match sent {
+            1 | 3 => _ = send(&inputs[3..]),
+            2 => _ = send(&inputs[2..]),
+            _ => {}
+        }
         Err(format!(
             "SendInput injected {sent}/{} events (UIPI block?)",
             inputs.len()
@@ -289,34 +324,6 @@ pub fn send_enter_sendinput() -> Result<(), String> {
     }
 }
 
-/// Synthesize a Ctrl+V keystroke via the legacy `keybd_event` API.
-///
-/// This is Strategy 2 of the Windows paste pipeline — a fallback for when
-/// the enigo SendInput path is blocked (e.g. the focus window does not
-/// process `WM_KEYDOWN`/`WM_CHAR` sequences the way enigo emits them,
-/// or some accessibility software is sitting between us and the input
-/// stack).
-///
-/// The legacy `keybd_event` API is still supported on Windows 10/11 for
-/// compatibility and is the documented fallback for `SendInput` issues
-/// in UIPI scenarios. Produces the same VK_CONTROL + VK_V sequence as
-/// Strategy 1 but bypasses enigo's higher-level key translation.
-///
-/// `bScan` is set to 0 for both events — Windows resolves the scan code
-/// from the VK; passing an explicit scan code would force a hardware-
-/// specific code that might not match the user's layout.
-pub fn send_ctrl_v_keybd_event() -> Result<(), String> {
-    // SAFETY: `keybd_event` takes scalars only and is callable from any
-    // thread; there is nothing here for the caller to get wrong.
-    unsafe {
-        keybd_event(VK_CONTROL as u8, 0, 0, 0); // Ctrl down
-        keybd_event(0x56, 0, 0, 0); // 'V' down (VK_V = 0x56)
-        keybd_event(0x56, 0, KEYEVENTF_KEYUP, 0); // 'V' up
-        keybd_event(VK_CONTROL as u8, 0, KEYEVENTF_KEYUP, 0); // Ctrl up
-    }
-    Ok(())
-}
-
 /// Release held modifiers and report whether any key-up events were queued.
 ///
 /// Rationale: if the user is holding (say) Shift when a paste failure
@@ -327,8 +334,7 @@ pub fn send_ctrl_v_keybd_event() -> Result<(), String> {
 /// pressing.
 pub fn release_stuck_modifiers() -> bool {
     let mut released = false;
-    // SAFETY: `keybd_event` takes scalars only — see
-    // `send_ctrl_v_keybd_event`.
+    // SAFETY: keybd_event takes only scalar arguments.
     unsafe {
         for vk in MODIFIER_VKS.iter().copied() {
             // Do not send unsolicited Alt releases to the target menu.
@@ -339,35 +345,6 @@ pub fn release_stuck_modifiers() -> bool {
         }
     }
     released
-}
-
-/// Synthesize a `WM_PASTE` message targeted at `hwnd`. This is Strategy 3
-/// of the Windows paste pipeline — the final fallback.
-///
-/// `WM_PASTE` (`0x0302`) tells the target window to paste from the system
-/// clipboard directly into its own focus. Unlike Strategies 1 and 2 (which
-/// emit keystrokes that the focused window sees), this message is a
-/// higher-level request that the focused window's WndProc typically
-/// processes regardless of the host's input privilege level — a UIPI
-/// block on keystrokes does not necessarily block `WM_PASTE`.
-///
-/// Returns `Err("null hwnd")` for a null `hwnd`. The return value of
-/// `SendMessageW` (an `LRESULT = isize`) is ignored — paste either
-/// happened or it didn't, and we verify that out-of-band via
-/// `clipboard_contains` in the caller.
-pub fn send_wm_paste(hwnd: HWND) -> Result<(), String> {
-    if hwnd == 0 {
-        return Err("null hwnd".into());
-    }
-    // SAFETY: `WM_PASTE` carries no payload, so both message parameters are
-    // plain zeros rather than pointers the callee would follow; the handle
-    // is checked non-null above and validated by Win32.
-    let result = unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_PASTE};
-        SendMessageW(hwnd, WM_PASTE, 0, 0)
-    };
-    let _ = result; // success confirmed by clipboard verification in the caller
-    Ok(())
 }
 
 /// Decode only complete UTF-16 units through the first terminator. GlobalSize
@@ -440,6 +417,71 @@ pub fn clipboard_contains(expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_paste_only_releases_keys_left_down() {
+        for (sent, expected) in [
+            (0, vec![]),
+            (1, vec![VK_CONTROL]),
+            (2, vec![VK_V, VK_CONTROL]),
+            (3, vec![VK_CONTROL]),
+            (4, vec![]),
+        ] {
+            let mut first = true;
+            let mut released = Vec::new();
+            let result = send_ctrl_v_with(|events| {
+                if first {
+                    first = false;
+                    return sent;
+                }
+                for event in events {
+                    // SAFETY: the shortcut is built entirely with key_input.
+                    let key = unsafe { event.Anonymous.ki };
+                    assert_eq!(key.dwFlags, KEYEVENTF_KEYUP);
+                    released.push(key.wVk);
+                }
+                events.len() as u32
+            });
+            assert_eq!(result.is_ok(), sent == 4);
+            assert_eq!(released, expected);
+        }
+    }
+
+    #[test]
+    fn paste_rejects_non_editable_native_controls() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ES_READONLY, HWND_MESSAGE,
+        };
+        for (class, style, accepts) in [
+            ("Edit", 0, true),
+            ("Edit", ES_READONLY as u32, false),
+            ("Button", 0, false),
+        ] {
+            let name: Vec<_> = class.encode_utf16().chain([0]).collect();
+            // SAFETY: private message-only controls never take focus or receive input.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    style,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_ne!(hwnd, 0);
+            let allowed = validate_paste_target(hwnd).is_ok();
+            // SAFETY: created above on this thread.
+            unsafe { DestroyWindow(hwnd) };
+            assert_eq!(allowed, accepts, "{class} style {style}");
+        }
+    }
 
     #[test]
     fn only_a_confirmed_paste_into_an_unchanged_target_can_skip_settling() {

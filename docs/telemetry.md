@@ -12,7 +12,7 @@ Outside the introduction, an installation without a stored `telemetry_enabled` b
 
 Both settings live in `config.json` (`telemetry_enabled`, `telemetry_session_timeout_minutes`) and are written through the ordinary `save_config` merge patch, which re-syncs the live capture gate before it returns — there is no separate telemetry command and no restart is needed.
 
-Only the consent switch has a control in the UI: the session timeout is an aggregation parameter with nothing for a user to decide, so it is set by editing `config.json` and otherwise keeps its default.
+The session timeout is configured in `config.json`. The decision source and interface language travel separately from the settings patch and are never persisted as decision metadata.
 
 A timeout outside the supported range is clamped, never rejected: a hand-edited config must not make unrelated settings unsavable.
 
@@ -53,27 +53,40 @@ The outbox retains at most 1,000 rows and seven days, deleting the oldest rows f
 
 Telemetry failure never blocks or fails recording, transcription, paste, or startup.
 
-Every event also carries `usage_session_id`, the random id of the usage session it belongs to, so per-session insights can be built without correlating on timestamps.
+Events associated with a usage session carry its random `usage_session_id`. The one-time opt-out report has no session ID.
 
-## Event contract (schema version 2)
+## Event contract (schema version 3)
 
-All events contain `schema_version` (`2`), `app_version`, `release_channel`, `os`, `os_major`, and `arch`. `release_channel` is `dev` for debug builds, `beta` for release builds with a SemVer prerelease suffix, and `stable` otherwise; build metadata alone does not make a prerelease. Older events omit it, so do not classify missing values as stable. `os_major` reports only the major OS version (for example `14` or `15` on macOS, `10` or `11` on Windows, falling back to `unknown`), never full patch or build strings.
+All events contain `schema_version` (`3`), `app_version`, `release_channel`, `os`, `os_major`, and `arch`. `release_channel` is `dev` for debug builds, `beta` for release builds with a SemVer prerelease suffix, and `stable` otherwise. Build metadata alone does not make a prerelease. Older events omit the channel, so do not classify missing values as stable. `os_major` reports only the major OS version or `unknown`.
 
 ### `app.started`
 
 Measures launches, version adoption, and a low-cardinality snapshot of enabled product features:
 
 - `start_mode`: `interactive` or `autostart`
-- `ui_language`: `ru`, `en`, or `other`
+- `ui_language` is the native interface language resolved at launch (one of the [supported interface languages](onboarding.md#interface-language)). `ui_language_source` is `manual` for a supported saved preference and `auto` otherwise. Earlier builds could report automatic choices as `other`.
+- `system_language` uses a fixed list of language codes, including `pt-BR`, `pt-PT`, `zh-Hans` and `zh-Hant`. Unrecognized languages become `other`. `ui_language_supported` indicates whether this build has a translation for the system language, independent of the selected language.
 - `onboarding_completed`, `model_downloaded`, `configured_model` (catalogue ID, `custom_local`, or `none`), `speech_language` (`auto`, `ru`, `en`, or `other`), `pipeline_mode`, `recording_mode`
 - `enabled_presets` (allow-listed built-in dictionary IDs), `has_custom_dictionary`, `configured_replacements_bucket`, `llm_profiles_bucket`
 - `auto_paste`, `preserve_clipboard`, `save_recordings`, `sound_feedback`, `auto_start`, `theme`, `overlay_shell`, and on macOS `accessibility_granted`
 
 An app launch does not start a usage session because a tray process may stay open without being used.
 
+### Telemetry decisions
+
+The main window records `telemetry.notice_shown` once per visible notice, `telemetry.details_opened` for each opening of its explanation and `telemetry.notice_dismissed` when the close button is used. Dismissal leaves the decision open. These events use the ordinary delivery gate.
+
+After a successful settings write, `telemetry.kept_enabled` marks the first explicit acceptance and `telemetry.enabled` marks re-enabling. Switching off in the notice or Advanced settings triggers one final `telemetry.disabled` request. It uses the existing installation ID and bypasses the outbox without reopening the gate. It has a five-second timeout, no redirects and no retries. A repeated save of an already disabled setting, a manual file edit or startup with telemetry disabled sends nothing.
+
+Decision events carry `source` (`first_dictation` or `settings`), the rendered `ui_language`, `transcription_count_bucket` (`0`, `1`, `2-5`, `6-20`, `21+`) and `days_since_first_use_bucket` (`0`, `1-7`, `8-30`, `31+`, `unknown`). First use refers to the first successful dictation in local statistics. The report can be lost when storage is busy or delivery fails.
+
+Count reported opt-outs as a lower bound. Keep DAU, WAU and MAU based on unique installations with successful transcriptions. In a separate retention analysis, stop observing an installation at its reported opt-out until re-enabling. A missing decision cannot distinguish continued offline use from abandonment. Use event timestamps because the ordinary outbox may deliver older events later.
+
 ### `transcription.completed`
 
 Emitted once for a successful microphone or file transcription. A paste failure is still a completed transcription and is represented by `paste_result: failed`.
+
+For automatic paste, `paste_result: success` means Sotto dispatched the paste command. The target application may still ignore it. Label this metric as command dispatch when comparing builds, since improved focus checks can increase the number of detected failures.
 
 - `source`: `microphone` or `file`
 - `pipeline_mode`: `local`, `hybrid`, `cloud`, or `other`

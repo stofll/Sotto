@@ -1,6 +1,6 @@
 # Windows setup
 
-Sotto's custom Windows setup opens a small window with the application name, an Install button and slow animated background waves. The original icon stays in the native title bar; installation details open in a popover without scrolling the page. It supports Russian and English, light and dark appearance, keyboard focus and reduced motion. Animation pauses while the window is hidden.
+Sotto's custom Windows setup opens a small window with the application name, an Install button and slow animated background waves. The original icon stays in the native title bar; installation details open in a popover without scrolling the page. The language menu offers the same [18 languages as the app](onboarding.md#interface-language). The installer supports light and dark appearance, keyboard focus and reduced motion. Animation pauses while the window is hidden.
 
 This is a separate Tauri executable. It embeds the existing NSIS package and delegates file replacement, native libraries, shortcuts, previous-name migration and uninstall registration to that package. The setup UI does not load the dictation runtime, application settings, history or speech models. It installs for the current Windows user.
 

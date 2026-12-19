@@ -3,7 +3,7 @@ import { DiffText } from "../components/DiffBlock";
 import { Hint } from "../components/Hint";
 import { Icon } from "../components/Icon";
 import { Segmented } from "../components/Shell";
-import { t } from "../i18n";
+import { formatDecimal, t } from "../i18n";
 
 /** The parts of a transcript both history and file transcription can show:
  *  the stored texts of each stage, the LLM status and the timings. */
@@ -47,7 +47,7 @@ export function aiFallbackLabel(errorType?: string, skippedReason?: string): str
   const code = (errorType === "altered_response" ? skippedReason : errorType) || skippedReason || "";
   if (code === "auth_error" || code === "provider_auth_error") return t("ошибка ключа");
   if (code === "rate_limit" || code === "provider_quota_or_rate_limit") return t("лимит");
-  if (code === "timeout" || code === "provider_timeout") return "timeout";
+  if (code === "timeout" || code === "provider_timeout") return t("Таймаут");
   if (code === "connection_error" || code === "provider_connection_error") return t("сеть");
   if (code === "bad_response" || code === "provider_bad_response") return t("неожиданный ответ");
   if (code === "provider_failed") return t("провайдер отклонил запрос");
@@ -80,7 +80,7 @@ export function aiSkipLabel(code: string): string {
 export function formatSeconds(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "-";
   if (value < 0.1) return t("{p0} мс", { p0: Math.round(value * 1000) });
-  return t("{p0} с", { p0: value.toFixed(value < 10 ? 1 : 0) });
+  return t("{p0} с", { p0: formatDecimal(value, value < 10 ? 1 : 0) });
 }
 
 type Tone = "ok" | "warn" | "mute";

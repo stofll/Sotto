@@ -15,7 +15,10 @@ pub fn effective_language(config: &Value) -> String {
     if let Some(lang) = explicit_language(config) {
         return lang.to_string();
     }
-    let preferred = crate::ui_text::interface_language(config);
+    let interface = crate::ui_text::interface_language(config);
+    let preferred = interface
+        .split_once('-')
+        .map_or(interface, |(base, _)| base);
     if cloud_pipeline(config) {
         return preferred.to_string();
     }

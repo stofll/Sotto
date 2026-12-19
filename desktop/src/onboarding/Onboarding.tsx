@@ -15,7 +15,7 @@ import { downloadSpaceText } from "../pages/modelAssessment";
 import { useModelAssessments } from "../pages/useModelAssessments";
 import { presetLabel } from "../pages/dictionarySets";
 import { dictationControls } from "../pages/runtimePresentation";
-import { t, tPlural, useLocale } from "../i18n";
+import { speechLanguage, t, tPlural, useLocale } from "../i18n";
 import { onboardingExitTab, onboardingModels, onboardingStep } from "./modelChoices";
 import "./onboarding.css";
 
@@ -120,7 +120,7 @@ export default function Onboarding(props: OnboardingProps) {
   const cloud = config.ai_processing?.pipeline_mode === "cloud";
   // A fresh installation has no speech language yet; the interface language is
   // the best guess of what the user will dictate.
-  const choices = onboardingModels(models, config.language?.trim() || locale, config.model);
+  const choices = onboardingModels(models, config.language?.trim() || speechLanguage(locale), config.model);
   // The choice shows and counts at once; its write may still be queued when
   // the user presses the download button.
   const [picked, setPicked] = useState<string | null>(null);

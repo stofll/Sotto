@@ -1061,7 +1061,7 @@ mod transcription_route_tests {
 /// state, derived from the same three inputs.
 pub(crate) fn no_transcription_route_message() -> String {
     crate::ui_text::t(
-        "Модель распознавания не скачана — записывать нечем. Скачайте модель в настройках или включите облачную обработку.",
+        "Модель распознавания не скачана. Скачайте модель в настройках или включите облачное распознавание.",
     )
 }
 

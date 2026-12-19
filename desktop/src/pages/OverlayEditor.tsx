@@ -293,7 +293,7 @@ export function OverlayEditor({ config, onConfigChanged, onClose, template }: {
     : edgeKinds.includes("edge") ? t("край · сюда луч или блик") : t("край · сюда пиксельный блик");
   const language = (config?.language || "ru").toUpperCase();
   const statusText = frame.phase === "processing" ? t("Обрабатываю") : frame.phase === "pasted"
-    ? t("{p0} символов вставлено", { p0: samplePhrase().length }) : frame.phase === "error" ? t("Не удалось открыть микрофон") : "";
+    ? t("На вставку отправлено {p0} симв.", { p0: samplePhrase().length }) : frame.phase === "error" ? t("Не удалось открыть микрофон") : "";
 
   const shownRecipe = radiusDraft ? { ...recipe, style: { ...recipe.style, radius: radiusDraft } } : recipe;
   const [radiusTitle, radiusNames] = styleNames().radius;
@@ -561,7 +561,7 @@ function AfterRecording({ recipe, preferences, names, place }: { recipe: Recipe;
       : shell === "card" ? t("статус встаёт в тело, остальное уходит") : shell === "caps" ? t("статус в чипе, по словам проходит блик")
       : shell === "island" ? t("строка сжимается под статус") : t("статус занимает всю строку") })],
     [t("Вставка"), t("{p0}; держится {p1} с", {
-      p0: round || !recipe.pasted.words ? t("галочка в корпусе") : t("галочка и число вставленных символов"),
+      p0: round || !recipe.pasted.words ? t("галочка в корпусе") : t("галочка и длина текста"),
       p1: PASTED_SECONDS[recipe.pasted.hold].toLocaleString(localeTag()),
     })],
     [t("Ошибка"), round && shell !== "mini" ? t("красный знак ошибки в корпусе") : t("короткая подпись «Ошибка» на месте статуса")],

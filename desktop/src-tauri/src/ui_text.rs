@@ -1,11 +1,7 @@
 //! Localization of the strings that are born in Rust.
 //!
-//! There are few: a tray menu item and half a dozen error messages that travel
-//! to the frontend as they are. A full i18n crate for their sake is an
-//! unnecessary dependency, so the solution here is the same as on the frontend:
-//! the key is the Russian original, the translation is looked up in a table, and
-//! a missing translation falls back to the key.
-//!
+//! Russian source strings are keys. Native dictionaries load once per language
+//! and are embedded so that tray actions work without a webview.
 //! The language is kept in an atomic rather than in Tauri state, because it has
 //! to be read from places without an `AppHandle` — the engine thread, say.
 //!
@@ -24,41 +20,82 @@ static LOCALE: AtomicU8 = AtomicU8::new(RU);
 /// The config key. Separate from `language`: that one is about speech.
 pub const CONFIG_KEY: &str = "ui_language";
 
-/// Apply the language from the config. If an old config does not yet carry the
-/// field we use the same system fallback as the frontend: only an explicitly
-/// Russian or English locale switches the language, everything else falls back
-/// to Russian.
+type Catalog = std::collections::HashMap<String, String>;
+
+macro_rules! languages {
+    ($($tag:literal),*) => {
+        pub(crate) const LOCALES: &[&str] = &["ru", "en", $($tag),*];
+        fn catalog(tag: &str) -> Option<&'static Catalog> {
+            match tag {
+                $($tag => {
+                    static STRINGS: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+                    Some(STRINGS.get_or_init(|| serde_json::from_str(include_str!(concat!("ui_text/", $tag, ".json"))).expect("validated native locale")))
+                },)*
+                _ => None,
+            }
+        }
+    }
+}
+
+languages!(
+    "de", "fr", "es", "it", "pt-BR", "pt-PT", "uk", "pl", "nl", "tr", "cs", "ro", "zh-Hans",
+    "zh-Hant", "ja", "ko"
+);
+
 pub fn set_from_config(config: &Value) {
-    let system = system_locale();
-    let locale = resolve_locale(config, system.as_deref());
-    LOCALE.store(locale, Ordering::Relaxed);
+    LOCALE.store(
+        resolve_locale(config, system_locale().as_deref()),
+        Ordering::Relaxed,
+    );
 }
 
 pub(crate) fn interface_language(config: &Value) -> &'static str {
-    if resolve_locale(config, system_locale().as_deref()) == EN {
-        "en"
-    } else {
-        "ru"
+    LOCALES[resolve_locale(config, system_locale().as_deref()) as usize]
+}
+
+pub(crate) fn system_language_wire(tag: &str) -> &'static str {
+    let tag = tag
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let base = parts.next().unwrap_or_default();
+    match (base, parts.next()) {
+        ("pt", Some("br")) => "pt-BR",
+        ("pt", Some("pt")) => "pt-PT",
+        ("zh", Some("hant" | "tw" | "hk" | "mo")) => "zh-Hant",
+        ("zh", Some("hans" | "cn" | "sg")) => "zh-Hans",
+        ("pt", _) => "pt",
+        ("zh", _) => "zh",
+        _ => LOCALES
+            .iter()
+            .copied()
+            .find(|&code| code == base)
+            .unwrap_or("other"),
     }
 }
 
-fn resolve_locale(config: &Value, system_locale: Option<&str>) -> u8 {
-    match config.get(CONFIG_KEY).and_then(Value::as_str) {
-        Some("en") => EN,
-        Some("ru") => RU,
-        _ => match system_locale
-            .and_then(|tag| tag.split(['-', '_']).next())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("en") => EN,
-            _ => RU,
-        },
-    }
+pub(crate) fn supported_locale(code: &str) -> Option<u8> {
+    let code = match code {
+        "pt" => "pt-BR",
+        "zh" => "zh-Hans",
+        _ => code,
+    };
+    LOCALES.iter().position(|&tag| tag == code).map(|i| i as u8)
+}
+
+fn resolve_locale(config: &Value, system: Option<&str>) -> u8 {
+    config
+        .get(CONFIG_KEY)
+        .and_then(Value::as_str)
+        .and_then(supported_locale)
+        .or_else(|| system.and_then(|tag| supported_locale(system_language_wire(tag))))
+        .unwrap_or(EN)
 }
 
 #[cfg(windows)]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 
     // LOCALE_NAME_MAX_LENGTH is 85 including the terminating NUL.
@@ -79,7 +116,7 @@ fn windows_locale_name(buffer: &[u16], written: i32) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-fn system_locale() -> Option<String> {
+pub(crate) fn system_locale() -> Option<String> {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|key| {
@@ -99,7 +136,7 @@ fn system_locale() -> Option<String> {
             .to_vec()
             .into_iter()
             .map(|tag| tag.to_string())
-            .find(|tag| matches!(tag.split(['-', '_']).next(), Some("en" | "ru")));
+            .find(|tag| supported_locale(system_language_wire(tag)).is_some());
     }
     locale
 }
@@ -110,11 +147,13 @@ pub fn t(key: &str) -> String {
 }
 
 fn translate(key: &str, locale: u8) -> &str {
-    if locale == EN {
-        en(key).unwrap_or(key)
-    } else {
-        key
+    if locale == RU {
+        return key;
     }
+    catalog(LOCALES[locale as usize])
+        .and_then(|strings| strings.get(key).map(String::as_str))
+        .or_else(|| en(key))
+        .unwrap_or(key)
 }
 
 fn en(key: &str) -> Option<&'static str> {
@@ -205,8 +244,8 @@ fn en(key: &str) -> Option<&'static str> {
         "Идёт транскрипция файла — дождитесь её окончания." => {
             "A file is being transcribed — wait for it to finish."
         }
-        "Модель распознавания не скачана — записывать нечем. Скачайте модель в настройках или включите облачную обработку." => {
-            "No speech model has been downloaded — there is nothing to record into. Download a model in the settings, or turn on cloud processing."
+        "Модель распознавания не скачана. Скачайте модель в настройках или включите облачное распознавание." => {
+            "No speech recognition model has been downloaded. Download one in Settings or enable cloud transcription."
         }
         "Завершите текущую запись." => "Finish the current recording first.",
         "Движок не ответил. Попробуйте ещё раз." => "The engine did not respond. Try again.",
@@ -215,8 +254,8 @@ fn en(key: &str) -> Option<&'static str> {
         "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data." => {
             "Portable version: download the new ZIP and replace the application files, keeping the data folder."
         }
-        "обновления работают только в собранном приложении" => {
-            "updates work only in an installed build"
+        "В режиме разработки обновления недоступны" => {
+            "Updates are unavailable in development builds"
         }
         "обновление больше недоступно" => "the update is no longer available",
         "Ответ сервера обновлений слишком большой." => "The update server response is too large.",
@@ -229,8 +268,9 @@ fn en(key: &str) -> Option<&'static str> {
             "No sound detected. Say something, and check the connection, the selected microphone and its volume. Silence on its own does not mean access was denied."
         }
         "Тест вставки Sotto — " => "Sotto paste test — ",
-        "Вставка сработала, текст в буфере обмена: {p0}" => {
-            "Paste worked; the text is on the clipboard: {p0}"
+        "Выберите поле для ввода текста." => "Focus a text field.",
+        "Команда вставки отправлена. Проверьте, появился ли в поле текст «{p0}»." => {
+            "Paste command sent. Check the field for “{p0}”."
         }
         "Вставка не удалась: {p0}" => "Paste failed: {p0}",
         // macOS Accessibility.
@@ -246,7 +286,7 @@ fn en(key: &str) -> Option<&'static str> {
         "запрос не прошёл: {p0}" => "the request failed: {p0}",
         "ключ не подошёл" => "the key was rejected",
         "провайдер не отдаёт список моделей" => "the provider does not list its models",
-        "провайдер ответил {p0}" => "the provider answered {p0}",
+        "провайдер вернул HTTP {p0}" => "the provider returned HTTP {p0}",
         "ответ не разобрался: {p0}" => "the response could not be parsed: {p0}",
         "ответ провайдера слишком большой" => "provider response is too large",
         "Термин словаря должен содержать не более 128 символов и 8 слов." => {
@@ -349,15 +389,50 @@ mod tests {
     fn missing_or_unknown_value_uses_supported_system_locale() {
         assert_eq!(resolve_locale(&json!({}), Some("ru-RU")), RU);
         assert_eq!(resolve_locale(&json!({}), Some("en-US")), EN);
-        assert_eq!(resolve_locale(&json!({}), Some("de-DE")), RU);
+        for (system, expected) in [
+            ("de-DE", "de"),
+            ("pt_BR.UTF-8", "pt-BR"),
+            ("pt-PT", "pt-PT"),
+            ("zh_TW", "zh-Hant"),
+            ("zh", "zh-Hans"),
+            ("xx", "en"),
+        ] {
+            assert_eq!(
+                LOCALES[resolve_locale(&json!({}), Some(system)) as usize],
+                expected
+            );
+        }
         assert_eq!(
-            resolve_locale(&json!({ "ui_language": "de" }), Some("en-US")),
-            EN
+            resolve_locale(&json!({"ui_language":"de"}), Some("en-US")),
+            supported_locale("de").unwrap()
         );
         assert_eq!(
             resolve_locale(&json!({ "ui_language": 42 }), Some("ru-RU")),
             RU
         );
+    }
+
+    #[test]
+    fn native_catalogs_cover_the_english_table() {
+        let keys = translation_keys(include_str!("ui_text.rs"));
+        for tag in &LOCALES[2..] {
+            let strings = catalog(tag).unwrap();
+            assert_eq!(strings.len(), keys.len(), "{tag}");
+            for key in &keys {
+                let text = &strings[key];
+                assert!(!text.trim().is_empty(), "{tag}: {key}");
+                let placeholders = |s: &str| {
+                    let mut names: Vec<_> = s
+                        .split('{')
+                        .skip(1)
+                        .filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned()))
+                        .collect();
+                    names.sort();
+                    names
+                };
+                assert_eq!(placeholders(key), placeholders(text), "{tag}: {key}");
+            }
+        }
     }
 
     #[test]
@@ -499,8 +574,8 @@ mod tests {
             .take_while(|line| !line.starts_with('}'))
             .filter_map(|line| {
                 let rest = line.trim_start().strip_prefix('"')?;
-                let end = rest.find("\" =>")?;
-                Some(rest[..end].to_string())
+                let (literal, _) = rest.split_once("=>")?;
+                Some(literal.trim_end().strip_suffix('"')?.to_string())
             })
             .collect()
     }

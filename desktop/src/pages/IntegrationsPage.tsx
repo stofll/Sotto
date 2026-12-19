@@ -1034,7 +1034,7 @@ export function IntegrationsPage({ config: ai, apiKeys, onConfigChanged, onApiKe
           <div className="modal__head">
             <div>
               <h2>{t("Новый API-ключ")}</h2>
-              <div className="sub">{t("Сохраняется в DPAPI, отдельным слотом. Привязать к профилю можно потом.")}</div>
+              <div className="sub">{t("Ключ сохраняется в системном хранилище учётных данных. Привязать его к профилю можно позже.")}</div>
             </div>
           </div>
           <div className="modal__body">

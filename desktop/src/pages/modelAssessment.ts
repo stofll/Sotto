@@ -1,5 +1,5 @@
 import type { ModelAssessment } from "../bridge/modelAssessments";
-import { t } from "../i18n";
+import { localeTag, t } from "../i18n";
 
 type SpeedPresentation = { fill: number | null; label: string; hint: string };
 
@@ -17,7 +17,7 @@ export function downloadSpaceText(value?: ModelAssessment): string {
   const disk = value?.download;
   if (disk?.required_bytes == null || disk.available_bytes == null) return "";
   return t("Для скачивания нужно {p0} ГБ на диске, свободно {p1} ГБ. Освободите место и вернитесь в окно приложения.", {
-    p0: String(Math.ceil(disk.required_bytes / 1024 ** 3 * 100) / 100),
-    p1: String(Math.floor(disk.available_bytes / 1024 ** 3 * 100) / 100),
+    p0: (Math.ceil(disk.required_bytes / 1024 ** 3 * 100) / 100).toLocaleString(localeTag()),
+    p1: (Math.floor(disk.available_bytes / 1024 ** 3 * 100) / 100).toLocaleString(localeTag()),
   });
 }

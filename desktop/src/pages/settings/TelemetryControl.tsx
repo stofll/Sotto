@@ -1,12 +1,13 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { ConfigChanged } from "./controls";
 import { isTelemetryEnabled } from "../telemetrySettings";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
+import type { TelemetryDecision } from "../../bridge/config";
 import { Modal } from "../../components/Modal";
 
 /** One write of the telemetry answer at a time, with its failure kept for the
  *  control that asked. */
-export function useTelemetryAnswer(onConfigChanged: ConfigChanged) {
+export function useTelemetryAnswer(onConfigChanged: ConfigChanged, source: TelemetryDecision["source"]) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const saving = useRef(false);
@@ -16,7 +17,9 @@ export function useTelemetryAnswer(onConfigChanged: ConfigChanged) {
     setBusy(true);
     setError(null);
     let reason = "";
-    const saved = await onConfigChanged({ telemetry_enabled: enabled }, (message) => { reason = message; });
+    const saved = await onConfigChanged({ telemetry_enabled: enabled }, (message) => { reason = message; }, undefined, {
+      source, ui_language: getLocale(),
+    });
     if (!saved) setError(reason);
     saving.current = false;
     setBusy(false);
@@ -33,6 +36,7 @@ export function TelemetryExplanation({ busy, failure, confirmLabel = t("Вклю
       <p><strong>{t("Записи, текст, пути, ключи, имя компьютера и микрофона, заголовки окон не отправляются.")}</strong></p>
       <p>{t("По этим событиям видно, какие сборки не вставляют текст и какие модели распознают речь слишком долго.")}</p>
       <p>{t("События включают ОС, архитектуру, канал выпуска и случайные идентификаторы установки и сессии. Они не связаны с аккаунтом или именем компьютера.")}</p>
+      <p>{t("При запуске передаются язык системы, доступность перевода и способ выбора языка интерфейса. Мы учитываем показ и закрытие подсказки, просмотр подробностей и выбор пользователя.")} {t("При отключении Sotto отправляет последний отчёт с тем же ID установки, местом выбора, языком интерфейса и примерными данными о числе диктовок и сроке использования.")}</p>
       <dl>
         <dt>{t("Запуск")}</dt><dd>{t("Версия, язык интерфейса, способ запуска и обезличенный набор включённых настроек — чтобы видеть, какие сборки и функции используются.")}</dd>
         <dt>{t("Диктовка")}</dt><dd>{t("Микрофон или файл, режим записи и распознавания, модель, процессор или видеокарта, длительность аудио с точностью до секунды, время распознавания, примерная длина текста, сэкономленное время, число замен и результат вставки. При LLM-обработке — известный сервис, без адреса и ключа.")}</dd>
@@ -53,7 +57,7 @@ export function TelemetryExplanation({ busy, failure, confirmLabel = t("Вклю
 /** Turning telemetry on goes through the explanation; turning it off is immediate. */
 export function TelemetryControl({ value, onConfigChanged }: { value?: boolean; onConfigChanged: ConfigChanged }) {
   const [explaining, setExplaining] = useState(false);
-  const { busy, failure, save, clearError } = useTelemetryAnswer(onConfigChanged);
+  const { busy, failure, save, clearError } = useTelemetryAnswer(onConfigChanged, "settings");
   return <>
     <label className="checkbox-row">
       <input className="checkbox" type="checkbox" checked={isTelemetryEnabled(value)} disabled={busy}

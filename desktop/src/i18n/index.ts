@@ -17,22 +17,18 @@
 
 import { useSyncExternalStore } from "react";
 
-export const LOCALES = ["ru", "en"] as const;
-export type Locale = (typeof LOCALES)[number];
-
-export const LOCALE_LABELS: Record<Locale, string> = {
-  ru: "Русский",
-  en: "English",
-};
-
-/** Dictionary: key (Russian) → translation. An array holds plural forms. */
+export const LOCALE_LABELS = {
+  ru: "Русский", en: "English", de: "Deutsch", fr: "Français", es: "Español",
+  it: "Italiano", "pt-BR": "Português (Brasil)", "pt-PT": "Português (Portugal)",
+  uk: "Українська", pl: "Polski", nl: "Nederlands", tr: "Türkçe", cs: "Čeština",
+  ro: "Română", "zh-Hans": "简体中文", "zh-Hant": "繁體中文", ja: "日本語", ko: "한국어",
+} as const;
+export type Locale = keyof typeof LOCALE_LABELS;
+export const LOCALES = Object.keys(LOCALE_LABELS) as Locale[];
 export type Dictionary = Record<string, string | string[]>;
 
-// Russian is the keys themselves and needs no dictionary. The English one is
-// fetched the first time English is chosen, so a Russian interface never
-// downloads it — the overlay window included.
-let english: Dictionary | null = null;
-let englishLoading: Promise<Dictionary> | null = null;
+let dictionary: Dictionary | undefined;
+const loaded = new Map<Locale, Promise<Dictionary>>();
 
 let current: Locale = "ru";
 let requested: Locale = "ru";
@@ -42,30 +38,28 @@ export function getLocale(): Locale {
   return current;
 }
 
-/**
- * Switch the interface language. Resolves once the language is in force;
- * until the English strings arrive the previous language stays, which is
- * what the windows already show while their config is loading.
- */
-export function setLocale(locale: Locale): Promise<void> {
+// Keep the previous interface until the requested dictionary is ready.
+// An older import must never undo a more recent selection.
+export async function setLocale(locale: Locale): Promise<void> {
   requested = locale;
-  if (locale === "en" && !english) {
-    englishLoading ??= import("./en").then((module) => (english = module.en));
-    return englishLoading.then(
-      () => { if (requested === locale) apply(locale); },
-      (error: unknown) => {
-        // Retried on the next switch; meanwhile keys fall back to Russian.
-        englishLoading = null;
-        console.warn("English interface strings failed to load:", error);
-      },
-    );
+  if (current === locale) return;
+  let next: Dictionary | undefined;
+  if (locale !== "ru") {
+    const pending = loaded.get(locale) ?? (locale === "en"
+      ? import("./en").then(module => module.en)
+      : import(`./locales/${locale}.json`).then(module => module.default as Dictionary));
+    loaded.set(locale, pending);
+    try {
+      next = await pending;
+    } catch (error) {
+      loaded.delete(locale);
+      console.warn("Could not load interface language", locale, error);
+      if (requested === locale && locale !== "en") await setLocale("en");
+      return;
+    }
   }
-  apply(locale);
-  return Promise.resolve();
-}
-
-function apply(locale: Locale) {
-  if (locale === current) return;
+  if (requested !== locale || current === locale) return;
+  dictionary = next;
   current = locale;
   document.documentElement.lang = locale;
   for (const listener of listeners) listener();
@@ -86,14 +80,20 @@ export function useLocale(): Locale {
   return useSyncExternalStore(subscribeLocale, getLocale, getLocale);
 }
 
-/** The system language, if we know it. Otherwise Russian — the original. */
 export function detectLocale(): Locale {
-  const tags = typeof navigator === "undefined" ? [] : navigator.languages ?? [navigator.language];
+  const tags = typeof navigator === "undefined" ? [] : navigator.languages?.length ? navigator.languages : [navigator.language];
   for (const tag of tags) {
-    const base = tag.toLowerCase().split("-")[0];
-    if ((LOCALES as readonly string[]).includes(base)) return base as Locale;
+    const [base, region] = tag.toLowerCase().split(/[.@]/)[0].split(/[-_]/);
+    if (base === "pt") return region === "pt" ? "pt-PT" : "pt-BR";
+    if (base === "zh") return ["hant", "hk", "tw", "mo"].includes(region) ? "zh-Hant" : "zh-Hans";
+    if (isLocale(base)) return base;
   }
-  return "ru";
+  return "en";
+}
+
+// STT models expect base language codes even for regional interface variants.
+export function speechLanguage(locale: Locale): string {
+  return locale.split("-")[0];
 }
 
 export function isLocale(value: unknown): value is Locale {
@@ -114,7 +114,22 @@ export function applyLocaleFromConfig(value: unknown): Promise<void> {
  * otherwise you get "Aug 15" in the Russian build.
  */
 export function localeTag(): string {
-  return current === "ru" ? "ru-RU" : "en-US";
+  return current === "ru" ? "ru-RU" : current === "en" ? "en-US" : current;
+}
+
+const decimals = new Map<string, Intl.NumberFormat>();
+export function formatDecimal(value: number, digits: number): string {
+  const key = `${current}:${digits}`;
+  let format = decimals.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(localeTag(), {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      useGrouping: false,
+    });
+    decimals.set(key, format);
+  }
+  return format.format(value);
 }
 
 /**
@@ -130,7 +145,7 @@ function interpolate(template: string, params?: Record<string, string | number>)
 }
 
 function lookup(key: string): string | string[] | undefined {
-  return current === "en" ? english?.[key] : undefined;
+  return dictionary?.[key];
 }
 
 /** Translate a string. The key is the Russian original. */
@@ -151,17 +166,19 @@ export function t(key: string, params?: Record<string, string | number>): string
 export function tPlural(count: number, forms: [string, string, string], params?: Record<string, string | number>): string {
   const found = lookup(forms.join("|"));
   const localized = Array.isArray(found) ? found : forms;
-  const index = pluralIndex(count, current, localized.length);
+  const index = pluralIndex(count, Array.isArray(found) ? current : "ru", localized.length);
   return interpolate(localized[index] ?? localized[localized.length - 1], { count, ...params });
 }
 
+const plurals = new Map<Locale, Intl.PluralRules>();
 function pluralIndex(count: number, locale: Locale, formCount: number): number {
-  if (locale === "ru" || formCount === 3) {
-    const mod10 = count % 10;
-    const mod100 = count % 100;
-    if (mod10 === 1 && mod100 !== 11) return 0;
-    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 1;
-    return 2;
+  let rules = plurals.get(locale);
+  if (!rules) {
+    rules = new Intl.PluralRules(locale);
+    plurals.set(locale, rules);
   }
-  return count === 1 ? 0 : 1;
+  const category = rules.select(count);
+  if (category === "one") return 0;
+  if (category === "few" && formCount === 3) return 1;
+  return formCount - 1;
 }

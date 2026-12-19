@@ -65,8 +65,8 @@ type AiRunResult = {
  *  to deliver is worth a word next to the result. */
 function FileStatusPill({ result }: { result: TranscribeFileResult }) {
   const ai = result.ai_status;
-  if (ai?.fallback) return <span className="pill warn">Fallback</span>;
-  if (ai?.attempted && !ai.used) return <span className="pill warn">{t("LLM не отработала")}</span>;
+  if (ai?.fallback) return <span className="pill warn">{t("Сбой LLM")}</span>;
+  if (ai?.attempted && !ai.used) return <span className="pill warn">{t("Ответ LLM не использован")}</span>;
   return null;
 }
 
@@ -834,7 +834,7 @@ export function AiPage({ config, apiKeys, onConfigChanged, onNavigate }: Props) 
           {manualResult && (
             <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span className={manualResult.available && !manualResult.fallback ? "pill ok" : (manualResult.fallback ? "pill warn" : "pill err")}>{manualResult.available ? (manualResult.fallback ? "Fallback" : t("Готово")) : t("Не обработано")}</span>
+                <span className={manualResult.available && !manualResult.fallback ? "pill ok" : (manualResult.fallback ? "pill warn" : "pill err")}>{manualResult.available ? (manualResult.fallback ? t("Сбой LLM") : t("Готово")) : t("Не обработано")}</span>
                 {manualResult.output && <button className="btn btn--ghost" onClick={() => void copyText(manualResult.output ?? "")}><Icon name="copy" size={12}/>{t("Скопировать")}</button>}
               </div>
               {(manualResult.message || manualResult.provider_error || manualResult.skipped_reason) && <div style={{ font: "500 11px/1.45 var(--font-mono)", color: manualResult.provider_error || manualResult.skipped_reason ? "var(--err)" : "var(--ink-mute)", whiteSpace: "pre-wrap" }}>{manualResult.provider_error || manualResult.message || manualResult.skipped_reason}</div>}

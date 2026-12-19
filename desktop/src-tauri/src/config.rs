@@ -668,6 +668,7 @@ pub(crate) async fn save_config(
     state: tauri::State<'_, crate::state::AppState>,
     patch: Value,
     replacement_baseline: Option<ReplacementBaseline>,
+    telemetry_decision: Option<crate::telemetry::TelemetryDecision>,
 ) -> Result<Value, String> {
     let state = state.inner().clone();
     #[cfg(target_os = "linux")]
@@ -681,7 +682,10 @@ pub(crate) async fn save_config(
     // thread or an async runtime worker.
     tauri::async_runtime::spawn_blocking(move || {
         with_locked_config(&config_path(&app)?, |current_config, path| {
-            save_config_locked(
+            let key = crate::telemetry::enabled_config_key();
+            let previous = current_config.as_value().get(key).and_then(Value::as_bool);
+            let choice = patch.get(key).and_then(Value::as_bool);
+            let saved = save_config_locked(
                 &app,
                 &state,
                 current_config,
@@ -690,7 +694,12 @@ pub(crate) async fn save_config(
                 replacement_baseline.as_ref(),
                 #[cfg(target_os = "linux")]
                 prepared,
-            )
+            )?;
+            if let (Some(decision), Some(enabled)) = (telemetry_decision, choice) {
+                app.state::<crate::telemetry::Telemetry>()
+                    .record_decision(decision, previous, enabled, &state.db);
+            }
+            Ok(saved)
         })
     })
     .await
@@ -1263,7 +1272,11 @@ mod tests {
         crate::tray::build_tray(handle).unwrap();
         let original = tray_resources();
         assert_eq!(original.len(), 1);
-        for language in ["en", "ru", "en", "en", "ru"] {
+        for language in crate::ui_text::LOCALES
+            .iter()
+            .copied()
+            .chain(["en", "en", "ru"])
+        {
             let patch = json!({ "ui_language": language });
             apply_runtime_config(handle, &patch, &patch);
             assert_eq!(
@@ -2160,10 +2173,19 @@ mod tests {
 
     #[test]
     fn missing_language_follows_system_interface_locale() {
+        assert_eq!(effective_language(&json!({"ui_language":"pt-BR"})), "pt");
+        assert_eq!(effective_language(&json!({"ui_language":"zh-Hant"})), "zh");
+        assert_eq!(
+            effective_language(&json!({"ui_language":"de","language":"fr"})),
+            "fr"
+        );
         let config = json!({});
         assert_eq!(
             effective_language(&config),
             crate::ui_text::interface_language(&config)
+                .split('-')
+                .next()
+                .unwrap()
         );
     }
 }

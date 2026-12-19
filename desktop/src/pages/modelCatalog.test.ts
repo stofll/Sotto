@@ -191,7 +191,7 @@ describe("several downloads at once", () => {
     );
 
     expect(copy?.text).toContain("Turbo");
-    expect(copy?.detail).toBe("512 MB / 1.0 GB · ещё 2");
+    expect(copy?.detail).toBe("512 MB / 1,0 GB · ещё 2");
   });
 
   it("says nothing about others when there are none", () => {

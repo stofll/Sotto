@@ -1,9 +1,11 @@
 """Layout smoke checks and reviewable screenshots, not pixel-diff baselines."""
 
+import re
 import time
 from pathlib import Path
 
 import pytest
+from conftest import INTERFACE_LANGUAGES, interface_text
 from playwright.sync_api import expect
 from test_navigation import TABS
 
@@ -97,16 +99,20 @@ def test_onboarding_titlebar(app, page, pytestconfig, locale, theme):
         assert name["y"] >= native["y"] + native["height"]
 
 
-@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("locale", INTERFACE_LANGUAGES)
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_minimum_window_layout(app, page, locale, theme, output_path):
     page.set_viewport_size({"width": 1000, "height": 710})
     ui = app(config={"ui_language": locale, "theme": theme})
+    expect(page.locator("html")).to_have_attribute("lang", locale)
     shots = Path(output_path)
     shots.mkdir(parents=True, exist_ok=True)
     for tab in TABS:
         region = ui.nav(tab)
         expect(region.get_by_role("heading", level=1)).to_be_visible()
+        expect(region).not_to_contain_text(
+            re.compile(r"\{(?:p\d+|count|position|from|to|total)\}")
+        )
         page.evaluate("() => document.fonts.ready.then(() => true)")
         # Font metrics differ between a developer machine and the CI image, so
         # report the page and the overflow: a bare boolean makes a CI-only
@@ -133,7 +139,7 @@ def test_page_starts_under_the_macos_title_row(app, page):
     )
 
 
-@pytest.mark.parametrize("locale", ["ru", "en"])
+@pytest.mark.parametrize("locale", INTERFACE_LANGUAGES)
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_telemetry_notice_layout(app, page, locale, theme, output_path, tab_key):
     page.set_viewport_size({"width": 1000, "height": 900})
@@ -159,6 +165,23 @@ def test_telemetry_notice_layout(app, page, locale, theme, output_path, tab_key)
     shots = Path(output_path)
     shots.mkdir(parents=True, exist_ok=True)
     banner.screenshot(path=str(shots / "telemetry.png"))
+    banner.get_by_role(
+        "button", name=interface_text(locale, "Отключить", "Disable"), exact=True
+    ).click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.get_by_role("checkbox")).to_have_count(0)
+    expect(dialog).to_contain_text(
+        interface_text(
+            locale, "Ваш вклад в развитие Sotto:", "Your contribution to Sotto:"
+        )
+    )
+    expect(dialog).not_to_contain_text(
+        "последний отчёт" if locale == "ru" else "one final report"
+    )
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    dialog.screenshot(path=str(shots / "opt-out.png"))
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
     banner.locator(".window-banner__close").click()
     expect(banner).to_have_count(0)
 

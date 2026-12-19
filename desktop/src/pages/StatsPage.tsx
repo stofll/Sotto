@@ -3,10 +3,11 @@ import type { StatsResult } from "../bridge/types";
 import { PageHeader, Segmented } from "../components/Shell";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
-import { localeTag, t, tPlural } from "../i18n";
+import { formatDecimal, localeTag, t, tPlural } from "../i18n";
 import { timingChartPath } from "./timingChart";
 
-type StatsRange = "week" | "month" | "year" | "all";
+const RANGE_DAYS = { week: 7, month: 30, year: 365 } as const;
+type StatsRange = keyof typeof RANGE_DAYS | "all";
 type DailyStats = {
   date: string;
   count: number;
@@ -68,8 +69,7 @@ function isoDate(input: Date): string {
 }
 
 function shortDateLabel(iso: string): string {
-  const [, month, day] = iso.split("-");
-  return `${day}.${month}`;
+  return new Date(`${iso}T00:00:00`).toLocaleDateString(localeTag(), { day: "2-digit", month: "2-digit" });
 }
 
 function longDateLabel(iso: string): string {
@@ -88,7 +88,7 @@ function formatDuration(seconds: number): string {
 
 function formatShortDuration(seconds: number): string {
   const safe = Math.max(0, seconds);
-  if (safe < 60) return t("{p0} с", { p0: safe.toFixed(safe < 10 ? 1 : 0) });
+  if (safe < 60) return t("{p0} с", { p0: formatDecimal(safe, safe < 10 ? 1 : 0) });
   return formatDuration(safe);
 }
 
@@ -145,11 +145,7 @@ function sumDaily(history: DailyStats[], key: keyof Omit<DailyStats, "date">): n
 }
 
 function rangeCutoff(range: StatsRange): string | null {
-  const today = startOfDay();
-  if (range === "week") return isoDate(addDays(today, -6));
-  if (range === "month") return isoDate(addDays(today, -29));
-  if (range === "year") return isoDate(addDays(today, -364));
-  return null;
+  return range === "all" ? null : isoDate(addDays(startOfDay(), 1 - RANGE_DAYS[range]));
 }
 
 function buildDailySeries(history: DailyStats[], range: StatsRange): DailyStats[] {
@@ -171,7 +167,11 @@ function Heatmap({ history }: { history: DailyStats[] }) {
     const cell = cells[Math.min(cells.length - 1, week * 7)];
     return new Date(`${cell.date}T00:00:00`).toLocaleDateString(localeTag(), { month: "short" }).replace(".", "");
   });
-  return <div><div style={{ display: "flex", justifyContent: "space-around", marginBottom: 8, paddingLeft: 28 }}>{monthLabels.map((m, i) => <span key={`${m}-${i}`} style={{ font: "500 10px/1 var(--font-mono)", color: "var(--ink-mute)" }}>{m}</span>)}</div><div style={{ display: "flex", gap: 8 }}><div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", font: "500 10px/1 var(--font-mono)", color: "var(--ink-mute)", paddingTop: 1, paddingBottom: 1 }}>{[t("Пн"), "", t("Ср"), "", t("Пт"), "", ""].map((d, i) => <span key={i} style={{ height: 12 }}>{d}</span>)}</div><div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(10px, 1fr))", gap: 3, flex: 1 }}>{Array.from({ length: 12 }).map((_, w) => <div key={w} className="heatmap-week" style={{ display: "grid", gridTemplateRows: "repeat(7, 1fr)", gap: 3 }}>{Array.from({ length: 7 }).map((_, d) => { const item = cells[w * 7 + d]; const level = item.count === 0 ? 0 : Math.max(1, Math.ceil((item.count / max) * 4)); return <div key={item.date} className="heatmap-cell" style={{ width: "100%", aspectRatio: 1, borderRadius: 3, background: colors[level] }}><div className="heatmap-popover" role="tooltip"><div className="heatmap-popover__title">{longDateLabel(item.date)}</div><div>{item.count.toLocaleString(localeTag())}  {t("распознаваний")}</div><div>{item.chars.toLocaleString(localeTag())}  {t("символов")}</div><div>{t("Аудио:")} {formatShortDuration(item.audio_seconds)}</div><div>{t("Обработка:")} {formatShortDuration(item.processing_seconds)}</div>{item.llm_attempts > 0 && <div>LLM: {item.llm_used}/{item.llm_attempts}  {t("успешно")}</div>}{item.llm_tokens > 0 && <div>{t("Токены:")} {item.llm_tokens.toLocaleString(localeTag())}</div>}</div></div>; })}</div>)}</div></div></div>;
+  // This rolling window ends today, so the first row is not always Monday.
+  const weekday = new Intl.DateTimeFormat(localeTag(), { weekday: "short" });
+  const labels = cells.slice(0, 7).map(({ date }, i) =>
+    i < 6 && i % 2 === 0 ? weekday.format(new Date(`${date}T00:00:00`)) : "");
+  return <div><div style={{ display: "flex", justifyContent: "space-around", marginBottom: 8, paddingLeft: 28 }}>{monthLabels.map((m, i) => <span key={`${m}-${i}`} style={{ font: "500 10px/1 var(--font-mono)", color: "var(--ink-mute)" }}>{m}</span>)}</div><div style={{ display: "flex", gap: 8 }}><div data-testid="heatmap-weekdays" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", font: "500 10px/1 var(--font-mono)", color: "var(--ink-mute)", paddingTop: 1, paddingBottom: 1 }}>{labels.map((d, i) => <span key={i} style={{ height: 12 }}>{d}</span>)}</div><div style={{ display: "grid", gridTemplateColumns: "repeat(12, minmax(10px, 1fr))", gap: 3, flex: 1 }}>{Array.from({ length: 12 }).map((_, w) => <div key={w} className="heatmap-week" style={{ display: "grid", gridTemplateRows: "repeat(7, 1fr)", gap: 3 }}>{Array.from({ length: 7 }).map((_, d) => { const item = cells[w * 7 + d]; const level = item.count === 0 ? 0 : Math.max(1, Math.ceil((item.count / max) * 4)); return <div key={item.date} className="heatmap-cell" style={{ width: "100%", aspectRatio: 1, borderRadius: 3, background: colors[level] }}><div className="heatmap-popover" role="tooltip"><div className="heatmap-popover__title">{longDateLabel(item.date)}</div><div>{item.count.toLocaleString(localeTag())}  {t("распознаваний")}</div><div>{item.chars.toLocaleString(localeTag())}  {t("символов")}</div><div>{t("Аудио:")} {formatShortDuration(item.audio_seconds)}</div><div>{t("Обработка:")} {formatShortDuration(item.processing_seconds)}</div>{item.llm_attempts > 0 && <div>LLM: {item.llm_used}/{item.llm_attempts}  {t("успешно")}</div>}{item.llm_tokens > 0 && <div>{t("Токены:")} {item.llm_tokens.toLocaleString(localeTag())}</div>}</div></div>; })}</div>)}</div></div></div>;
 }
 
 function Stat({ label, value, sub, accent = false, hint }: { label: string; value: string; sub: string; accent?: boolean; hint?: string }) {
@@ -288,10 +288,8 @@ export function StatsPage({ stats, typingSpeedCpm = 240, onRefresh }: { stats: S
   const averageChars = transcriptions > 0 ? Math.round(chars / transcriptions) : 0;
   const averageProcessing = transcriptions > 0 ? processingSeconds / transcriptions : 0;
   const realtimeFactor = processingSeconds > 0 && audioSeconds > 0 ? audioSeconds / processingSeconds : 0;
-  const rangeLabel = RANGE_OPTIONS().find((item) => item.value === range)?.label.toLowerCase() ?? t("период");
-  // One period caption for every card: now that the number depends on the
-  // filter, that has to be said on the card itself, not only in the switch.
-  const periodSub = allTime ? t("за всё время") : t("за {p0}", { p0: rangeLabel });
+  const periodSub = allTime ? t("за всё время") :
+    tPlural(RANGE_DAYS[range], ["{count} день", "{count} дня", "{count} дней"]);
   const axisLabels = dailySeries.length > 0 ? (() => {
     const idxs = [0, Math.floor(dailySeries.length / 4), Math.floor(dailySeries.length / 2), Math.floor((3 * dailySeries.length) / 4), dailySeries.length - 1];
     return Array.from(new Set(idxs)).map((i) => shortDateLabel(dailySeries[i].date));
@@ -329,7 +327,7 @@ export function StatsPage({ stats, typingSpeedCpm = 240, onRefresh }: { stats: S
         <Stat label={t("Обработка")} value={formatShortDuration(processingSeconds)} sub={t("{p0} на запись", { p0: formatShortDuration(averageProcessing) })} hint={t("STT {p0} + форматирование {p1} + LLM {p2}.", { p0: formatShortDuration(whisperSeconds), p1: formatShortDuration(formatSeconds), p2: formatShortDuration(llmSeconds) })}/>
         <Stat label="LLM" value={`${llmUsed.toLocaleString(localeTag())}/${llmAttempts.toLocaleString(localeTag())}`} sub={t("успешно, fallback: {p0}", { p0: llmFallbacks.toLocaleString(localeTag()) })}/>
         <Stat label={t("Токены")} value={llmTokens > 0 ? llmTokens.toLocaleString(localeTag()) : "—"} sub={llmTokens > 0 ? t("вход {p0} / выход {p1}", { p0: llmInputTokens.toLocaleString(localeTag()), p1: llmOutputTokens.toLocaleString(localeTag()) }) : t("появятся после ответа provider usage")}/>
-        <Stat label={t("Скорость")} value={realtimeFactor > 0 ? `${realtimeFactor.toFixed(1)}×` : "—"} sub={t("аудио / полная обработка")}/>
+        <Stat label={t("Скорость")} value={realtimeFactor > 0 ? `${formatDecimal(realtimeFactor, 1)}×` : "—"} sub={t("аудио / полная обработка")}/>
       </div>
 
       <div className="stats-charts">
@@ -382,7 +380,7 @@ export function StatsPage({ stats, typingSpeedCpm = 240, onRefresh }: { stats: S
           <BreakdownRow label="LLM" value={formatShortDuration(llmSeconds)} tone="info"/>
           <BreakdownRow label={t("Input токены")} value={llmInputTokens.toLocaleString(localeTag())}/>
           <BreakdownRow label={t("Output токены")} value={llmOutputTokens.toLocaleString(localeTag())}/>
-          <BreakdownRow label="Fallback LLM" value={llmFallbacks.toLocaleString(localeTag())} tone={llmFallbacks === 0 ? "ok" : undefined}/>
+          <BreakdownRow label={t("Сбои LLM")} value={llmFallbacks.toLocaleString(localeTag())} tone={llmFallbacks === 0 ? "ok" : undefined}/>
           {/* The "all time" duplicate is gone: the row used to mix lifetime
               numbers into a card covering a period; now all time is simply
               another position of the filter. */}

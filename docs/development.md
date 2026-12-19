@@ -196,6 +196,14 @@ The application Rust SBOM is generated with `--target all --all-features`: most 
 
 On the npm side, platform binaries for operating systems other than the runner's are listed but carry no license — they are named in the lockfile and never installed, so there is no manifest to read. The job's summary step prints how many components lack a license so that number stays visible.
 
+## Interface translations
+
+The frontend uses Russian text as the key. English lives in `desktop/src/i18n/en.ts`, and the other dictionaries are loaded on demand from `desktop/src/i18n/locales/`. The Rust process embeds its own smaller catalogs from `desktop/src-tauri/src/ui_text/` for messages and tray labels that must work without the webview.
+
+When editing a string, update every translation and retain placeholders, API field names, keyboard shortcuts and command-line flags. Keep the four replacement suggestions consistent with the preview sentence. The frontend and Rust tests exercise those examples with the actual replacement rules.
+
+Run `bun run i18n:keys` from `desktop/` after a source key changes, then `bun run i18n:check`. The latter checks dictionary structure and technical literals. Check wording and layout in context as well, especially for permissions, deletion, cloud processing and error recovery.
+
 ## Working conventions
 
 - Keep user-visible behavior and documentation in sync with the current UI.

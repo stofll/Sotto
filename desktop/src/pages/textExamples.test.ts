@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setLocale, type Locale } from "../i18n";
+import { LOCALES, setLocale, type Locale } from "../i18n";
 import { replacementExamples, textPreview } from "./textExamples";
 import fixtures from "./textExamples.fixture.json";
 
@@ -11,6 +11,14 @@ async function locale(value: Locale) {
 }
 
 describe("localized text examples", () => {
+  it.each(LOCALES)("shows working suggestions in %s", async (tag) => {
+    await locale(tag);
+    const sample = textPreview(null).toLocaleLowerCase(tag);
+    for (const [find, replacement] of replacementExamples()) {
+      expect(find).not.toBe(replacement);
+      expect(sample).toContain(find.toLocaleLowerCase(tag));
+    }
+  });
   it.each(fixtures)("uses the backend-verified $locale sample and rules", async (fixture) => {
     await locale(fixture.locale as Locale);
     expect(textPreview(null)).toBe(fixture.sample);

@@ -60,7 +60,9 @@ Releases built with a signing certificate keep both grants; [Releasing](RELEASE.
 
 Check the operating-system permissions and verify that another application has not claimed the shortcut.
 
-To test delivery without recording or transcription, open **Help → Diagnostics → Test paste**. Switch to an editable field in the target application during the three-second countdown; Sotto copies sample text to the clipboard and attempts to paste it through the dictation delivery path. Check the target field yourself: a successful dispatch does not prove that the application accepted the text.
+To test delivery without recording or transcription, open **Help → Diagnostics → Test paste**. Switch to an editable field in the target application during the three-second countdown. Sotto copies sample text to the clipboard and attempts to paste it through the dictation delivery path. Compare the sample in the result with the text in the field.
+
+On Windows, Sotto skips both the paste shortcut and automatic Enter when keyboard focus is missing, a menu is active or a standard control such as a button or read-only text box has focus. Click inside an editable field and try again. Browsers and custom editors may accept the shortcut even when the selected area cannot receive text.
 
 If macOS dictation reaches the clipboard and manual Cmd+V works, capture and transcription completed; investigate automatic paste separately. Test in a native text editor and a browser field, include the active keyboard layout and the shortcut used to start recording. Sotto sends the physical V key for Cmd+V so Cyrillic layouts do not require switching to English.
 

@@ -10,8 +10,7 @@
 // All of these fall back to the key, that is they stay Russian. The
 // check-i18n.mjs script knows about this list and does not count them missing.
 //
-// Plural forms are stored as an array: Russian needs three, English two, and
-// tPlural picks the right one by the array's length.
+// English plural forms are ordered as one, other. See tPlural for selection.
 
 export const en: Record<string, string | string[]> = {
   "Wayland не назначил сочетание. Выберите другое или назначьте его в системных настройках для Sotto --toggle-dictation.": "Wayland did not assign a shortcut. Choose another or bind Sotto --toggle-dictation in system settings.",
@@ -195,7 +194,7 @@ export const en: Record<string, string | string[]> = {
   "Время записи и отсчёт до лимита": "Recording time and the countdown to the limit",
   "Вставка": "Inserted",
   "галочка в корпусе": "a check mark in the shell",
-  "галочка и число вставленных символов": "a check mark and the number of inserted characters",
+  "галочка и длина текста": "a check mark and the text length",
   "голос бежит по сетке": "the voice runs across the grid",
   "громкость расходится от центра": "loudness spreads from the centre",
   "Движение": "Motion",
@@ -337,12 +336,12 @@ export const en: Record<string, string | string[]> = {
   "Детали, которые видны, пока вы говорите. Нажмите деталь или перетащите её в область макета": "The parts shown while you speak. Click a part or drag it onto a region of the preview",
   "Долго": "Long",
   "Кнопка есть во всех фазах, кроме заметки о вставке, и её можно переставить": "The button is there in every phase except the insertion note, and it can be moved",
-  "Когда текст вставлен, контур корпуса коротко вспыхивает зелёным.": "When the text is inserted, the shell's outline flashes green for a moment.",
-  "Короткая заметка о том, что текст вставлен. Она исчезает сама": "A short note that the text is inserted. It disappears by itself",
+  "После отправки команды вставки, контур корпуса коротко вспыхивает зелёным.": "When the paste command is sent, the shell's outline flashes green for a moment.",
+  "Короткое уведомление об отправке команды вставки. Исчезает само": "A brief notice that the paste command was sent. It disappears automatically",
   "Коротко": "Short",
   "После вставки": "After insertion",
   "При движении «{p0}» вспышки нет: его можно сменить во вкладке «Стиль».": "The “{p0}” motion has no flash: it can be changed in the Style tab.",
-  "Рядом с галочкой пишется, сколько символов вставлено. Предупреждение LLM видно всегда.": "The check mark is followed by how many characters were inserted. An LLM warning is always shown.",
+  "Рядом с галочкой пишется, сколько символов отправлено на вставку. Предупреждение LLM видно всегда.": "The check mark is followed by the length of the text sent for pasting. An LLM warning is always shown.",
   "Сколько заметка остаётся на экране. С предупреждением LLM она держится не меньше обычного, чтобы его успели прочитать.": "How long the note stays on screen. With an LLM warning it stays at least the usual time, so the warning can be read.",
   "Что оверлей показывает, пока распознаёт и обрабатывает текст": "What the overlay shows while it recognises and processes the text",
   "Пока текст обрабатывается, по обводке корпуса бежит светлый блик.": "While the text is processed, a light runs along the shell's stroke.",
@@ -591,7 +590,7 @@ export const en: Record<string, string | string[]> = {
   "Переключить модель?": "Switch the model?",
   "Действия с моделью": "Model actions",
   "В памяти": "In memory",
-  "Модель загружена в оперативную память и распознаёт прямо сейчас.": "The model is loaded into memory and is transcribing right now.",
+  "Модель загружена в память и готова к распознаванию.": "The model is loaded and ready to transcribe.",
   "ещё {p0}": "{p0} more",
   "Говорите — текст появится здесь": "Start speaking - the text will appear here",
   "Отменяю…": "Cancelling…",
@@ -604,10 +603,10 @@ export const en: Record<string, string | string[]> = {
   "Не удалось скачать модель: {p0}": "Could not download model: {p0}",
   "Подготавливаю локальную модель": "Preparing the local model",
   "Подключение к backend": "Connecting to the backend",
-  "Текст вставлен": "Text inserted",
+  "Команда вставки отправлена": "Paste command sent",
   "Текст сохранён в истории": "Text saved to History",
   "Текст скопирован в буфер": "Text copied to clipboard",
-  "{p0} символов вставлено": "{p0} characters inserted",
+  "На вставку отправлено {p0} симв.": "Sent for paste: {p0} chars",
   "Запись не была обработана": "The recording was not processed",
   "Отменить overlay": "Dismiss the overlay",
   "Esc — отмена": "Esc to cancel",
@@ -801,7 +800,9 @@ export const en: Record<string, string | string[]> = {
   "Это не аудиофайл. Поддерживаются {p0}.": "That is not an audio file. Supported: {p0}.",
   "Читаю файл…": "Reading the file…",
   "Распознаю аудио…": "Transcribing audio…",
-  "LLM не отработала": "The LLM did not run",
+  "Ответ LLM не использован": "LLM output not used",
+  "Сбой LLM": "LLM fallback",
+  "Сбои LLM": "LLM fallbacks",
   "Скопировано": "Copied",
   "Скопировать в буфер обмена": "Copy to clipboard",
   "Копировать: {p0}": "Copy: {p0}",
@@ -870,8 +871,7 @@ export const en: Record<string, string | string[]> = {
   // ── History ────────────────────────────────────────────────────────────
   "История транскрипций": "Transcription history",
   "История пуста": "History is empty",
-  "Здесь будут появляться последние транскрипции. Хранятся локально, не покидают этот компьютер.":
-    "Recent transcriptions show up here. They are stored locally and never leave this computer.",
+  "Здесь появятся последние транскрипции. История хранится на этом компьютере.": "Recent transcriptions appear here. Your history is stored on this device.",
   "Поиск по истории": "Search history",
   "Поиск по тексту, raw и системному промпту": "Searches the text, the raw transcript and the system prompt",
   "Попробуйте изменить запрос или сбросить фильтры.": "Try a different query, or clear the filters.",
@@ -889,7 +889,6 @@ export const en: Record<string, string | string[]> = {
   "Год": "Year",
   "Всё время": "All time",
   "За всё время": "All time",
-  "период": "period",
   "Выделить видимые ({p0})": "Select visible ({p0})",
   "Выбрано:": "Selected:",
   "Выбрать запись от {p0}": "Select the entry from {p0}",
@@ -949,7 +948,6 @@ export const en: Record<string, string | string[]> = {
   "неизвестный провайдер": "unknown provider",
   "пустой ответ": "empty response",
   "за всё время": "all time",
-  "за {p0}": "for the {p0}",
   "{p0} на запись": "{p0} per recording",
   "минус аудио и обработка": "minus audio and processing",
   "успешно, fallback: {p0}": "succeeded, fallback: {p0}",
@@ -1012,8 +1010,8 @@ export const en: Record<string, string | string[]> = {
   "По похожему звучанию": "By similar sound",
   "по звучанию": "by sound",
   "Не меняется": "Unchanged",
-  "например: пул реквест": "for example: pull reckwest",
-  "Исправляется, если распознанное звучит почти так же: «пул реквест» → pull request. Обычные русские слова не трогаются.": "Corrected when the recognized text sounds almost the same: “pull reckwest” → pull request. Ordinary Russian words are left alone.",
+  "например: пул реквест": "for example: пул реквест",
+  "Исправляется, если распознанное звучит почти так же: «пул реквест» → pull request. Обычные русские слова не трогаются.": "Corrects similar-sounding recognition errors, such as “пул реквест” → pull request. Common Russian words stay unchanged.",
   "и по звучанию": "and by sound",
   "Введите, как модель могла услышать слово, — увидите, во что его превратит этот набор.": "Type how the model might have heard a word to see what this set turns it into.",
   "Точное правило: меняет именно то, что вы указали, — в том числе обычные слова. Правило всегда важнее словаря.": "An exact rule: changes exactly what you specify, ordinary words included. A rule always takes priority over dictionaries.",
@@ -1186,7 +1184,7 @@ export const en: Record<string, string | string[]> = {
   "Не ждать": "Don't wait",
   "Копировать": "Copy",
   "Открыть в истории": "Open in history",
-  "LLM не успела — ответ появится в истории": "LLM was too slow — its answer will appear in history",
+  "LLM не успела. Поздний ответ сохранится в истории": "LLM timed out. Any late reply will be saved to History.",
   "LLM ответила позже — результат в истории": "LLM answered late — result is in history",
   "LLM: обработано позже": "LLM: processed late",
   "LLM: обработано позже · {p0}": "LLM: processed late · {p0}",
@@ -1280,8 +1278,7 @@ export const en: Record<string, string | string[]> = {
   "Пауза": "Pause",
   "Позиция воспроизведения": "Playback position",
   "Не удалось воспроизвести запись: {p0}": "Could not play the recording: {p0}",
-  "Сохраняется в DPAPI, отдельным слотом. Привязать к профилю можно потом.":
-    "Stored in DPAPI as its own slot. You can bind it to a profile later.",
+  "Ключ сохраняется в системном хранилище учётных данных. Привязать его к профилю можно позже.": "The key is saved in your system’s credential store. You can link it to a profile later.",
   "Сохранённых ключей нет. Добавьте первый ключ — он появится в этом списке и сможет быть привязан к любому профилю.":
     "No keys saved yet. Add one and it will appear here, ready to bind to any profile.",
   "Используется активным профилем": "Used by the active profile",
@@ -1375,8 +1372,10 @@ export const en: Record<string, string | string[]> = {
   "Установлена последняя версия.": "You are on the latest version.",
   "Скачиваем обновление. Приложение перезапустится само.":
     "Downloading the update. The app will restart itself.",
-  "Скачано {p0}{p1}. Приложение перезапустится само.":
-    "Downloaded {p0}{p1}. The app will restart itself.",
+  "Скачано {p0}. Приложение перезапустится само.":
+    "Downloaded {p0}. The app will restart itself.",
+  "Скачано {p0} из {p1}. Приложение перезапустится само.":
+    "Downloaded {p0} of {p1}. The app will restart itself.",
   "{p0} МБ": "{p0} MB",
   "{p0} КБ": "{p0} KB",
 
@@ -1385,9 +1384,6 @@ export const en: Record<string, string | string[]> = {
   "Синий": "Blue",
   "Зелёный": "Green",
   "Фиолетовый": "Purple",
-  "Пн": "Mon",
-  "Ср": "Wed",
-  "Пт": "Fri",
   "Включена": "On",
   "Включено": "On",
   "включено": "on",
@@ -1536,8 +1532,8 @@ export const en: Record<string, string | string[]> = {
   "Точно отключить аналитику?": "Turn off analytics?",
   "Никогда не отправляется:": "Never sent:",
   "аудиозаписи, текст диктовок, буфер обмена, пути к файлам, API-ключи и имя компьютера.": "audio recordings, dictated text, clipboard contents, file paths, API keys, or computer names.",
-  "Что это даёт:": "How it helps:",
-  "быстрые фиксы вставки на вашей ОС, ускорение моделей и приоритет нужных функций.": "faster paste fixes on your OS, model speed improvements, and prioritizing the features people use.",
+  "Ваш вклад в развитие Sotto:": "Your contribution to Sotto:",
+  "даже без отправки записей и текста вы помогаете находить проблемы, улучшать производительность и определять, какие функции добавить следующими.": "even without sharing recordings or text, you help us find problems, improve performance and decide which features to add next.",
   "Всё равно отключить": "Turn off anyway",
   "Оставить включённой": "Keep enabled",
   "Что отправляется": "What is sent",
@@ -1560,6 +1556,8 @@ export const en: Record<string, string | string[]> = {
   "Сочетание уже работает. Можно оставить его или выбрать своё.": "The shortcut already works. Keep it or choose your own.",
   "Длительность, число успешных, неудачных и отменённых диктовок, общее время аудио и сэкономленное время — чтобы отличить пробный запуск от регулярного использования.": "Duration, counts of successful, failed and cancelled dictations, total audio time and time saved — to distinguish a trial from regular use.",
   "Что отправляет телеметрия": "What telemetry sends",
+  "При запуске передаются язык системы, доступность перевода и способ выбора языка интерфейса. Мы учитываем показ и закрытие подсказки, просмотр подробностей и выбор пользователя.": "At startup we report the system language, translation availability and how the interface language was chosen. We record when the notice is shown or dismissed, when details are opened and which option you choose.",
+  "При отключении Sotto отправляет последний отчёт с тем же ID установки, местом выбора, языком интерфейса и примерными данными о числе диктовок и сроке использования.": "When you turn telemetry off, Sotto sends one final report with the same installation ID, where you made the choice, the interface language, approximate dictation count and how long you’ve used Sotto.",
   "Шаг {p0} из {p1}": "Step {p0} of {p1}",
   "Не удалось сохранить настройку: {p0}": "Could not save the setting: {p0}",
   "Модель, которой вы пользуетесь сейчас.": "The model you are using now.",

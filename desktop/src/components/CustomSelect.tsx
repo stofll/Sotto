@@ -52,14 +52,19 @@ export function useOutsideClose(
   }, [open, ref, onClose, alsoRef]);
 }
 
-export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens" }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash" }) {
+export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, ariaLabel, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens" }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; ariaLabel?: string; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash" }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const selected = options.find((option) => option.value === value || (option.value == null && value == null)) ?? options[0];
   const { menuRef, style: menuStyle, placed } = useAnchoredMenu(open, rootRef, 300);
-  useOutsideClose(open, rootRef, () => setOpen(false), menuRef);
+  function closeMenu() {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  }
+  useOutsideClose(open, rootRef, closeMenu, menuRef);
 
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -82,8 +87,15 @@ export function CustomSelect<T extends string | number | null>({ value, options,
   // does not receive it, and no error is raised either. We wait until it is
   // painted in place.
   useEffect(() => {
-    if (open && searchable && placed) searchRef.current?.focus();
-  }, [open, searchable, placed]);
+    if (!open || !placed) return;
+    if (searchable) {
+      searchRef.current?.focus();
+      return;
+    }
+    const menu = menuRef.current;
+    const active = menu?.querySelector<HTMLButtonElement>('[aria-selected="true"]:enabled');
+    (active ?? menu?.querySelector<HTMLButtonElement>('[role="option"]:enabled'))?.focus();
+  }, [open, searchable, placed, menuRef]);
 
   const visible = useMemo(
     () => (searchable ? options.filter((option) => optionMatches(option, query)) : options),
@@ -104,13 +116,13 @@ export function CustomSelect<T extends string | number | null>({ value, options,
 
   const pick = (option: SelectOption<T>) => {
     if (disabled || option.disabled) return;
-    setOpen(false);
+    closeMenu();
     onChange(option.value);
   };
 
   return (
     <div className={`custom-select ${inlineMeta ? "custom-select--inline-meta " : ""}${metaMod ? `custom-select--${metaMod} ` : ""}${className}`} ref={rootRef}>
-      <button className="custom-select__button" type="button" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={() => { if (!open) onOpen?.(); setOpen((current) => !current); }}>
+      <button ref={triggerRef} className="custom-select__button" type="button" disabled={disabled} aria-label={ariaLabel ? `${ariaLabel} ${selected.label}` : undefined} aria-haspopup="listbox" aria-expanded={open} onClick={() => { if (!open) onOpen?.(); setOpen((current) => !current); }}>
         {selected.icon && <Icon name={selected.icon} size={14}/>}
         <span className="custom-select__text">
           <span className="custom-select__label">{selected.label}</span>
@@ -142,7 +154,15 @@ export function CustomSelect<T extends string | number | null>({ value, options,
               />
             </div>
           )}
-          <div className={searchable ? "custom-select__list" : undefined}>
+          <div className={searchable ? "custom-select__list" : undefined}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+              event.preventDefault();
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]:enabled'));
+              const index = items.findIndex(item => item === document.activeElement);
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              items[index + step]?.focus();
+            }}>
             {visible.map((option, index) => {
               const active = option.value === selected.value || (option.value == null && selected.value == null);
               return (
