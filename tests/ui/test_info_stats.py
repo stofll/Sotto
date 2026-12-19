@@ -226,12 +226,17 @@ def test_heatmap_weekdays_follow_actual_dates(app, page, locale):
     cells = region.locator(".heatmap-week").first.locator(".heatmap-cell")
     expect(cells).to_have_count(7)
     for row in [0, 2, 4]:
-        day = cells.nth(row).evaluate("""(cell, row) => {
+        day = cells.nth(row).evaluate(
+            """(cell, row) => {
           const date = new Date();
           date.setDate(date.getDate() - 83 + row);
           return new Intl.DateTimeFormat(document.documentElement.lang, {weekday: 'short'}).format(date);
-        }""", row)
-        expect(region.get_by_test_id("heatmap-weekdays").locator("span").nth(row)).to_have_text(day)
+        }""",
+            row,
+        )
+        expect(
+            region.get_by_test_id("heatmap-weekdays").locator("span").nth(row)
+        ).to_have_text(day)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -319,7 +324,10 @@ def test_paste_test_waits_before_pasting_and_reports_dispatch(app, page):
     ui = app()
     ui.nav("info")
     ui.queue(
-        "test_paste", {"result": "Команда вставки отправлена. Проверьте, появился ли в поле текст «Тест вставки Sotto — 1»."}
+        "test_paste",
+        {
+            "result": "Команда вставки отправлена. Проверьте, появился ли в поле текст «Тест вставки Sotto — 1»."
+        },
     )
     button = page.get_by_test_id("paste-test")
     button.focus()

@@ -124,7 +124,11 @@ def test_wayland_introduction_and_help_use_actual_grants(
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_introduction_switches_interface_without_starting_a_download(app, page, theme):
     ui = first_run(app, config={"theme": theme, "language": "auto"})
-    for tag, label in [("pt-PT", "Português (Portugal)"), ("zh-Hant", "繁體中文"), ("uk", "Українська")]:
+    for tag, label in [
+        ("pt-PT", "Português (Portugal)"),
+        ("zh-Hant", "繁體中文"),
+        ("uk", "Українська"),
+    ]:
         page.locator(".onboarding__toolbar .custom-select__button").click()
         page.get_by_role("option", name=label, exact=True).click()
         expect(page.locator("html")).to_have_attribute("lang", tag)
@@ -812,7 +816,8 @@ def test_telemetry_failed_opt_in_retries_and_opt_out_is_immediate(app, page):
     ui.saved("telemetry_enabled", False)
     expect(dialog).to_have_count(0)
     assert telemetry_writes(ui)[-1]["args"]["telemetryDecision"] == {
-        "source": "settings", "ui_language": "ru"
+        "source": "settings",
+        "ui_language": "ru",
     }
 
 
@@ -843,7 +848,8 @@ def test_unanswered_installation_is_asked_after_a_dictation(app, page):
     page.get_by_role("button", name="Закрыть подсказку", exact=True).click()
     expect(question).to_have_count(0)
     assert [event["type"] for event in telemetry_events(ui)] == [
-        "telemetry_notice_shown", "telemetry_notice_dismissed"
+        "telemetry_notice_shown",
+        "telemetry_notice_dismissed",
     ]
     assert ui.state()["config"]["telemetry_enabled"] is None
     page.reload()
@@ -890,7 +896,9 @@ def test_telemetry_question_explains_before_enabling(app, page):
     dialog.get_by_role("button", name="Оставить", exact=True).click()
     ui.saved("telemetry_enabled", True)
     assert [event["type"] for event in telemetry_events(ui)] == [
-        "telemetry_notice_shown", "telemetry_details_opened", "telemetry_details_opened"
+        "telemetry_notice_shown",
+        "telemetry_details_opened",
+        "telemetry_details_opened",
     ]
     expect(page.get_by_text(TELEMETRY_NOTICE, exact=True)).to_have_count(0)
 

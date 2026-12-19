@@ -32,6 +32,7 @@ def interface_text(locale, key, english):
         return english
     return json.loads((LOCALE_DIR / f"{locale}.json").read_text(encoding="utf-8"))[key]
 
+
 UI_TARGETS = {
     "mode": ("production", "dev"),
     "platform": ("windows", "macos"),

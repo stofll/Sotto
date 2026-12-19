@@ -5,8 +5,8 @@ import time
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect
 from conftest import INTERFACE_LANGUAGES, interface_text
+from playwright.sync_api import expect
 from test_navigation import TABS
 
 
@@ -110,7 +110,9 @@ def test_minimum_window_layout(app, page, locale, theme, output_path):
     for tab in TABS:
         region = ui.nav(tab)
         expect(region.get_by_role("heading", level=1)).to_be_visible()
-        expect(region).not_to_contain_text(re.compile(r"\{(?:p\d+|count|position|from|to|total)\}"))
+        expect(region).not_to_contain_text(
+            re.compile(r"\{(?:p\d+|count|position|from|to|total)\}")
+        )
         page.evaluate("() => document.fonts.ready.then(() => true)")
         # Font metrics differ between a developer machine and the CI image, so
         # report the page and the overflow: a bare boolean makes a CI-only
@@ -163,11 +165,19 @@ def test_telemetry_notice_layout(app, page, locale, theme, output_path, tab_key)
     shots = Path(output_path)
     shots.mkdir(parents=True, exist_ok=True)
     banner.screenshot(path=str(shots / "telemetry.png"))
-    banner.get_by_role("button", name=interface_text(locale, "Отключить", "Disable"), exact=True).click()
+    banner.get_by_role(
+        "button", name=interface_text(locale, "Отключить", "Disable"), exact=True
+    ).click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_role("checkbox")).to_have_count(0)
-    expect(dialog).to_contain_text(interface_text(locale, "Ваш вклад в развитие Sotto:", "Your contribution to Sotto:"))
-    expect(dialog).not_to_contain_text("последний отчёт" if locale == "ru" else "one final report")
+    expect(dialog).to_contain_text(
+        interface_text(
+            locale, "Ваш вклад в развитие Sotto:", "Your contribution to Sotto:"
+        )
+    )
+    expect(dialog).not_to_contain_text(
+        "последний отчёт" if locale == "ru" else "one final report"
+    )
     assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
     dialog.screenshot(path=str(shots / "opt-out.png"))
     page.keyboard.press("Escape")

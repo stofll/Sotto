@@ -331,11 +331,22 @@ def test_all_interface_languages_preserve_speech(app, page, theme, output_path):
     ui = app(config={"language": "auto", "theme": theme})
     picker = page.locator(".lang-row__ui-language button")
     for locale, name in [
-        ("de", "Deutsch"), ("fr", "Français"), ("es", "Español"), ("it", "Italiano"),
-        ("pt-BR", "Português (Brasil)"), ("pt-PT", "Português (Portugal)"),
-        ("uk", "Українська"), ("pl", "Polski"), ("nl", "Nederlands"),
-        ("tr", "Türkçe"), ("cs", "Čeština"), ("ro", "Română"),
-        ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"), ("ja", "日本語"), ("ko", "한국어"),
+        ("de", "Deutsch"),
+        ("fr", "Français"),
+        ("es", "Español"),
+        ("it", "Italiano"),
+        ("pt-BR", "Português (Brasil)"),
+        ("pt-PT", "Português (Portugal)"),
+        ("uk", "Українська"),
+        ("pl", "Polski"),
+        ("nl", "Nederlands"),
+        ("tr", "Türkçe"),
+        ("cs", "Čeština"),
+        ("ro", "Română"),
+        ("zh-Hans", "简体中文"),
+        ("zh-Hant", "繁體中文"),
+        ("ja", "日本語"),
+        ("ko", "한국어"),
     ]:
         picker.click()
         page.get_by_role("option", name=name, exact=True).click()
@@ -344,7 +355,10 @@ def test_all_interface_languages_preserve_speech(app, page, theme, output_path):
         assert ui.state()["config"]["language"] == "auto"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if locale in {"de", "pt-BR", "zh-Hant", "ko"}:
-            page.screenshot(path=str(Path(output_path) / f"settings-{locale}.png"), animations="disabled")
+            page.screenshot(
+                path=str(Path(output_path) / f"settings-{locale}.png"),
+                animations="disabled",
+            )
 
 
 def test_locale_changes_live_and_persists(app, page):

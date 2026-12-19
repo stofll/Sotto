@@ -1,8 +1,8 @@
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect
 from conftest import INTERFACE_LANGUAGES, interface_text
+from playwright.sync_api import expect
 
 # Bar plus gap in overlay.css, the pitch OverlayWaveform.tsx counts bars by.
 BAR_PITCH = 6
@@ -122,7 +122,9 @@ def test_overlay_full_lifecycle_and_stale_events(app, page, locale, theme):
     expect(overlay).to_have_attribute("data-state", "done")
     ui.emit("paste-done", {"session_id": 10, "length": 16})
     expect(overlay).to_have_attribute("data-state", "pasted")
-    expected = interface_text(locale, "На вставку отправлено {p0} симв.", "Sent for paste: {p0} chars")
+    expected = interface_text(
+        locale, "На вставку отправлено {p0} симв.", "Sent for paste: {p0} chars"
+    )
     expect(overlay).to_contain_text(expected.format(p0=16))
     ui.emit("overlay-reset")
     expect(overlay).not_to_be_visible()
