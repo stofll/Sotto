@@ -66,22 +66,16 @@ pub(crate) fn recognition_segments_unless(
     if samples.len() <= max_seconds * SAMPLE_RATE {
         return Some(std::iter::once(0..samples.len()).collect());
     }
-    if let Some(flags) = cached.and_then(|cache| cache.for_audio(samples)) {
-        let mut frames = Vec::with_capacity(flags.len());
-        for (&speech, frame) in flags.iter().zip(samples.chunks_exact(FRAME)) {
-            if cancelled() {
-                return None;
-            }
-            frames.push((speech, frame_energy(frame)));
+    let mut detector;
+    let flags = match cached.and_then(|cache| cache.for_audio(samples)) {
+        Some(flags) => flags,
+        None => {
+            detector = FragmentDetector::default();
+            detector.extend(samples, &mut cancelled)?;
+            &detector.frames
         }
-        if cancelled() {
-            return None;
-        }
-        return Some(segment_ranges(samples.len(), &frames, max_seconds));
-    }
-    let mut detector = FragmentDetector::default();
-    detector.extend(samples, &mut cancelled)?;
-    Some(segment_ranges(samples.len(), &detector.frames, max_seconds))
+    };
+    find_segments(samples, flags, max_seconds, cancelled)
 }
 
 // The energy tie-breaker at the right edge reads two more frames.
@@ -93,7 +87,7 @@ fn frame_energy(frame: &[f32]) -> f64 {
 
 pub(crate) struct FragmentDetector {
     detector: Box<earshot::Detector>,
-    frames: Vec<(bool, f64)>,
+    frames: Vec<bool>,
 }
 
 impl Default for FragmentDetector {
@@ -113,9 +107,8 @@ impl FragmentDetector {
             if cancelled() {
                 return None;
             }
-            let energy = frame_energy(frame);
             self.frames
-                .push((is_speech(self.detector.predict_f32(frame)), energy));
+                .push(is_speech(self.detector.predict_f32(frame)));
         }
         (!cancelled()).then_some(())
     }
@@ -125,17 +118,36 @@ impl FragmentDetector {
     pub(crate) fn advance(
         &mut self,
         samples: &[f32],
-        cancelled: impl FnMut() -> bool,
+        mut cancelled: impl FnMut() -> bool,
     ) -> Option<usize> {
         let window = samples.get(..FRAGMENT_WINDOW)?;
-        self.extend(window, cancelled)?;
-        let end = segment_ranges(window.len(), &self.frames, FRAGMENT_SECONDS)[0].end;
+        self.extend(window, &mut cancelled)?;
+        let end = find_segments(window, &self.frames, FRAGMENT_SECONDS, cancelled)?[0].end;
         self.frames.drain(..end / FRAME);
         Some(end)
     }
 }
 
-fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> Vec<Range<usize>> {
+fn find_segments(
+    samples: &[f32],
+    frames: &[bool],
+    max_seconds: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> Option<Vec<Range<usize>>> {
+    let chunks = samples.as_chunks::<FRAME>().0;
+    debug_assert_eq!(chunks.len(), frames.len());
+    let ranges = split_ranges(samples.len(), frames, max_seconds, |index| {
+        (!cancelled()).then(|| frame_energy(&chunks[index]))
+    })?;
+    (!cancelled()).then_some(ranges)
+}
+
+fn split_ranges(
+    length: usize,
+    frames: &[bool],
+    max_seconds: usize,
+    mut energy: impl FnMut(usize) -> Option<f64>,
+) -> Option<Vec<Range<usize>>> {
     const MIN_PAUSE_FRAMES: usize = 16; // 256 ms, leaving room on both sides.
     let max_len = max_seconds * SAMPLE_RATE;
     let (min_len, target_len) = (max_len * 3 / 5, max_len * 4 / 5);
@@ -149,7 +161,7 @@ fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> 
         let mut best_pause = None;
         for (offset, speech) in frames[low..high]
             .iter()
-            .map(|frame| frame.0)
+            .copied()
             .chain(std::iter::once(true))
             .enumerate()
         {
@@ -169,27 +181,36 @@ fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> 
         // Continuous speech has no guaranteed word boundary. Choose a quiet
         // 80 ms neighbourhood instead of an arbitrary fixed-time cut; no
         // overlap means stitching cannot delete deliberate word repetitions.
-        let cut_frame = best_pause.unwrap_or_else(|| {
+        let cut_frame = if let Some(midpoint) = best_pause {
+            midpoint
+        } else {
+            // Only a window with no pause needs its energies. Preserve the
+            // original summation order for ties and the two-frame lookahead.
+            let first = low.saturating_sub(2);
+            let stop = (high + 2).min(frames.len());
+            let mut energies = Vec::with_capacity(stop - first);
+            for index in first..stop {
+                energies.push(energy(index)?);
+            }
+            let cost = |i: usize| {
+                energies[i.saturating_sub(2) - first..(i + 3).min(stop) - first]
+                    .iter()
+                    .sum::<f64>()
+            };
             (low..high)
                 .min_by(|&a, &b| {
-                    let energy = |i: usize| {
-                        frames[i.saturating_sub(2)..(i + 3).min(frames.len())]
-                            .iter()
-                            .map(|frame| frame.1)
-                            .sum::<f64>()
-                    };
-                    energy(a)
-                        .total_cmp(&energy(b))
+                    cost(a)
+                        .total_cmp(&cost(b))
                         .then_with(|| a.abs_diff(target).cmp(&b.abs_diff(target)))
                 })
                 .unwrap_or(target)
-        });
+        };
         let end = cut_frame * FRAME;
         ranges.push(start..end);
         start = end;
     }
     ranges.push(start..length);
-    ranges
+    Some(ranges)
 }
 
 pub fn enabled(config: &Value) -> bool {
@@ -464,6 +485,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn segment_ranges(length: usize, frames: &[(bool, f64)], limit: usize) -> Vec<Range<usize>> {
+        let speech: Vec<_> = frames.iter().map(|frame| frame.0).collect();
+        split_ranges(length, &speech, limit, |i| Some(frames[i].1)).unwrap()
+    }
+
     fn recognition_segments(samples: &[f32], max_seconds: usize) -> Vec<Range<usize>> {
         recognition_segments_unless(samples, max_seconds, None, || false).unwrap()
     }
@@ -494,11 +520,11 @@ mod tests {
         assert!(
             recognition_segments_unless(&long, FRAGMENT_SECONDS, Some(cached), || {
                 calls += 1;
-                calls == 12
+                calls == 2
             })
             .is_none()
         );
-        assert_eq!(calls, 12);
+        assert_eq!(calls, 2);
         let short = Arc::new(silence(FRAGMENT_SECONDS as f32));
         assert!(prepare_dictation(Some(&config), short).frames.is_none());
         let untrimmed = prepare_dictation(Some(&json!({"trim_silence": false})), long);
@@ -556,9 +582,26 @@ mod tests {
         audio.extend(tone(2.0));
         audio.extend([0.5; FRAME]);
         detector.extend(&audio, || false).unwrap();
-        assert_eq!(detector.frames[0], (false, 0.0));
-        assert!(detector.frames.iter().any(|frame| frame.0));
-        assert_eq!(detector.frames.last().unwrap().1, 0.25);
+        assert!(!detector.frames[0]);
+        assert!(detector.frames.contains(&true));
+        assert_eq!(frame_energy(&audio[..FRAME]), 0.0);
+        assert_eq!(frame_energy(&audio[audio.len() - FRAME..]), 0.25);
+    }
+
+    #[test]
+    fn energy_is_only_requested_within_uninterrupted_speech_and_can_be_cancelled() {
+        let length = 300 * FRAME;
+        let mut flags = vec![false; 300];
+        let cuts = split_ranges(length, &flags, 4, |_| panic!("unexpected energy read")).unwrap();
+        assert_eq!(cuts, [0..200 * FRAME, 200 * FRAME..length]);
+        flags.fill(true);
+        let mut visited = Vec::new();
+        let aborted = split_ranges(length, &flags, 4, |i| {
+            visited.push(i);
+            (i < 152).then_some(0.0)
+        });
+        assert!(aborted.is_none());
+        assert_eq!(visited, [148, 149, 150, 151, 152]);
     }
 
     #[test]
