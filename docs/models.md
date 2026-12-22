@@ -52,7 +52,9 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
-On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 and GigaAM Multilingual v2 use twelve threads and GigaAM v4 uses nine. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
+On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 and GigaAM Multilingual v2 use twelve threads and GigaAM v4 uses nine. Parakeet TDT v3 uses thirteen threads with at least fifteen available. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
+
+Parakeet TDT v3 on Apple Silicon uses the same limit on active waiting. With a prepared graph it also uses the parallel execution plan for faster loading. This trades some throughput for a shorter delay before the first result.
 
 On Apple Silicon, the Multilingual v2 encoder and decoder share one CPU pool with active waiting disabled. The encoder uses the parallel execution plan to reduce startup time, with one inter-operator thread to avoid a second worker waiting for the result.
 
@@ -130,7 +132,7 @@ Sotto keeps the downloaded model and tests the optimized graph before publishing
 
 The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
 
-On Apple Silicon, preparing the current GigaAM v4 or GigaAM Multilingual v2 graph keeps the quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
+On Apple Silicon, preparing the current GigaAM v4, GigaAM Multilingual v2 or Parakeet TDT v3 graph keeps the quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 

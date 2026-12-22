@@ -74,7 +74,7 @@ OrtStatus *ORT_API_CALL CollectMatrices(
     }
     return nullptr;
   } catch (...) {
-    return Ort::GetApi().CreateStatus(ORT_FAIL, "Cannot inspect GigaAM weights");
+    return Ort::GetApi().CreateStatus(ORT_FAIL, "Cannot inspect model weights");
   }
 }
 
@@ -102,7 +102,7 @@ void PrepareMappedMatrices(const Ort::Env &env, const std::filesystem::path &inp
   auto session = Ort::Session::CreateModelEditorSession(env, input.c_str(), options);
   auto inputs = session.GetInputs();
   if (inputs.size() != layout.inputs || weights.entries.size() != layout.matrices) {
-    throw std::runtime_error("Unexpected GigaAM matrix layout");
+    throw std::runtime_error("Unexpected matrix layout");
   }
   // An input with a default initializer stays mapped instead of being packed.
   // Leave the convolutions constant to preserve the original numeric path.
@@ -173,6 +173,12 @@ extern "C" SOTTO_EXPORT int32_t SottoExportGigaamV4Ort(
 extern "C" SOTTO_EXPORT int32_t SottoExportGigaamMultilingualOrt(
     const char *input, const char *output, int32_t threads) noexcept {
   constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8, 238, 3};
+  return ExportOrt(input, output, threads, &layout);
+}
+
+extern "C" SOTTO_EXPORT int32_t SottoExportParakeetTdtOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, 217, 2};
   return ExportOrt(input, output, threads, &layout);
 }
 #endif

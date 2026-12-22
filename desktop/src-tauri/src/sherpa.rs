@@ -198,6 +198,7 @@ fn thread_budget(id: &str, available: usize) -> i32 {
         match id {
             "gigaam-v3" | "gigaam-multilingual-v2" => return 12,
             "gigaam-v4" => return 9,
+            "parakeet-tdt-v3" if available >= 15 => return 13,
             _ => {}
         }
     }
@@ -211,6 +212,7 @@ enum CpuProfile {
     ShortWait,
     GigaamV3,
     GigaamV4,
+    Parakeet,
 }
 
 #[cfg(sotto_sherpa)]
@@ -225,15 +227,13 @@ impl CpuProfile {
 
     fn offline(engine: crate::model::ModelEngine, id: &str, threads: i32) -> Self {
         use crate::model::ModelEngine;
-        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && engine == ModelEngine::SherpaNemoCtc
-            && threads > 1
-        {
-            return match id {
-                "gigaam-v3" => Self::GigaamV3,
-                "gigaam-v4" => Self::GigaamV4,
-                _ => Self::Default,
-            };
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && threads > 1 {
+            match (engine, id) {
+                (ModelEngine::SherpaNemoCtc, "gigaam-v3") => return Self::GigaamV3,
+                (ModelEngine::SherpaNemoCtc, "gigaam-v4") => return Self::GigaamV4,
+                (ModelEngine::SherpaNemoTransducer, "parakeet-tdt-v3") => return Self::Parakeet,
+                _ => {}
+            }
         }
         // Idle pools compete with whichever graph is currently decoding.
         Self::windows(match engine {
@@ -287,7 +287,21 @@ fn cpu_options(
         CpuProfile::ShortWait => options
             .write_all(b"SessionConfig.session.intra_op.spin_duration_us=100\n")
             .map_err(|e| e.to_string())?,
-        CpuProfile::GigaamV3 | CpuProfile::GigaamV4 => {
+        CpuProfile::GigaamV3 | CpuProfile::GigaamV4 | CpuProfile::Parakeet => {
+            if cached.is_some() && profile == CpuProfile::Parakeet {
+                // Skips the sequential buffer search. A per-session inter-op
+                // pool of one would silently revert to the sequential planner.
+                options
+                    .write_all(
+                        concat!(
+                            "SessionConfig.session.execution_mode=parallel\n",
+                            "SessionConfig.session.inter_op_num_threads=2\n",
+                            "SessionConfig.session.inter_op.allow_spinning=0\n",
+                        )
+                        .as_bytes(),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             // Disabling all packing changes v4 convolution outputs.
             if profile == CpuProfile::GigaamV3 {
                 options
@@ -970,6 +984,61 @@ mod tests {
         }
         for id in ["gigaam-multilingual", "gigaam-multilingual-large", "turbo"] {
             assert_eq!(thread_budget(id, 15), 8);
+        }
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn parakeet_tdt_uses_bounded_threads_and_fast_cache_planning() {
+        use crate::model::ModelEngine::{SherpaNemoTransducer, SherpaTransducer};
+        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (engine, id, eligible) in [
+            (SherpaNemoTransducer, "parakeet-tdt-v3", true),
+            (SherpaNemoTransducer, "parakeet-tdt-v2-en", false),
+            (SherpaNemoTransducer, "parakeet-ultra", false),
+            (SherpaTransducer, "parakeet-tdt-v3", false),
+        ] {
+            for available in [1, 8, 12, 14, 15, 16, 24] {
+                let threads = thread_budget(id, available);
+                let raised = apple && available >= 15 && id == "parakeet-tdt-v3";
+                assert_eq!(threads, if raised { 13 } else { available.min(8) as i32 });
+                for cached in [false, true] {
+                    let mut provider = Some("cpu".to_owned());
+                    let options = cpu_options(
+                        &mut provider,
+                        cached.then_some(engine),
+                        CpuProfile::offline(engine, id, threads),
+                    )
+                    .unwrap();
+                    let settings = options
+                        .map(|file| std::fs::read_to_string(file.path()).unwrap())
+                        .unwrap_or_default();
+                    let tuned = apple && eligible && threads > 1;
+                    for name in [
+                        "session.force_spinning_stop=1",
+                        "session.intra_op.spin_duration_us=25",
+                    ] {
+                        assert_eq!(settings.contains(name), tuned);
+                    }
+                    assert!(!settings.contains("session.disable_prepacking=1"));
+                    for name in [
+                        "session.execution_mode=parallel",
+                        "session.inter_op_num_threads=2",
+                        "session.inter_op.allow_spinning=0",
+                    ] {
+                        assert_eq!(settings.contains(name), tuned && cached);
+                    }
+                    assert_eq!(
+                        settings.contains("session.use_memory_mapped_ort_model=1"),
+                        cached
+                    );
+                    let windows = cfg!(windows) && engine == SherpaNemoTransducer && threads > 1;
+                    assert_eq!(
+                        settings.contains("session.intra_op.spin_duration_us=100"),
+                        windows
+                    );
+                }
+            }
         }
     }
 

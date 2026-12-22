@@ -46,6 +46,9 @@ fn export_symbol(source_sha: &str) -> &'static [u8] {
             "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d" => {
                 return b"SottoExportGigaamMultilingualOrt\0";
             }
+            "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247" => {
+                return b"SottoExportParakeetTdtOrt\0";
+            }
             _ => {}
         }
     }
@@ -241,6 +244,7 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 fn selective_export_only_targets_supported_quantized_graphs() {
     let v4: &[u8] = b"SottoExportGigaamV4Ort\0";
     let multilingual: &[u8] = b"SottoExportGigaamMultilingualOrt\0";
+    let tdt: &[u8] = b"SottoExportParakeetTdtOrt\0";
     let ordinary: &[u8] = b"SottoExportOrt\0";
     let runtime = load_library().unwrap();
     for (model, selected, symbol) in [
@@ -251,6 +255,9 @@ fn selective_export_only_targets_supported_quantized_graphs() {
             multilingual,
         ),
         ("gigaam-v3", ArtifactRole::Model, ordinary),
+        ("parakeet-tdt-v2-en", ArtifactRole::Encoder, ordinary),
+        ("parakeet-tdt-v3", ArtifactRole::Encoder, tdt),
+        ("parakeet-ultra", ArtifactRole::Encoder, ordinary),
     ] {
         let files = crate::model::bundle_manifest_entry(model)
             .unwrap()
