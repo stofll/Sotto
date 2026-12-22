@@ -597,6 +597,7 @@ mod model_restore_tests {
             session_id: 1,
             audio: std::sync::Arc::new(vec![0.0; 160]),
             audio_offset: 0,
+            speech_frames: None,
             speech_timing: crate::vad::SpeechTiming::Ready(None),
             cancel_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             language: None,
@@ -1178,6 +1179,7 @@ pub(crate) fn build_dictation_command(
         audio,
         offset,
         timing: speech_timing,
+        frames: speech_frames,
     }) = crate::vad::prepare_dictation_unless(
         config.map(crate::config::Config::as_value),
         audio,
@@ -1196,6 +1198,7 @@ pub(crate) fn build_dictation_command(
             session_id,
             audio,
             audio_offset: offset,
+            speech_frames,
             speech_timing,
             cancel_flag,
             // Configured whisper language (e.g. "ru"); None auto-detects.

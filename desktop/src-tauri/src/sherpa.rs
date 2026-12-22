@@ -994,6 +994,7 @@ mod tests {
             false,
             crate::vad::FRAGMENT_SECONDS,
             &[],
+            None,
             || false,
             |fragment| {
                 assert!(fragment.len() <= 25 * 16_000);
@@ -1012,6 +1013,7 @@ mod tests {
             false,
             crate::vad::FRAGMENT_SECONDS,
             &[],
+            None,
             || true,
             |_| {
                 decoded = true;
@@ -1104,6 +1106,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             prepared,
+            None,
             || false,
             |part| {
                 calls.push(part.len());
@@ -1126,6 +1129,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             prepared,
+            None,
             || false,
             |part| {
                 assert_eq!(part.len(), shorter.len());
@@ -1155,6 +1159,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             early.for_model("gigaam-v4"),
+            None,
             || false,
             |part| {
                 seen += part.len();
@@ -1565,12 +1570,25 @@ impl SherpaRecognizer {
         prompt: Option<&str>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
+        self.transcribe_with_frames(samples, fragment_seconds, None, language, prompt, cancelled)
+    }
+
+    pub(crate) fn transcribe_with_frames(
+        &mut self,
+        samples: &[f32],
+        fragment_seconds: usize,
+        frames: Option<&crate::vad::SpeechFrames>,
+        language: Option<&str>,
+        prompt: Option<&str>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String, String> {
         let hotwords = prompt.map(qwen3::bounded_hotwords);
         transcribe_segments(
             samples,
             false,
             fragment_seconds,
             &[],
+            frames,
             cancelled,
             |fragment| match self {
                 Self::Offline(recognizer) => recognizer.transcribe_with_context(
@@ -1594,13 +1612,14 @@ impl SherpaRecognizer {
         samples: &[f32],
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
-        self.finish_gigaam(samples, &[], cancelled)
+        self.finish_gigaam(samples, &[], None, cancelled)
     }
 
     pub(crate) fn finish_gigaam(
         &mut self,
         samples: &[f32],
         prepared: &[(std::ops::Range<usize>, String)],
+        frames: Option<&crate::vad::SpeechFrames>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
         transcribe_segments(
@@ -1608,6 +1627,7 @@ impl SherpaRecognizer {
             true,
             crate::vad::FRAGMENT_SECONDS,
             prepared,
+            frames,
             cancelled,
             |fragment| self.transcribe(16_000, fragment),
         )
@@ -1728,6 +1748,7 @@ fn transcribe_gigaam_segments(
         true,
         crate::vad::FRAGMENT_SECONDS,
         &[],
+        None,
         cancelled,
         decode,
     )
@@ -1738,6 +1759,7 @@ fn transcribe_segments(
     recover_boundary: bool,
     fragment_seconds: usize,
     prepared: &[(std::ops::Range<usize>, String)],
+    frames: Option<&crate::vad::SpeechFrames>,
     cancelled: impl Fn() -> bool,
     mut decode: impl FnMut(&[f32]) -> Result<String, String>,
 ) -> Result<String, String> {
@@ -1745,8 +1767,9 @@ fn transcribe_segments(
     if cancelled() {
         return Err(cancel_error());
     }
-    let ranges = crate::vad::recognition_segments_unless(samples, fragment_seconds, &cancelled)
-        .ok_or_else(cancel_error)?;
+    let ranges =
+        crate::vad::recognition_segments_unless(samples, fragment_seconds, frames, &cancelled)
+            .ok_or_else(cancel_error)?;
     let mut text = String::new();
     for (index, range) in ranges.into_iter().enumerate() {
         if cancelled() {

@@ -5,7 +5,7 @@
 //! thread, NOT in `tauri::State`. Commands come in via `mpsc::Receiver`,
 //! results go out via `mpsc::Sender`.
 
-pub use crate::vad::SpeechTiming;
+pub use crate::vad::{SpeechFrames, SpeechTiming};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -64,6 +64,7 @@ pub enum EngineCommand {
         /// Where `audio` starts in the recording, past the silence trimmed off
         /// its front. Lines it up with the live preview's chunks.
         audio_offset: usize,
+        speech_frames: Option<SpeechFrames>,
         speech_timing: SpeechTiming,
         cancel_flag: Arc<AtomicBool>,
         /// Target language (e.g. `"ru"`). `None` or `"auto"` auto-detects.
@@ -347,6 +348,7 @@ pub fn engine_thread_main(
                 session_id,
                 audio,
                 audio_offset,
+                speech_frames,
                 speech_timing,
                 cancel_flag,
                 language,
@@ -360,6 +362,7 @@ pub fn engine_thread_main(
                         .state::<crate::state::AppState>()
                         .take_fragments(session_id)
                         .filter(|early| early.matches_offset(audio_offset)),
+                    speech_frames,
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -380,6 +383,7 @@ pub fn engine_thread_main(
                 Job {
                     session_id,
                     fragments: None,
+                    speech_frames: None,
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -423,6 +427,7 @@ pub fn engine_thread_main(
 struct Job {
     session_id: u64,
     fragments: Option<Box<crate::sherpa::EarlyFragments>>,
+    speech_frames: Option<SpeechFrames>,
     speech_timing: SpeechTiming,
     cancel_flag: Arc<AtomicBool>,
     reply: oneshot::Sender<Result<InferenceResult, String>>,
@@ -1159,13 +1164,16 @@ fn decode_sherpa(
                 .fragments
                 .as_ref()
                 .map_or(&[][..], |fragments| fragments.for_model(id));
-            recognizer.finish_gigaam(audio, prepared, || job.cancelled())
+            recognizer.finish_gigaam(audio, prepared, job.speech_frames.as_ref(), || {
+                job.cancelled()
+            })
         } else if !recognizer.is_streaming() {
             let fragment_seconds =
                 model_id.map_or(crate::vad::FRAGMENT_SECONDS, crate::model::fragment_seconds);
-            recognizer.transcribe_segmented(
+            recognizer.transcribe_with_frames(
                 audio,
                 fragment_seconds,
+                job.speech_frames.as_ref(),
                 requested,
                 initial_prompt,
                 || job.cancelled(),

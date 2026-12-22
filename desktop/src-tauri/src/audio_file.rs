@@ -704,6 +704,7 @@ async fn transcribe_file_inner(
             session_id,
             audio,
             audio_offset: 0,
+            speech_frames: None,
             speech_timing: crate::vad::SpeechTiming::Ready(None),
             cancel_flag,
             language: config

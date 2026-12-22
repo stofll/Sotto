@@ -57,6 +57,7 @@ fn is_speech(score: f32) -> bool {
 pub(crate) fn recognition_segments_unless(
     samples: &[f32],
     max_seconds: usize,
+    cached: Option<&SpeechFrames>,
     mut cancelled: impl FnMut() -> bool,
 ) -> Option<Vec<Range<usize>>> {
     if cancelled() {
@@ -65,6 +66,19 @@ pub(crate) fn recognition_segments_unless(
     if samples.len() <= max_seconds * SAMPLE_RATE {
         return Some(std::iter::once(0..samples.len()).collect());
     }
+    if let Some(flags) = cached.and_then(|cache| cache.for_audio(samples)) {
+        let mut frames = Vec::with_capacity(flags.len());
+        for (&speech, frame) in flags.iter().zip(samples.chunks_exact(FRAME)) {
+            if cancelled() {
+                return None;
+            }
+            frames.push((speech, frame_energy(frame)));
+        }
+        if cancelled() {
+            return None;
+        }
+        return Some(segment_ranges(samples.len(), &frames, max_seconds));
+    }
     let mut detector = FragmentDetector::default();
     detector.extend(samples, &mut cancelled)?;
     Some(segment_ranges(samples.len(), &detector.frames, max_seconds))
@@ -72,6 +86,10 @@ pub(crate) fn recognition_segments_unless(
 
 // The energy tie-breaker at the right edge reads two more frames.
 pub(crate) const FRAGMENT_WINDOW: usize = FRAGMENT_SECONDS * SAMPLE_RATE + 2 * FRAME;
+
+fn frame_energy(frame: &[f32]) -> f64 {
+    frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64
+}
 
 pub(crate) struct FragmentDetector {
     detector: Box<earshot::Detector>,
@@ -95,7 +113,7 @@ impl FragmentDetector {
             if cancelled() {
                 return None;
             }
-            let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
+            let energy = frame_energy(frame);
             self.frames
                 .push((is_speech(self.detector.predict_f32(frame)), energy));
         }
@@ -227,12 +245,28 @@ impl SpeechTiming {
     }
 }
 
+/// Decisions of the recurrent detector used during trimming. They are valid
+/// only for the same recording with the same starting sample.
+#[derive(Debug)]
+pub struct SpeechFrames {
+    audio: std::sync::Weak<Vec<f32>>,
+    flags: Vec<bool>,
+}
+
+impl SpeechFrames {
+    fn for_audio(&self, samples: &[f32]) -> Option<&[bool]> {
+        let audio = self.audio.upgrade()?;
+        std::ptr::eq(audio.as_slice(), samples).then_some(&self.flags)
+    }
+}
+
 /// A dictation's audio ready for speech recognition.
 pub struct PreparedDictation {
     pub audio: Arc<Vec<f32>>,
     /// Where `audio` starts in the recording: the silence trimmed off its front.
     pub offset: usize,
     pub timing: SpeechTiming,
+    pub frames: Option<SpeechFrames>,
 }
 
 /// Analyze speech and optionally trim its outer bounds.
@@ -252,32 +286,58 @@ pub fn prepare_dictation_unless(
     if cancel_flag.load(Ordering::Acquire) {
         return None;
     }
-    let whole = |audio, timing| PreparedDictation {
-        audio,
-        offset: 0,
-        timing,
-    };
     if !config.is_some_and(enabled) {
         let timing = SpeechTiming::start(&audio, cancel_flag);
-        return Some(whole(audio, timing));
+        return Some(PreparedDictation {
+            audio,
+            offset: 0,
+            timing,
+            frames: None,
+        });
     }
     // One detector pass serves both metrics and trimming. Timing is independent
     // of the trim preference, and never removes internal pauses from STT audio.
-    let analysis = analyze_speech_unless(&audio, || cancel_flag.load(Ordering::Acquire)).ok()?;
+    let mut flags = (audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE)
+        .then(|| Vec::with_capacity(audio.len() / FRAME));
+    let analysis = analyze_with_frames(
+        &audio,
+        || cancel_flag.load(Ordering::Acquire),
+        |speech| {
+            if let Some(flags) = &mut flags {
+                flags.push(speech);
+            }
+        },
+    )
+    .ok()?;
     let timing = SpeechTiming::Ready(analysis.as_ref().map(|value| value.active_seconds));
-    let Some((range, removed)) = trim_decision(audio.len(), analysis.map(|value| value.range))
-    else {
-        return Some(whole(audio, timing));
+    let (audio, offset) = match trim_decision(audio.len(), analysis.map(|value| value.range)) {
+        Some((range, removed)) => {
+            log::info!(
+                "trimmed {removed:.1}s of silence ({:.1}s → {:.1}s)",
+                audio.len() as f32 / SAMPLE_RATE as f32,
+                range.len() as f32 / SAMPLE_RATE as f32
+            );
+            let offset = range.start;
+            (Arc::new(audio[range].to_vec()), offset)
+        }
+        None => (audio, 0),
     };
-    log::info!(
-        "trimmed {removed:.1}s of silence ({:.1}s → {:.1}s)",
-        audio.len() as f32 / SAMPLE_RATE as f32,
-        range.len() as f32 / SAMPLE_RATE as f32
-    );
+    // Trimming the tail leaves complete frames intact. A leading trim changes
+    // the initial detector state, even when it happens to be frame-aligned.
+    let frames = flags
+        .filter(|_| offset == 0 && audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE)
+        .map(|mut flags| {
+            flags.truncate(audio.len() / FRAME);
+            SpeechFrames {
+                audio: Arc::downgrade(&audio),
+                flags,
+            }
+        });
     Some(PreparedDictation {
-        offset: range.start,
-        audio: Arc::new(audio[range].to_vec()),
+        audio,
+        offset,
         timing,
+        frames,
     })
 }
 
@@ -320,7 +380,15 @@ struct AnalysisCancelled;
 
 fn analyze_speech_unless(
     samples: &[f32],
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<SpeechAnalysis>, AnalysisCancelled> {
+    analyze_with_frames(samples, cancelled, |_| {})
+}
+
+fn analyze_with_frames(
+    samples: &[f32],
     mut cancelled: impl FnMut() -> bool,
+    mut record: impl FnMut(bool),
 ) -> Result<Option<SpeechAnalysis>, AnalysisCancelled> {
     let started = std::time::Instant::now();
     if cancelled() {
@@ -343,7 +411,11 @@ fn analyze_speech_unless(
             was_cancelled = cancelled();
             !was_cancelled
         })
-        .filter_map(|(index, frame)| is_speech(detector.predict_f32(frame)).then_some(index));
+        .filter_map(|(index, frame)| {
+            let speech = is_speech(detector.predict_f32(frame));
+            record(speech);
+            speech.then_some(index)
+        });
     let analysis = analyze_speech_frames(samples.len(), frames);
     if was_cancelled || cancelled() {
         return Err(AnalysisCancelled);
@@ -393,7 +465,7 @@ mod tests {
     use serde_json::json;
 
     fn recognition_segments(samples: &[f32], max_seconds: usize) -> Vec<Range<usize>> {
-        recognition_segments_unless(samples, max_seconds, || false).unwrap()
+        recognition_segments_unless(samples, max_seconds, None, || false).unwrap()
     }
 
     fn analyze_speech(samples: &[f32]) -> Option<SpeechAnalysis> {
@@ -402,6 +474,49 @@ mod tests {
 
     fn prepare_dictation(config: Option<&Value>, audio: Arc<Vec<f32>>) -> PreparedDictation {
         prepare_dictation_unless(config, audio, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+
+    #[test]
+    fn only_long_unshifted_audio_can_reuse_speech_frames() {
+        let config = json!({});
+        let long = Arc::new(vec![0.0; FRAGMENT_SECONDS * SAMPLE_RATE + 37]);
+        let prepared = prepare_dictation(Some(&config), Arc::clone(&long));
+        let cached = prepared.frames.as_ref().unwrap();
+        assert_eq!(cached.for_audio(&long).unwrap().len(), long.len() / FRAME);
+        assert!(cached.for_audio(&long[1..]).is_none());
+        assert!(cached.for_audio(&long.to_vec()).is_none());
+        let segments = recognition_segments_unless(&long, FRAGMENT_SECONDS, Some(cached), || false);
+        assert_eq!(
+            segments.unwrap(),
+            recognition_segments(&long, FRAGMENT_SECONDS)
+        );
+        let mut calls = 0;
+        assert!(
+            recognition_segments_unless(&long, FRAGMENT_SECONDS, Some(cached), || {
+                calls += 1;
+                calls == 12
+            })
+            .is_none()
+        );
+        assert_eq!(calls, 12);
+        let short = Arc::new(silence(FRAGMENT_SECONDS as f32));
+        assert!(prepare_dictation(Some(&config), short).frames.is_none());
+        let untrimmed = prepare_dictation(Some(&json!({"trim_silence": false})), long);
+        assert!(untrimmed.frames.is_none());
+        untrimmed.timing.resolve();
+    }
+
+    #[test]
+    fn leading_silence_invalidates_the_detector_history() {
+        let mut samples = silence(2.0);
+        for _ in 0..15 {
+            samples.extend(tone(1.0));
+            samples.extend(silence(1.0));
+        }
+        let trimmed = prepare_dictation(Some(&json!({})), Arc::new(samples));
+        assert!(trimmed.offset > 0);
+        assert!(trimmed.audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE);
+        assert!(trimmed.frames.is_none());
     }
 
     #[test]
@@ -473,7 +588,7 @@ mod tests {
     fn a_clip_at_the_limit_skips_detection_and_keeps_every_sample() {
         let samples = vec![0.0; 4 * SAMPLE_RATE];
         let mut checks = 0;
-        let ranges = recognition_segments_unless(&samples, 4, || {
+        let ranges = recognition_segments_unless(&samples, 4, None, || {
             checks += 1;
             checks > 1
         })
@@ -629,7 +744,7 @@ mod tests {
     fn cancellation_during_longform_analysis_returns_no_partial_segments() {
         let audio = tone(26.0);
         let mut checks = 0;
-        let ranges = recognition_segments_unless(&audio, FRAGMENT_SECONDS, || {
+        let ranges = recognition_segments_unless(&audio, FRAGMENT_SECONDS, None, || {
             checks += 1;
             checks == 12
         });
@@ -637,7 +752,8 @@ mod tests {
         assert_eq!(checks, 12);
         for length in [0, 1, SAMPLE_RATE] {
             assert!(
-                recognition_segments_unless(&audio[..length], FRAGMENT_SECONDS, || true).is_none()
+                recognition_segments_unless(&audio[..length], FRAGMENT_SECONDS, None, || true)
+                    .is_none()
             );
         }
     }
