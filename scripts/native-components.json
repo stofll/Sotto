@@ -25,6 +25,11 @@
       "source": "https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/cmake/onnxruntime-win-x64.cmake"
     },
     "osx-arm64-static": {
+      "cpuInfo": {
+        "file": "onnxruntime-osx-arm64-static_lib-1.28.2.zip",
+        "sha256": "bf6e35dc9440d2899c3d21f52b1045fb99176a6ae822281b7245c5418cc338ab",
+        "librarySha256": "ecc6110a0b925ab62ba25dd7c4c58a9c37996e2178f1532e8d5dd47e1b8f2585"
+      },
       "version": "1.28.2",
       "license": "MIT",
       "source": "https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/cmake/onnxruntime-osx-arm64-static.cmake"

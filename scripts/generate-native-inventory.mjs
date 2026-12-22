@@ -28,6 +28,14 @@ export function nativeInventory(cargoLock, runtimeLock, components) {
     }
     const onnxruntime = components.onnxruntime[target];
     if (!onnxruntime) throw new Error(`Missing ONNX Runtime inventory: ${target}`);
+    if (target === 'osx-arm64-static') {
+      const pin = onnxruntime.cpuInfo;
+      if (pin?.file !== `onnxruntime-osx-arm64-static_lib-${onnxruntime.version}.zip`
+          || !/^[a-f0-9]{64}$/.test(pin.sha256)
+          || !/^[a-f0-9]{64}$/.test(pin.librarySha256)) {
+        throw new Error('Invalid Apple Silicon ONNX Runtime pin');
+      }
+    }
     return {
       target, file, sha256,
       url: `https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version}/${file}`,

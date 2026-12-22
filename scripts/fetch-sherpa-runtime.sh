@@ -26,7 +26,7 @@ mkdir -p "$cache_dir"
 cache_dir=$(CDPATH='' cd -- "$cache_dir" && pwd)
 
 archive_path="$cache_dir/$archive"
-lib_dir="$cache_dir/${archive%.tar.bz2}/lib"
+runtime_name="${archive%.tar.bz2}"
 
 if [ ! -f "$archive_path" ]; then
   url="https://github.com/k2-fsa/sherpa-onnx/releases/download/v$version/$archive"
@@ -47,11 +47,56 @@ if [ "$actual" != "$expected" ]; then
 fi
 echo "Verified $archive ($expected)" >&2
 
+# The arm64 Sherpa archive contains the UDOT kernels, but its ORT build
+# cannot detect the CPU features. Reuse the version pinned by GigaAM.
+ort_zip=
+if [ "$target" = osx-arm64-static ] && [ "${SOTTO_MAC_CPUINFO:-0}" = 1 ]; then
+  apple_pin() {
+    /usr/bin/plutil -extract "onnxruntime.osx-arm64-static.$1" raw -o - "$script_dir/native-components.json"
+  }
+  ort_version=$(apple_pin version)
+  ort_file=$(apple_pin cpuInfo.file)
+  ort_sha=$(apple_pin cpuInfo.sha256)
+  library_sha=$(apple_pin cpuInfo.librarySha256)
+  [ "$ort_file" = "onnxruntime-osx-arm64-static_lib-$ort_version.zip" ] &&
+    echo "$ort_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' &&
+    echo "$ort_sha" | grep -Eq '^[0-9a-f]{64}$' &&
+    echo "$library_sha" | grep -Eq '^[0-9a-f]{64}$' ||
+    { echo "Invalid Apple Silicon ONNX Runtime pin" >&2; exit 1; }
+
+  # Share the download with the pinned GigaAM build, except for custom caches.
+  ort_dir="$cache_dir"
+  if [ -z "${2:-}" ]; then
+    ort_dir="$cache_dir/../gigaam-runtime/build"
+    mkdir -p "$ort_dir"
+  fi
+  ort_zip="$ort_dir/$ort_file"
+  if [ ! -f "$ort_zip" ]; then
+    ort_url="https://github.com/csukuangfj/onnxruntime-libs/releases/download/v$ort_version/$ort_file"
+    echo "Downloading $ort_url" >&2
+    partial=$(mktemp "$ort_zip.XXXXXXXX")
+    trap 'rm -f "$partial"' EXIT INT TERM
+    curl -fsSL --retry 3 -o "$partial" "$ort_url"
+    [ "$(shasum -a 256 "$partial" | cut -d' ' -f1)" = "$ort_sha" ] ||
+      { echo "Checksum mismatch for $ort_file" >&2; exit 1; }
+    mv "$partial" "$ort_zip"
+    trap - EXIT INT TERM
+  fi
+  [ ! -L "$ort_zip" ] && [ "$(shasum -a 256 "$ort_zip" | cut -d' ' -f1)" = "$ort_sha" ] ||
+    { echo "Checksum mismatch for $ort_file" >&2; exit 1; }
+  runtime_name="$runtime_name-cpuinfo-$library_sha"
+fi
+lib_dir="$cache_dir/$runtime_name/lib"
+
 # A directory that exists is not a directory that is complete: an extraction
 # killed halfway leaves one behind, and accepting it hands Cargo a runtime with
 # libraries missing. Require actual files.
 lib_dir_is_populated() {
-  if [ "$target" = linux-x64-shared ]; then
+  if [ -n "$ort_zip" ]; then
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/libsherpa-onnx-core.a" ] &&
+      [ -f "$1/libonnxruntime.a" ] && [ ! -L "$1/libonnxruntime.a" ] &&
+      [ "$(shasum -a 256 "$1/libonnxruntime.a" | cut -d' ' -f1)" = "$library_sha" ]
+  elif [ "$target" = linux-x64-shared ]; then
     [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$1/libonnxruntime.so" ] &&
       [ ! -L "$1/libsherpa-onnx-c-api.so" ] &&
       (cd "$1" && shasum -a 256 -c "$script_dir/linux-runtime.sha256" >/dev/null 2>&1)
@@ -68,12 +113,15 @@ if ! lib_dir_is_populated "$lib_dir"; then
   mkdir -p "$staging"
   trap 'rm -rf "$staging"' EXIT INT TERM
   tar -xjf "$archive_path" -C "$staging"
+  if [ -n "$ort_zip" ]; then
+    unzip -p "$ort_zip" "${ort_file%.zip}/lib/libonnxruntime.a" > "$staging/${archive%.tar.bz2}/lib/libonnxruntime.a"
+  fi
   lib_dir_is_populated "$staging/${archive%.tar.bz2}/lib" ||
     { echo "No lib directory with files in $archive" >&2; exit 1; }
   # `:?` guards the one rm whose path could collapse to `/`: the others are
   # rooted at "$staging", which carries a name of its own.
-  rm -rf "${cache_dir:?}/${archive%.tar.bz2}"
-  mv "$staging/${archive%.tar.bz2}" "$cache_dir/"
+  rm -rf "${cache_dir:?}/${runtime_name:?}"
+  mv "$staging/${archive%.tar.bz2}" "$cache_dir/$runtime_name"
   rm -rf "$staging"
   trap - EXIT INT TERM
 fi

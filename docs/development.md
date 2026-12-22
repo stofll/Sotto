@@ -73,7 +73,9 @@ For Linux x86_64, prepare the shared runtime from the repository root before dir
 SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh linux-x64-shared)" && export SHERPA_ONNX_LIB_DIR
 ```
 
-On macOS arm64, prepare the verified static runtime from the repository root with `export SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh osx-arm64-static)"` before Cargo checks. The executable preparation steps and platform matrix live in [Rust CI](../.github/workflows/rust-ci.yml).
+On macOS arm64, prepare the verified static runtime from the repository root with `export SHERPA_ONNX_LIB_DIR="$(sh scripts/fetch-sherpa-runtime.sh osx-arm64-static)"` before Cargo checks. To test ARM CPU detection in the optional static library, run `SHERPA_ONNX_LIB_DIR="$(SOTTO_MAC_CPUINFO=1 sh scripts/fetch-sherpa-runtime.sh osx-arm64-static)" && export SHERPA_ONNX_LIB_DIR` instead. For a Tauri build, set `SOTTO_MAC_CPUINFO=1` in the build environment.
+
+The executable preparation steps and platform matrix live in [Rust CI](../.github/workflows/rust-ci.yml).
 
 ## Build the desktop app
 

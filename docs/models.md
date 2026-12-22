@@ -188,6 +188,8 @@ Its build script downloads the archive for the target platform unless `SHERPA_ON
 
 CI and the `bun run tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
 
+The opt-in Apple Silicon build (`SOTTO_MAC_CPUINFO=1` during runtime preparation) uses the static ONNX Runtime 1.28.2 archive already selected by the GigaAM adapter. Its CPU detection enables the UDOT kernel on supported hardware. The separate archive and extracted library are verified against `scripts/native-components.json` before use. This affects the main Sherpa backend across models. Re-run the preparation command without the variable to use the standard Sherpa archive.
+
 On Linux the fetch script also checks both extracted libraries against [their SHA-256 values](../scripts/linux-runtime.sha256) and restores a damaged cache from the verified archive. Development binaries load private copies under `sotto-runtime` so rebuilding the dependency cannot truncate a library already in use.
 
 For direct Cargo checks, set that variable from the same script — it writes the path to standard output, and everything else to standard error:
