@@ -949,6 +949,7 @@ pub(crate) fn spawn_level_emitter(app: &AppHandle, recorder: Arc<crate::audio::A
                                     session_id,
                                     recorded,
                                     crate::vad::enabled(cfg),
+                                    crate::config::explicit_language(cfg),
                                 );
                             }
                         }

@@ -21,10 +21,12 @@ pub use gigaam::runtime_path as gigaam_runtime_path;
 mod qwen3;
 mod stitching;
 
-/// Only used by GigaAM CTC, whose offline streams have no prompt or language
-/// conditioning. The microphone buffer is append-only within a session.
+/// Reuse GigaAM results only for the same recording, model and language hint.
+/// Neither supported GigaAM path consumes a vocabulary prompt.
 pub(crate) struct EarlyFragments {
     model: String,
+    language: Option<String>,
+    multilingual: bool,
     offset: usize,
     detector: crate::vad::FragmentDetector,
     completed: Vec<(std::ops::Range<usize>, String)>,
@@ -35,11 +37,23 @@ impl EarlyFragments {
     pub(crate) fn new(model: String) -> Self {
         Self {
             model,
+            language: None,
+            multilingual: false,
             offset: 0,
             detector: Default::default(),
             completed: Vec::new(),
             failed: false,
         }
+    }
+
+    pub(crate) fn with_multilingual_hint(mut self, language: Option<&str>) -> Self {
+        self.language = language.map(str::to_owned);
+        self.multilingual = true;
+        self
+    }
+
+    pub(crate) fn matches_hint(&self, language: Option<&str>) -> bool {
+        self.language.as_deref() == language
     }
 
     pub(crate) fn next_start(&self, model: &str) -> Option<usize> {
@@ -60,7 +74,8 @@ impl EarlyFragments {
         decode: impl FnOnce(&[f32]) -> Result<String, String>,
     ) {
         if start == 0 && trim {
-            let Some(offset) = crate::vad::leading_trim(samples, &cancelled) else {
+            let offset = crate::vad::leading_trim(samples, self.multilingual, &cancelled);
+            let Some(offset) = offset else {
                 self.failed = true;
                 return;
             };
@@ -83,8 +98,17 @@ impl EarlyFragments {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn for_model(&self, model: &str) -> &[(std::ops::Range<usize>, String)] {
-        if self.model == model {
+        self.for_request(model, None)
+    }
+
+    pub(crate) fn for_request(
+        &self,
+        model: &str,
+        language: Option<&str>,
+    ) -> &[(std::ops::Range<usize>, String)] {
+        if self.model == model && self.matches_hint(language) {
             &self.completed
         } else {
             &[]
@@ -1092,6 +1116,47 @@ mod tests {
     }
 
     #[test]
+    fn early_multilingual_uses_only_matching_language_and_range() {
+        let audio = vec![0.0; 31 * 16000];
+        let model = "gigaam-multilingual-v2";
+        let mut early = EarlyFragments::new(model.to_owned()).with_multilingual_hint(Some("ru"));
+        early.prepare(0, &audio, false, || false, |_| Ok("first".into()));
+        let mut calls = 0;
+        for (lang, expected, total) in [
+            (Some("ru"), "first tail", 1),
+            (None, "tail tail", 3),
+            (Some("en"), "tail tail", 5),
+        ] {
+            let result = transcribe_segments(
+                &audio,
+                false,
+                25,
+                early.for_request(model, lang),
+                None,
+                || false,
+                |_| {
+                    calls += 1;
+                    Ok("tail".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(calls, total);
+        }
+        let result = transcribe_segments(
+            &audio[..24 * 16000],
+            false,
+            25,
+            early.for_request(model, Some("ru")),
+            None,
+            || false,
+            |_| Ok("whole".into()),
+        )
+        .unwrap();
+        assert_eq!(result, "whole");
+    }
+
+    #[test]
     fn early_ctc_reuses_only_the_same_cut_and_still_checks_the_seam() {
         let audio = vec![0.0; 31 * 16_000];
         let mut early = EarlyFragments::new("gigaam-v4".into());
@@ -1557,8 +1622,14 @@ pub enum SherpaRecognizer {
     Online(OnlineRecognizer),
 }
 
+#[derive(Default)]
+pub(crate) struct PreparedSegments<'a> {
+    pub text: &'a [(std::ops::Range<usize>, String)],
+    pub frames: Option<&'a crate::vad::SpeechFrames>,
+}
+
 impl SherpaRecognizer {
-    /// Bounded path for every offline model except GigaAM: an offline encoder
+    /// Bounded path for every offline model except GigaAM CTC: an offline encoder
     /// sees the whole buffer at once and degrades past short utterances.
     /// Supported language and vocabulary hints belong to a fresh stream, so
     /// changing a dictionary never reloads weights or leaks hints.
@@ -1570,14 +1641,21 @@ impl SherpaRecognizer {
         prompt: Option<&str>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
-        self.transcribe_with_frames(samples, fragment_seconds, None, language, prompt, cancelled)
+        self.finish_segmented(
+            samples,
+            fragment_seconds,
+            PreparedSegments::default(),
+            language,
+            prompt,
+            cancelled,
+        )
     }
 
-    pub(crate) fn transcribe_with_frames(
+    pub(crate) fn finish_segmented(
         &mut self,
         samples: &[f32],
         fragment_seconds: usize,
-        frames: Option<&crate::vad::SpeechFrames>,
+        prepared: PreparedSegments<'_>,
         language: Option<&str>,
         prompt: Option<&str>,
         cancelled: impl Fn() -> bool,
@@ -1587,21 +1665,27 @@ impl SherpaRecognizer {
             samples,
             false,
             fragment_seconds,
-            &[],
-            frames,
+            prepared.text,
+            prepared.frames,
             cancelled,
-            |fragment| match self {
-                Self::Offline(recognizer) => recognizer.transcribe_with_context(
-                    16_000,
-                    fragment,
-                    language,
-                    hotwords.as_deref(),
-                ),
-                Self::Online(_) => {
-                    Err("SHERPA_WRONG_ENGINE: segmentation requires an offline model".into())
-                }
-            },
+            |fragment| self.decode_offline_fragment(fragment, language, hotwords.as_deref()),
         )
+    }
+
+    pub(crate) fn decode_offline_fragment(
+        &mut self,
+        samples: &[f32],
+        language: Option<&str>,
+        hotwords: Option<&str>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Offline(recognizer) => {
+                recognizer.transcribe_with_context(16_000, samples, language, hotwords)
+            }
+            Self::Online(_) => {
+                Err("SHERPA_WRONG_ENGINE: segmentation requires an offline model".into())
+            }
+        }
     }
 
     /// Bounded GigaAM recognition shared by microphone and file transcription.
@@ -1612,22 +1696,21 @@ impl SherpaRecognizer {
         samples: &[f32],
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
-        self.finish_gigaam(samples, &[], None, cancelled)
+        self.finish_gigaam(samples, PreparedSegments::default(), cancelled)
     }
 
     pub(crate) fn finish_gigaam(
         &mut self,
         samples: &[f32],
-        prepared: &[(std::ops::Range<usize>, String)],
-        frames: Option<&crate::vad::SpeechFrames>,
+        prepared: PreparedSegments<'_>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
         transcribe_segments(
             samples,
             true,
             crate::vad::FRAGMENT_SECONDS,
-            prepared,
-            frames,
+            prepared.text,
+            prepared.frames,
             cancelled,
             |fragment| self.transcribe(16_000, fragment),
         )

@@ -109,6 +109,8 @@ pub enum EngineCommand {
     PrepareFragment {
         session_id: u64,
         trim: bool,
+        model: String,
+        language: Option<String>,
     },
     /// A chunk of audio for the live preview.
     ///
@@ -337,8 +339,14 @@ pub fn engine_thread_main(
             engine.last_activity = std::time::Instant::now();
         }
         match cmd {
-            EngineCommand::PrepareFragment { session_id, trim } => {
-                let fragments = engine.prepare_fragment(session_id, trim);
+            EngineCommand::PrepareFragment {
+                session_id,
+                trim,
+                model,
+                language,
+            } => {
+                let fragments =
+                    engine.prepare_fragment(session_id, trim, &model, language.as_deref());
                 engine
                     .app
                     .state::<crate::state::AppState>()
@@ -532,6 +540,8 @@ impl Engine {
         &mut self,
         session_id: u64,
         trim: bool,
+        queued_model: &str,
+        language: Option<&str>,
     ) -> Option<Box<crate::sherpa::EarlyFragments>> {
         let state = self.app.state::<crate::state::AppState>();
         let stopped = || {
@@ -544,19 +554,31 @@ impl Engine {
             return None;
         }
         let model = self.loaded_id()?;
-        if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
-        {
+        if model != queued_model {
             return None;
         }
+        let multilingual = match crate::model::model_engine(&model).ok()? {
+            crate::model::ModelEngine::SherpaNemoCtc => false,
+            crate::model::ModelEngine::SherpaGigaamRnnt => true,
+            _ => return None,
+        };
         let recognizer = self.sherpa.as_mut()?;
-        let mut fragments = state
-            .take_fragments(session_id)
-            .unwrap_or_else(|| Box::new(crate::sherpa::EarlyFragments::new(model.clone())));
+        let mut fragments = state.take_fragments(session_id).unwrap_or_else(|| {
+            let empty = crate::sherpa::EarlyFragments::new(model.clone());
+            Box::new(if multilingual {
+                empty.with_multilingual_hint(language)
+            } else {
+                empty
+            })
+        });
+        if !fragments.matches_hint(language) {
+            return Some(fragments);
+        }
         if let Some(start) = fragments.next_start(&model) {
             if let Some(window) = state.recorder.fragment_window(start) {
                 fragments.prepare(start, &window, trim, stopped, |samples| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        recognizer.transcribe(16_000, samples)
+                        recognizer.decode_offline_fragment(samples, language, None)
                     }))
                     .map_err(crate::panic_msg)?
                 });
@@ -1157,23 +1179,26 @@ fn decode_sherpa(
         _ => requested.map(str::to_string),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Some(id) = model_id.filter(|id| {
+        let ctc = model_id.is_some_and(|id| {
             crate::model::model_engine(id).ok() == Some(crate::model::ModelEngine::SherpaNemoCtc)
-        }) {
-            let prepared = job
-                .fragments
-                .as_ref()
-                .map_or(&[][..], |fragments| fragments.for_model(id));
-            recognizer.finish_gigaam(audio, prepared, job.speech_frames.as_ref(), || {
-                job.cancelled()
-            })
+        });
+        let prepared = crate::sherpa::PreparedSegments {
+            text: model_id
+                .zip(job.fragments.as_ref())
+                .map_or(&[][..], |(id, fragments)| {
+                    fragments.for_request(id, if ctc { None } else { requested })
+                }),
+            frames: job.speech_frames.as_ref(),
+        };
+        if ctc {
+            recognizer.finish_gigaam(audio, prepared, || job.cancelled())
         } else if !recognizer.is_streaming() {
             let fragment_seconds =
                 model_id.map_or(crate::vad::FRAGMENT_SECONDS, crate::model::fragment_seconds);
-            recognizer.transcribe_with_frames(
+            recognizer.finish_segmented(
                 audio,
                 fragment_seconds,
-                job.speech_frames.as_ref(),
+                prepared,
                 requested,
                 initial_prompt,
                 || job.cancelled(),

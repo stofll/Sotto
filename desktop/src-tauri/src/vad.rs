@@ -78,6 +78,9 @@ pub(crate) fn recognition_segments_unless(
     find_segments(samples, flags, max_seconds, cancelled)
 }
 
+/// Wait beyond the cut to reduce wasted work when trailing silence is trimmed.
+pub(crate) const MULTILINGUAL_GUARD: usize = 2 * SAMPLE_RATE;
+
 // The energy tie-breaker at the right edge reads two more frames.
 pub(crate) const FRAGMENT_WINDOW: usize = FRAGMENT_SECONDS * SAMPLE_RATE + 2 * FRAME;
 
@@ -373,7 +376,11 @@ fn trim_decision(audio_len: usize, range: Option<Range<usize>>) -> Option<(Range
 
 /// Only count leading silence that would justify trimming even if there were
 /// no trailing silence. The final pass checks the actual offset again.
-pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Option<usize> {
+pub(crate) fn leading_trim(
+    samples: &[f32],
+    require_stable: bool,
+    cancelled: impl Fn() -> bool,
+) -> Option<usize> {
     let mut detector = earshot::Detector::default_boxed();
     for (index, frame) in samples.chunks_exact(FRAME).enumerate() {
         if cancelled() {
@@ -381,10 +388,13 @@ pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Opt
         }
         if is_speech(detector.predict_f32(frame)) {
             let start = speech_range_from_frames(samples.len(), index, index).start;
-            return Some(
-                trim_decision(samples.len(), Some(start..samples.len()))
-                    .map_or(0, |(range, _)| range.start),
-            );
+            let trim = trim_decision(samples.len(), Some(start..samples.len()));
+            // The final offset can still change if trailing silence pushes a
+            // small leading gap over the trimming threshold.
+            if require_stable && start > 0 && trim.is_none() {
+                return None;
+            }
+            return Some(trim.map_or(0, |(range, _)| range.start));
         }
     }
     None
@@ -530,6 +540,19 @@ mod tests {
         let untrimmed = prepare_dictation(Some(&json!({"trim_silence": false})), long);
         assert!(untrimmed.frames.is_none());
         untrimmed.timing.resolve();
+    }
+
+    #[test]
+    fn short_leading_gap_can_still_be_trimmed_when_the_tail_is_unknown() {
+        let mut audio = silence(0.8);
+        audio.extend(tone(2.0));
+        assert_eq!(leading_trim(&audio, false, || false), Some(0));
+        assert_eq!(leading_trim(&audio, true, || false), None);
+        let mut stable = silence(2.0);
+        stable.extend(tone(2.0));
+        let offset = leading_trim(&stable, true, || false).unwrap();
+        assert!(offset > 0);
+        assert_eq!(Some(offset), leading_trim(&stable, false, || false));
     }
 
     #[test]
