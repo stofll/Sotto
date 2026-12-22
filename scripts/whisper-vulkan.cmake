@@ -64,6 +64,30 @@ struct vk_pipeline_struct {
         target_compile_options(ggml-vulkan PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
     endif()
     string(REPLACE "ggml_vulkan: Compiling shaders" "ggml_vulkan: Preparing shader layouts" source "${source}")
+    # Dedicated Turbo benchmark binary only. This selection is per Vulkan device.
+    if(WIN32 AND SOTTO_TURBO_VK STREQUAL "MIXED")
+        string(REPLACE "    bool coopmat2;" [=[    bool coopmat2;
+    bool nv_flash_only = false;]=] source "${source}")
+        string(REPLACE [=[    if (device->coopmat2) {
+        // spec constants and tile sizes for non-quant]=]
+            [=[    if (device->coopmat2 && device->coopmat_support && device->coopmat_acc_f16_support &&
+        std::string(device->properties.deviceName.data()) == "NVIDIA GeForce RTX 4070") {
+        device->nv_flash_only = true;
+        device->coopmat2 = false;
+        GGML_LOG_INFO("ggml_vulkan: NV flash with KHR GEMM\n");
+    }
+    if (device->coopmat2) {
+        // spec constants and tile sizes for non-quant]=] source "${source}")
+        string(REPLACE [=[    if (device->coopmat2) {
+
+        auto const &fa_wg_denoms]=] [=[    if (device->coopmat2 || device->nv_flash_only) {
+
+        auto const &fa_wg_denoms]=] source "${source}")
+        string(REPLACE "#undef CREATE_FA\n" "#undef CREATE_FA\n    }\n    if (device->coopmat2) {\n" source "${source}")
+        string(REPLACE "if (!ggml_vk_get_device(ctx->device)->coopmat2) {"
+            [=[if (!ggml_vk_get_device(ctx->device)->coopmat2 &&
+                    !ggml_vk_get_device(ctx->device)->nv_flash_only) {]=] source "${source}")
+    endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/sotto-ggml-vulkan.cpp")
     file(CONFIGURE OUTPUT "${output}" CONTENT "@source@" @ONLY)
     list(TRANSFORM sources REPLACE "^ggml-vulkan[.]cpp$" "${output}")
