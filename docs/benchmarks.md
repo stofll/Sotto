@@ -22,7 +22,7 @@ For Vulkan, the [pipeline adaptation](../scripts/whisper-vulkan.cmake) generates
 
 On Windows with MSVC, use `cmake --build <build-dir> --config Release --target sotto-check-vulkan` in the static Vulkan build containing `sotto-ggml-vulkan.cpp`. The [standalone test](../desktop/src-tauri/native/whisper/check-vulkan.cpp) simulates an out-of-memory response on the first pipeline creation and checks that the graph returns a failure and can run successfully on retry. It needs a Vulkan device. The simulated error is confined to the test executable.
 
-On Windows x64 with MSVC, the [CPU adaptation](../scripts/whisper-cpu.cmake) reuses the existing AVX2 operations across pairs of rows and columns for FP16 and Q8_0. It keeps the original accumulation order and uses the original kernel for unsupported shapes. Compare both weight formats with the same audio, thread count and decoder settings.
+On Windows x64 with MSVC, the [CPU adaptation](../scripts/whisper-cpu.cmake) uses the AVX2 two-row, two-column path for FP16 and up to four weight rows per pair of activation columns for Q8_0. The final row pair of a partial Q8_0 tile still uses the two-row path. It keeps the original accumulation order and uses the original kernel for unsupported shapes. Compare both weight formats with the same audio, thread count and decoder settings.
 
 On the same CPU build, the [convolution step](../desktop/src-tauri/native/whisper/constant-tail.hpp) checks for identical trailing mel frames in each channel. When enough padding is available, it computes the repeated interior once and preserves the right boundary. The encoder still receives all 1,500 positions. Explicit audio contexts, external encoders and GPU backends retain the original convolutions.
 

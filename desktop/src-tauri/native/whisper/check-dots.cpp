@@ -55,6 +55,11 @@ int main() {
                 !check(type, 64, 18, 19, workers) ||
                 !check(type, 384, 17, 18, workers) ||
                 !check(type, 512, 38, 34, workers) ||
+                !check(type, 96, 4, 2, workers) ||
+                !check(type, 160, 6, 8, workers) ||
+                !check(type, 192, 36, 16, workers) ||
+                !check(type, 5120, 37, 17, workers) ||
+                !check(type, 5120, 80, 52, workers) ||
                 !check(type, 1280, 64, 66, workers)) {
                 return 1;
             }
