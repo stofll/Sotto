@@ -205,6 +205,14 @@ Use the catalog pilot command above for a bounded CPU model comparison with exis
 
 If a supported native environment or verified model is unavailable, leave those observations unmeasured and state the missing prerequisite. Component benchmark improvements cannot supply those numbers.
 
+### Isolated Windows ONNX profiles
+
+The [benchmark profiles](../scripts/onnx-benchmark-profiles.json) pin the CPU and DirectML configurations for a separate offline worker. They require a prepared benchmark directory containing the matching model bundles under `models/<id>`, the CPU graph cache under `results/`, and DirectML graph packets alongside their respective models. These files and the custom worker are external test inputs. The desktop runtime keeps its own verified model and provider selection.
+
+From the repository root, use `bun scripts/onnx-benchmark-profiles.mjs cpu <directory>` or `bun scripts/onnx-benchmark-profiles.mjs directml <directory>` to verify every required input for that backend and print the configuration as JSON. The [exporter](../scripts/onnx-benchmark-profiles.mjs) reads files sequentially. An absent file or SHA-256 mismatch prevents output. Use the same synthetic PCM and trimming boundaries in both arms. Record the runtime and driver versions separately.
+
+Measure fresh-worker latency from just before process creation through receipt of the complete first text. Retain OS and driver caches, rotate the launch order, and report the median and range by model. Time the identical second request separately. For long dictations compare full output, fragment boundaries and active speech time with and without reuse, including leading and trailing trims and cancellation during recognition.
+
 ### Compare Sherpa restores with and without a prepared cache
 
 Follow [native preparation](development.md#prepare-native-dependencies-for-direct-cargo-checks) for the release profile. On Windows, use `cargo build --release --locked -p sherpa-onnx-sys`, check the DLL under `target/release` and stage the runtime with `./prepare-native-libs.ps1 -BuildProfile release`.
