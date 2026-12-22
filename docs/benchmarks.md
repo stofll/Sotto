@@ -211,6 +211,8 @@ The [benchmark profiles](../scripts/onnx-benchmark-profiles.json) pin the CPU an
 
 From the repository root, use `bun scripts/onnx-benchmark-profiles.mjs cpu <directory>` or `bun scripts/onnx-benchmark-profiles.mjs directml <directory>` to verify every required input for that backend and print the configuration as JSON. The [exporter](../scripts/onnx-benchmark-profiles.mjs) reads files sequentially. An absent file or SHA-256 mismatch prevents output. Use the same synthetic PCM and trimming boundaries in both arms. Record the runtime and driver versions separately.
 
+The optional `directml-cold` export checks the three-stage packet and any model-specific decoder, then emits the settings to overlay on the same worker's DirectML configuration. It is an isolated Windows experiment using the system ONNX Runtime 1.17.1 and an RTX 4070. A prepared graph and the matching worker are prerequisites. Do not reuse the packet across model, runtime or device changes. Measure the first preparation separately from opening a new process with a verified packet already on disk.
+
 Measure fresh-worker latency from just before process creation through receipt of the complete first text. Retain OS and driver caches, rotate the launch order, and report the median and range by model. Time the identical second request separately. For long dictations compare full output, fragment boundaries and active speech time with and without reuse, including leading and trailing trims and cancellation during recognition.
 
 ### Compare Sherpa restores with and without a prepared cache

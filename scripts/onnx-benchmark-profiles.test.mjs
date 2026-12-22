@@ -31,5 +31,31 @@ test('exports only the requested backend after checking the source and all requi
   await assert.rejects(exportProfiles('cpu', root, entries), /Checksum mismatch/);
   writeFileSync(join(dir, 'weights'), 'other');
   await assert.rejects(exportProfiles('directml', root, entries), /Checksum mismatch/);
-  await assert.rejects(exportProfiles('auto', root, entries), /Expected cpu or directml/);
+  await assert.rejects(exportProfiles('auto', root, entries), /Expected cpu, directml/);
+});
+
+test('cold opens require the staged graph and the matching optional decoder', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sotto-onnx-stages-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, 'models', 'example');
+  mkdirSync(dir, { recursive: true });
+  const staged = { bytes: 6, sha: hash('stages'), reconstructed: hash('graph'), poolMiB: 64 };
+  const directml = { packet: 'old', sha: hash('old'), single: true, advance: hash('head') };
+  const entries = { example: { id: 'example', files: { weights: hash('source') }, directml, staged } };
+  const check = () => exportProfiles('directml-cold', root, entries);
+  writeFileSync(join(dir, 'weights'), 'source');
+  writeFileSync(join(dir, 'old'), 'old');
+  await assert.rejects(check(), /ENOENT/);
+  const packet = join(dir, 'lab-compactstages3.dlt');
+  writeFileSync(packet, 'stages');
+  await assert.rejects(check(), /ENOENT/);
+  writeFileSync(join(dir, 'lab-head.zst'), 'head');
+  const { example } = await check();
+  assert.equal(example.env.B08_POOL_MB, '64');
+  assert.equal(example.env.B08_DELTA, staged.sha);
+  assert.equal(example.reconstructed, staged.reconstructed);
+  writeFileSync(packet, 'stale');
+  await assert.rejects(check(), /Checksum mismatch/);
+  staged.poolMiB = 1;
+  await assert.rejects(check(), /Unsupported DirectML workspace/);
 });
