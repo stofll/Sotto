@@ -37,15 +37,19 @@ fn native_path(path: &Path) -> Result<CString, String> {
 }
 
 fn export_symbol(source_sha: &str) -> &'static [u8] {
-    // The set of rank-two UINT8 initializers is specific to this verified
-    // GigaAM v4 revision. Other graphs keep the ordinary ORT exporter.
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && source_sha == "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462"
-    {
-        b"SottoExportGigaamV4Ort\0"
-    } else {
-        b"SottoExportOrt\0"
+    // Each matrix layout applies only to one verified artifact revision.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        match source_sha {
+            "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462" => {
+                return b"SottoExportGigaamV4Ort\0";
+            }
+            "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d" => {
+                return b"SottoExportGigaamMultilingualOrt\0";
+            }
+            _ => {}
+        }
     }
+    b"SottoExportOrt\0"
 }
 
 pub(crate) fn export_ort(
@@ -234,26 +238,42 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 
 #[cfg(test)]
 #[test]
-fn selective_export_is_pinned_to_the_supported_v4_graph() {
-    let source = |id| {
-        crate::model::bundle_manifest_entry(id)
-            .unwrap()
-            .artifacts
-            .iter()
-            .find(|file| file.role == ArtifactRole::Model)
-            .unwrap()
-            .sha256
-    };
-    let expected: &[u8] = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        b"SottoExportGigaamV4Ort\0"
-    } else {
-        b"SottoExportOrt\0"
-    };
-    assert_eq!(export_symbol(source("gigaam-v4")), expected);
-    assert_eq!(export_symbol(source("gigaam-v3")), b"SottoExportOrt\0");
-    assert_eq!(export_symbol("unknown"), b"SottoExportOrt\0");
+fn selective_export_only_targets_supported_quantized_graphs() {
+    let v4: &[u8] = b"SottoExportGigaamV4Ort\0";
+    let multilingual: &[u8] = b"SottoExportGigaamMultilingualOrt\0";
+    let ordinary: &[u8] = b"SottoExportOrt\0";
     let runtime = load_library().unwrap();
-    unsafe { runtime.get::<ExportOrt>(expected) }.unwrap();
+    for (model, selected, symbol) in [
+        ("gigaam-v4", ArtifactRole::Model, v4),
+        (
+            "gigaam-multilingual-v2",
+            ArtifactRole::Encoder,
+            multilingual,
+        ),
+        ("gigaam-v3", ArtifactRole::Model, ordinary),
+    ] {
+        let files = crate::model::bundle_manifest_entry(model)
+            .unwrap()
+            .artifacts;
+        assert!(files.iter().any(|file| file.role == selected));
+        for file in files {
+            let expected = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && file.role == selected
+            {
+                symbol
+            } else {
+                ordinary
+            };
+            assert_eq!(
+                export_symbol(file.sha256),
+                expected,
+                "{model} {:?}",
+                file.role
+            );
+            unsafe { runtime.get::<ExportOrt>(expected) }.unwrap();
+        }
+    }
+    assert_eq!(export_symbol("unknown"), ordinary);
 }
 
 #[cfg(test)]

@@ -30,27 +30,33 @@ void ReportError(char *buffer, size_t size, const char *message) noexcept {
   if (size != 0) std::snprintf(buffer, size, "%s", message);
 }
 
+struct MatrixLayout {
+  ONNXTensorElementDataType type;
+  size_t matrices;
+  size_t inputs;
+};
+
 #if defined(__APPLE__) && defined(__aarch64__) && ORT_API_VERSION >= 23 && !defined(ORT_MINIMAL_BUILD)
-#define SOTTO_V4_EDITOR 1
-constexpr size_t kV4Matrices = 136;
+#define SOTTO_GIGAAM_EDITOR 1
 struct MatrixInputs {
+  explicit MatrixInputs(ONNXTensorElementDataType type) : type(type) {}
+  const ONNXTensorElementDataType type;
   std::mutex mutex;
   std::vector<Ort::ValueInfo> entries;
 };
 
 // Inspect the original initializers before optimization. Returning a null
 // location keeps them in the model. The scan's serialized output is unused.
-OrtStatus *ORT_API_CALL CollectV4Matrices(
+OrtStatus *ORT_API_CALL CollectMatrices(
     void *state, const char *name, const OrtValue *value,
     const OrtExternalInitializerInfo *, OrtExternalInitializerInfo **location) noexcept {
   *location = nullptr;
   try {
     Ort::ConstValue tensor{value};
     auto info = tensor.GetTensorTypeAndShapeInfo();
-    if (info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 &&
-        info.GetDimensionsCount() == 2) {
+    auto &weights = *static_cast<MatrixInputs *>(state);
+    if (info.GetElementType() == weights.type && info.GetDimensionsCount() == 2) {
       auto type = tensor.GetTypeInfo();
-      auto &weights = *static_cast<MatrixInputs *>(state);
       std::lock_guard<std::mutex> lock(weights.mutex);
       weights.entries.emplace_back(name, type.GetConst());
     }
@@ -64,9 +70,9 @@ OrtStatus *ORT_API_CALL DiscardScan(void *, const void *, size_t) noexcept {
   return nullptr;
 }
 
-void PrepareV4(const Ort::Env &env, const std::filesystem::path &input,
-               const Ort::SessionOptions &options) {
-  MatrixInputs weights;
+void PrepareMappedMatrices(const Ort::Env &env, const std::filesystem::path &input,
+                           const Ort::SessionOptions &options, const MatrixLayout &layout) {
+  MatrixInputs weights(layout.type);
   {
     Ort::SessionOptions base;
     base.SetIntraOpNumThreads(1);
@@ -76,15 +82,15 @@ void PrepareV4(const Ort::Env &env, const std::filesystem::path &input,
     scan.SetInputModelPath(input.c_str());
     scan.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
     scan.SetFlags(OrtCompileApiFlags_NONE);
-    scan.SetOutputModelGetInitializerLocationFunc(CollectV4Matrices, &weights);
+    scan.SetOutputModelGetInitializerLocationFunc(CollectMatrices, &weights);
     scan.SetOutputModelWriteFunc(DiscardScan, nullptr);
     Ort::ThrowOnError(Ort::CompileModel(env, scan));
   }
 
   auto session = Ort::Session::CreateModelEditorSession(env, input.c_str(), options);
   auto inputs = session.GetInputs();
-  if (inputs.size() != 2 || weights.entries.size() != kV4Matrices) {
-    throw std::runtime_error("Unexpected GigaAM v4 graph");
+  if (inputs.size() != layout.inputs || weights.entries.size() != layout.matrices) {
+    throw std::runtime_error("Unexpected GigaAM matrix layout");
   }
   // An input with a default initializer stays mapped instead of being packed.
   // Leave the convolutions constant to preserve the original numeric path.
@@ -100,7 +106,7 @@ void PrepareV4(const Ort::Env &env, const std::filesystem::path &input,
 // Export only the heavy graph. Giving every session in a transducer the
 // same output path would overwrite the encoder with the decoder or joiner.
 int32_t ExportOrt(const char *input, const char *output, int32_t threads,
-                  bool prepare_v4) noexcept {
+                  const MatrixLayout *layout) noexcept {
   try {
     Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
     Ort::SessionOptions options;
@@ -108,9 +114,9 @@ int32_t ExportOrt(const char *input, const char *output, int32_t threads,
     options.SetInterOpNumThreads(threads);
     options.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     options.SetOptimizedModelFilePath(std::filesystem::u8path(output).c_str());
-    if (prepare_v4) {
-#ifdef SOTTO_V4_EDITOR
-      PrepareV4(env, std::filesystem::u8path(input), options);
+    if (layout) {
+#ifdef SOTTO_GIGAAM_EDITOR
+      PrepareMappedMatrices(env, std::filesystem::u8path(input), options, *layout);
 #else
       return 0;
 #endif
@@ -124,12 +130,10 @@ int32_t ExportOrt(const char *input, const char *output, int32_t threads,
     check.AddConfigEntry("session.use_memory_mapped_ort_model", "1");
     check.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
     Ort::Session probe(env, std::filesystem::u8path(output).c_str(), check);
-#ifdef SOTTO_V4_EDITOR
-    if (prepare_v4 && (probe.GetInputCount() != 2 || probe.GetOutputCount() != 2 ||
-                       probe.GetOverridableInitializerCount() != kV4Matrices)) {
+    if (layout && (probe.GetInputCount() != layout->inputs || probe.GetOutputCount() != 2 ||
+                   probe.GetOverridableInitializerCount() != layout->matrices)) {
       return 0;
     }
-#endif
     return 1;
   } catch (...) {
     return 0;
@@ -140,13 +144,20 @@ int32_t ExportOrt(const char *input, const char *output, int32_t threads,
 
 extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
     const char *input, const char *output, int32_t threads) noexcept {
-  return ExportOrt(input, output, threads, false);
+  return ExportOrt(input, output, threads, nullptr);
 }
 
 #if defined(__APPLE__)
 extern "C" SOTTO_EXPORT int32_t SottoExportGigaamV4Ort(
     const char *input, const char *output, int32_t threads) noexcept {
-  return ExportOrt(input, output, threads, true);
+  constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, 136, 2};
+  return ExportOrt(input, output, threads, &layout);
+}
+
+extern "C" SOTTO_EXPORT int32_t SottoExportGigaamMultilingualOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8, 238, 3};
+  return ExportOrt(input, output, threads, &layout);
 }
 #endif
 

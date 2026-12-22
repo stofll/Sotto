@@ -128,7 +128,7 @@ Sotto keeps the downloaded model and tests the optimized graph before publishing
 
 The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
 
-On Apple Silicon, preparing the current GigaAM v4 graph keeps its quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
+On Apple Silicon, preparing the current GigaAM v4 or GigaAM Multilingual v2 graph keeps the quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 
