@@ -370,8 +370,13 @@ mod native {
                 .into_temp_path();
             let threads = sherpa::inference_threads(self.entry.public_id);
             // Keep the exporter budget stable across inference profiles.
-            sherpa::export_ort(files.path(self.source.role)?, &staged, threads.min(8))
-                .map_err(|_| "CACHE_EXPORT")?;
+            sherpa::export_ort(
+                files.path(self.source.role)?,
+                &staged,
+                threads.min(8),
+                self.source.sha256,
+            )
+            .map_err(|_| "CACHE_EXPORT")?;
             job.check_cancelled()?;
             let mut probe = self
                 .recognizer(&staged, &files, threads)

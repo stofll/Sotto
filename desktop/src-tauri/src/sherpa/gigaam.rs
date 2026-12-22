@@ -36,13 +36,30 @@ fn native_path(path: &Path) -> Result<CString, String> {
         .map_err(|_| "Invalid model path".into())
 }
 
-pub(crate) fn export_ort(input: &Path, output: &Path, threads: i32) -> Result<(), String> {
+fn export_symbol(source_sha: &str) -> &'static [u8] {
+    // The set of rank-two UINT8 initializers is specific to this verified
+    // GigaAM v4 revision. Other graphs keep the ordinary ORT exporter.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && source_sha == "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462"
+    {
+        b"SottoExportGigaamV4Ort\0"
+    } else {
+        b"SottoExportOrt\0"
+    }
+}
+
+pub(crate) fn export_ort(
+    input: &Path,
+    output: &Path,
+    threads: i32,
+    source_sha: &str,
+) -> Result<(), String> {
     let library = load_library()?;
     let input = native_path(input)?;
     let output = native_path(output)?;
     // Both paths outlive the synchronous ORT export.
-    let export =
-        unsafe { library.get::<ExportOrt>(b"SottoExportOrt\0") }.map_err(|e| e.to_string())?;
+    let export = unsafe { library.get::<ExportOrt>(export_symbol(source_sha)) }
+        .map_err(|e| e.to_string())?;
     if unsafe { export(input.as_ptr(), output.as_ptr(), threads) } != 1 {
         return Err("ORT export failed".into());
     }
@@ -213,6 +230,30 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
             prefix.join("lib/sotto/libsotto-gigaam-runtime.so")
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn selective_export_is_pinned_to_the_supported_v4_graph() {
+    let source = |id| {
+        crate::model::bundle_manifest_entry(id)
+            .unwrap()
+            .artifacts
+            .iter()
+            .find(|file| file.role == ArtifactRole::Model)
+            .unwrap()
+            .sha256
+    };
+    let expected: &[u8] = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        b"SottoExportGigaamV4Ort\0"
+    } else {
+        b"SottoExportOrt\0"
+    };
+    assert_eq!(export_symbol(source("gigaam-v4")), expected);
+    assert_eq!(export_symbol(source("gigaam-v3")), b"SottoExportOrt\0");
+    assert_eq!(export_symbol("unknown"), b"SottoExportOrt\0");
+    let runtime = load_library().unwrap();
+    unsafe { runtime.get::<ExportOrt>(expected) }.unwrap();
 }
 
 #[cfg(test)]

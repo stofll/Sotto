@@ -39,6 +39,7 @@ function(sotto_add_gigaam_runtime bridge_source)
     # Keep the fork's C++ and ONNX Runtime symbols private to this library.
     target_link_options(sotto-gigaam-runtime PRIVATE
       "LINKER:-exported_symbol,_SottoExportOrt"
+      "LINKER:-exported_symbol,_SottoExportGigaamV4Ort"
       "LINKER:-exported_symbol,_SottoGigaamCreate"
       "LINKER:-exported_symbol,_SottoGigaamDecode"
       "LINKER:-exported_symbol,_SottoGigaamDestroy")

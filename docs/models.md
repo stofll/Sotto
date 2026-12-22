@@ -52,7 +52,7 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
-On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 uses twelve threads and GigaAM v4 uses nine. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 keeps the default packing because disabling it globally can change the transcript.
+On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 uses twelve threads and GigaAM v4 uses nine. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
 
 On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and Moonshine, streaming Parakeet and streaming Zipformer small with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
 
@@ -127,6 +127,8 @@ Preparation runs locally in the background, one model at a time. Once the card s
 Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
 
 The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
+
+On Apple Silicon, preparing the current GigaAM v4 graph keeps its quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 

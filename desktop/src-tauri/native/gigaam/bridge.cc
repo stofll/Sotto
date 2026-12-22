@@ -3,7 +3,11 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "sherpa-onnx/csrc/offline-recognizer-gigaam-impl.h"
 #include "sherpa-onnx/csrc/offline-recognizer-impl.h"
@@ -26,12 +30,77 @@ void ReportError(char *buffer, size_t size, const char *message) noexcept {
   if (size != 0) std::snprintf(buffer, size, "%s", message);
 }
 
-}  // namespace
+#if defined(__APPLE__) && defined(__aarch64__) && ORT_API_VERSION >= 23 && !defined(ORT_MINIMAL_BUILD)
+#define SOTTO_V4_EDITOR 1
+constexpr size_t kV4Matrices = 136;
+struct MatrixInputs {
+  std::mutex mutex;
+  std::vector<Ort::ValueInfo> entries;
+};
+
+// Inspect the original initializers before optimization. Returning a null
+// location keeps them in the model. The scan's serialized output is unused.
+OrtStatus *ORT_API_CALL CollectV4Matrices(
+    void *state, const char *name, const OrtValue *value,
+    const OrtExternalInitializerInfo *, OrtExternalInitializerInfo **location) noexcept {
+  *location = nullptr;
+  try {
+    Ort::ConstValue tensor{value};
+    auto info = tensor.GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 &&
+        info.GetDimensionsCount() == 2) {
+      auto type = tensor.GetTypeInfo();
+      auto &weights = *static_cast<MatrixInputs *>(state);
+      std::lock_guard<std::mutex> lock(weights.mutex);
+      weights.entries.emplace_back(name, type.GetConst());
+    }
+    return nullptr;
+  } catch (...) {
+    return Ort::GetApi().CreateStatus(ORT_FAIL, "Cannot inspect GigaAM weights");
+  }
+}
+
+OrtStatus *ORT_API_CALL DiscardScan(void *, const void *, size_t) noexcept {
+  return nullptr;
+}
+
+void PrepareV4(const Ort::Env &env, const std::filesystem::path &input,
+               const Ort::SessionOptions &options) {
+  MatrixInputs weights;
+  {
+    Ort::SessionOptions base;
+    base.SetIntraOpNumThreads(1);
+    base.SetInterOpNumThreads(1);
+    base.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    Ort::ModelCompilationOptions scan(env, base);
+    scan.SetInputModelPath(input.c_str());
+    scan.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    scan.SetFlags(OrtCompileApiFlags_NONE);
+    scan.SetOutputModelGetInitializerLocationFunc(CollectV4Matrices, &weights);
+    scan.SetOutputModelWriteFunc(DiscardScan, nullptr);
+    Ort::ThrowOnError(Ort::CompileModel(env, scan));
+  }
+
+  auto session = Ort::Session::CreateModelEditorSession(env, input.c_str(), options);
+  auto inputs = session.GetInputs();
+  if (inputs.size() != 2 || weights.entries.size() != kV4Matrices) {
+    throw std::runtime_error("Unexpected GigaAM v4 graph");
+  }
+  // An input with a default initializer stays mapped instead of being packed.
+  // Leave the convolutions constant to preserve the original numeric path.
+  for (auto &weight : weights.entries) inputs.emplace_back(std::move(weight));
+  Ort::Graph graph;
+  graph.SetInputs(inputs);
+  Ort::Model update(std::vector<Ort::Model::DomainOpsetPair>{{"", session.GetOpset("")}});
+  update.AddGraph(graph);
+  session.FinalizeModelEditorSession(update, options);
+}
+#endif
 
 // Export only the heavy graph. Giving every session in a transducer the
 // same output path would overwrite the encoder with the decoder or joiner.
-extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
-    const char *input, const char *output, int32_t threads) noexcept {
+int32_t ExportOrt(const char *input, const char *output, int32_t threads,
+                  bool prepare_v4) noexcept {
   try {
     Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
     Ort::SessionOptions options;
@@ -39,7 +108,13 @@ extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
     options.SetInterOpNumThreads(threads);
     options.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     options.SetOptimizedModelFilePath(std::filesystem::u8path(output).c_str());
-    {
+    if (prepare_v4) {
+#ifdef SOTTO_V4_EDITOR
+      PrepareV4(env, std::filesystem::u8path(input), options);
+#else
+      return 0;
+#endif
+    } else {
       Ort::Session session(env, std::filesystem::u8path(input).c_str(), options);
     }
     // Reject a truncated or unsupported export before Sherpa sees the graph.
@@ -49,11 +124,31 @@ extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
     check.AddConfigEntry("session.use_memory_mapped_ort_model", "1");
     check.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
     Ort::Session probe(env, std::filesystem::u8path(output).c_str(), check);
+#ifdef SOTTO_V4_EDITOR
+    if (prepare_v4 && (probe.GetInputCount() != 2 || probe.GetOutputCount() != 2 ||
+                       probe.GetOverridableInitializerCount() != kV4Matrices)) {
+      return 0;
+    }
+#endif
     return 1;
   } catch (...) {
     return 0;
   }
 }
+
+}  // namespace
+
+extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  return ExportOrt(input, output, threads, false);
+}
+
+#if defined(__APPLE__)
+extern "C" SOTTO_EXPORT int32_t SottoExportGigaamV4Ort(
+    const char *input, const char *output, int32_t threads) noexcept {
+  return ExportOrt(input, output, threads, true);
+}
+#endif
 
 extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
     const char *encoder, const char *advance, const char *tokenizer,
