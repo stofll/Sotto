@@ -13,6 +13,13 @@ function(sotto_cache_gigaam_encoder)
     return()
   endif()
   string(REPLACE "    encoder_ = std::make_unique<Ort::Session>(" [=[    auto encoder_opts = opts.Clone();
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Skip the quadratic sequential buffer search in this large graph.
+    // The shared pool has one inter-op thread, so the caller runs the graph.
+    encoder_opts.DisablePerSessionThreads();
+    encoder_opts.SetExecutionMode(ORT_PARALLEL);
+    opts.DisablePerSessionThreads();
+#endif
     if (EndsWith(model.encoder, ".ort")) {
       encoder_opts.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
       encoder_opts.AddConfigEntry("session.use_memory_mapped_ort_model", "1");

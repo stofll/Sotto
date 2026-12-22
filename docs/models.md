@@ -52,7 +52,9 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
-On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 uses twelve threads and GigaAM v4 uses nine. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
+On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 and GigaAM Multilingual v2 use twelve threads and GigaAM v4 uses nine. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
+
+On Apple Silicon, the Multilingual v2 encoder and decoder share one CPU pool with active waiting disabled. The encoder uses the parallel execution plan to reduce startup time, with one inter-operator thread to avoid a second worker waiting for the result.
 
 On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and Moonshine, streaming Parakeet and streaming Zipformer small with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
 

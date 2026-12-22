@@ -193,10 +193,10 @@ pub fn inference_threads(id: &str) -> i32 {
 
 fn thread_budget(id: &str, available: usize) -> i32 {
     // Keep at least two cores free when lifting the usual ceiling.
-    // Higher thread counts can change the quantized v4 output.
+    // Higher thread counts can change quantized GigaAM output.
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) && available >= 14 {
         match id {
-            "gigaam-v3" => return 12,
+            "gigaam-v3" | "gigaam-multilingual-v2" => return 12,
             "gigaam-v4" => return 9,
             _ => {}
         }
@@ -956,7 +956,11 @@ mod tests {
     #[test]
     fn gigaam_cpu_budget_leaves_room_for_the_desktop() {
         let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-        for (id, budget) in [("gigaam-v3", 12), ("gigaam-v4", 9)] {
+        for (id, budget) in [
+            ("gigaam-v3", 12),
+            ("gigaam-v4", 9),
+            ("gigaam-multilingual-v2", 12),
+        ] {
             for available in [1, 4, 8, 10, 12, 13] {
                 assert_eq!(thread_budget(id, available), available.min(8) as i32);
             }
@@ -964,12 +968,7 @@ mod tests {
                 assert_eq!(thread_budget(id, available), if apple { budget } else { 8 });
             }
         }
-        for id in [
-            "gigaam-multilingual",
-            "gigaam-multilingual-large",
-            "gigaam-multilingual-v2",
-            "turbo",
-        ] {
+        for id in ["gigaam-multilingual", "gigaam-multilingual-large", "turbo"] {
             assert_eq!(thread_budget(id, 15), 8);
         }
     }

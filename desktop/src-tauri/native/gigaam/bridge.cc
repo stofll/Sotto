@@ -30,6 +30,18 @@ void ReportError(char *buffer, size_t size, const char *message) noexcept {
   if (size != 0) std::snprintf(buffer, size, "%s", message);
 }
 
+#if defined(__APPLE__) && defined(__aarch64__)
+// This library has a private ORT singleton. Either an export or a recognizer
+// can create it first, so both entry points must provide the shared pool.
+Ort::Env CreateRuntimeEnv(int32_t threads) {
+  Ort::ThreadingOptions pools;
+  pools.SetGlobalIntraOpNumThreads(threads);
+  pools.SetGlobalInterOpNumThreads(1);
+  pools.SetGlobalSpinControl(0);
+  return Ort::Env(pools, ORT_LOGGING_LEVEL_ERROR, "sotto-gigaam");
+}
+#endif
+
 struct MatrixLayout {
   ONNXTensorElementDataType type;
   size_t matrices;
@@ -108,7 +120,11 @@ void PrepareMappedMatrices(const Ort::Env &env, const std::filesystem::path &inp
 int32_t ExportOrt(const char *input, const char *output, int32_t threads,
                   const MatrixLayout *layout) noexcept {
   try {
+#if defined(__APPLE__) && defined(__aarch64__)
+    auto env = CreateRuntimeEnv(threads);
+#else
     Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
+#endif
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(threads);
     options.SetInterOpNumThreads(threads);
@@ -173,6 +189,10 @@ extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
     gigaam.advance = advance;
     gigaam.tokenizer = tokenizer;
     auto recognizer = std::make_unique<Recognizer>();
+#if defined(__APPLE__) && defined(__aarch64__)
+    // The recognizer takes its own reference to this environment.
+    auto env = CreateRuntimeEnv(threads);
+#endif
     recognizer->engine = sherpa_onnx::CreateOfflineRecognizerGigaAM(config);
     return recognizer.release();
   } catch (const std::exception &exception) {
