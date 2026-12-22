@@ -49,6 +49,7 @@ function(sotto_add_gigaam_runtime bridge_source)
       "LINKER:-exported_symbol,_SottoExportGigaamV4Ort"
       "LINKER:-exported_symbol,_SottoExportGigaamMultilingualOrt"
       "LINKER:-exported_symbol,_SottoExportParakeetTdtOrt"
+      "LINKER:-exported_symbol,_SottoExportParakeetUltraOrt"
       "LINKER:-exported_symbol,_SottoGigaamCreate"
       "LINKER:-exported_symbol,_SottoGigaamDecode"
       "LINKER:-exported_symbol,_SottoGigaamDestroy")

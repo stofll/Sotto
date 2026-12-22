@@ -198,7 +198,7 @@ fn thread_budget(id: &str, available: usize) -> i32 {
         match id {
             "gigaam-v3" | "gigaam-multilingual-v2" => return 12,
             "gigaam-v4" => return 9,
-            "parakeet-tdt-v3" if available >= 15 => return 13,
+            "parakeet-tdt-v3" | "parakeet-ultra" if available >= 15 => return 13,
             _ => {}
         }
     }
@@ -231,7 +231,9 @@ impl CpuProfile {
             match (engine, id) {
                 (ModelEngine::SherpaNemoCtc, "gigaam-v3") => return Self::GigaamV3,
                 (ModelEngine::SherpaNemoCtc, "gigaam-v4") => return Self::GigaamV4,
-                (ModelEngine::SherpaNemoTransducer, "parakeet-tdt-v3") => return Self::Parakeet,
+                (ModelEngine::SherpaNemoTransducer, "parakeet-tdt-v3" | "parakeet-ultra") => {
+                    return Self::Parakeet
+                }
                 _ => {}
             }
         }
@@ -989,19 +991,24 @@ mod tests {
 
     #[cfg(sotto_sherpa)]
     #[test]
-    fn parakeet_tdt_uses_bounded_threads_and_fast_cache_planning() {
+    fn offline_parakeet_uses_bounded_threads_and_fast_cache_planning() {
         use crate::model::ModelEngine::{SherpaNemoTransducer, SherpaTransducer};
         let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
         for (engine, id, eligible) in [
             (SherpaNemoTransducer, "parakeet-tdt-v3", true),
             (SherpaNemoTransducer, "parakeet-tdt-v2-en", false),
-            (SherpaNemoTransducer, "parakeet-ultra", false),
+            (SherpaNemoTransducer, "parakeet-ultra", true),
+            (SherpaTransducer, "parakeet-ultra", false),
             (SherpaTransducer, "parakeet-tdt-v3", false),
         ] {
             for available in [1, 8, 12, 14, 15, 16, 24] {
                 let threads = thread_budget(id, available);
-                let raised = apple && available >= 15 && id == "parakeet-tdt-v3";
-                assert_eq!(threads, if raised { 13 } else { available.min(8) as i32 });
+                let expected = match id {
+                    "parakeet-tdt-v3" if apple && available >= 15 => 13,
+                    "parakeet-ultra" if apple && available >= 15 => 13,
+                    _ => available.min(8) as i32,
+                };
+                assert_eq!(threads, expected);
                 for cached in [false, true] {
                     let mut provider = Some("cpu".to_owned());
                     let options = cpu_options(

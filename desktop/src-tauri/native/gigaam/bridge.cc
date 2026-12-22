@@ -181,6 +181,12 @@ extern "C" SOTTO_EXPORT int32_t SottoExportParakeetTdtOrt(
   constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, 217, 2};
   return ExportOrt(input, output, threads, &layout);
 }
+
+extern "C" SOTTO_EXPORT int32_t SottoExportParakeetUltraOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  constexpr MatrixLayout layout{ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, 218, 2};
+  return ExportOrt(input, output, threads, &layout);
+}
 #endif
 
 extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
