@@ -439,9 +439,8 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
             }
         }
     }
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().min(8))
-        .unwrap_or(4) as i32;
+    let threads =
+        sherpa::inference_threads(args.get("--model").map(String::as_str).unwrap_or_default());
     let mut system = sysinfo::System::new();
     system.refresh_cpu_all();
     system.refresh_memory();

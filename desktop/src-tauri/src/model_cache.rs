@@ -368,8 +368,9 @@ mod native {
                 .tempfile_in(dir)
                 .map_err(|_| "CACHE_IO")?
                 .into_temp_path();
-            let threads = crate::whisper::sherpa_threads();
-            sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
+            let threads = sherpa::inference_threads(self.entry.public_id);
+            // Keep the exporter budget stable across inference profiles.
+            sherpa::export_ort(files.path(self.source.role)?, &staged, threads.min(8))
                 .map_err(|_| "CACHE_EXPORT")?;
             job.check_cancelled()?;
             let mut probe = self
@@ -877,7 +878,7 @@ mod native {
             else {
                 panic!()
             };
-            let threads = crate::whisper::sherpa_threads();
+            let threads = sherpa::inference_threads(&id);
             if let Some(audio) = std::env::var_os("SOTTO_TEST_CACHE_WAV") {
                 compare_restores(&cache, &files, threads, Path::new(&audio));
             }

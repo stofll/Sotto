@@ -289,15 +289,6 @@ pub fn preview_action(current: Option<u64>, incoming: u64) -> PreviewAction {
     }
 }
 
-/// ONNX Runtime scales poorly past a handful of threads on desktop CPUs and
-/// competes with the rest of the app, so the pool is capped rather than
-/// matched to the machine.
-pub(crate) fn sherpa_threads() -> i32 {
-    std::thread::available_parallelism()
-        .map(|n| n.get().min(8) as i32)
-        .unwrap_or(4)
-}
-
 /// Engine thread entry point. Owns the WhisperContext lifecycle.
 /// All channels use `tokio::sync::mpsc` so engine thread (std::thread)
 /// uses `blocking_recv()`/`blocking_send()` and dispatcher (async task)
@@ -938,7 +929,7 @@ impl Engine {
                 // Restores are queued synchronously at capture start. Hashing
                 // here keeps slow disk I/O ahead of all audio commands without
                 // blocking capture or the UI.
-                let threads = sherpa_threads();
+                let threads = crate::sherpa::inference_threads(name);
                 #[cfg(sotto_sherpa)]
                 let cached = crate::model_cache::open(name, &files, threads, reason, can_open)?;
                 #[cfg(not(sotto_sherpa))]
