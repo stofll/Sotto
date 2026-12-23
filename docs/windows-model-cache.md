@@ -1,6 +1,6 @@
 # Windows model cache verification
 
-Use this procedure to evaluate changes to the Windows x64 CPU path in a single cross-platform PR. See [model behavior](models.md), [native setup](development.md), [testing](testing.md) and [benchmarks](benchmarks.md). The shipping Windows path uses manual ORT cache preparation. Compact graph preparation after a verified download currently targets Apple Silicon only.
+Use this procedure to evaluate changes to the Windows x64 CPU path in a single cross-platform PR. See [model behavior](models.md), [native setup](development.md), [testing](testing.md) and [benchmarks](benchmarks.md). Windows x64 uses compact graphs only for the processor and model combinations listed in [Models](models.md). All other Windows configurations retain manual ORT preparation. Use the following checks before extending the list.
 
 ## Establish a baseline
 
@@ -38,11 +38,11 @@ foreach ($id in $models) {
 Write-Output $run
 ```
 
-Each `RESTORE` row contains model ID, threads, pair number, cache enabled, load microseconds, total microseconds through the first transcript and graph bytes. Four pairs alternate the order with the same source files. The uncached leg hides the isolated index. The test requires nonempty, matching text and exercises damaged graph and damaged source handling. Run it again with medium and long speech. Close the test shell before launching the desktop application.
+Each `RESTORE` row contains model ID, threads, pair number, cache enabled, load microseconds, total microseconds through the first transcript and graph bytes. Four pairs alternate the order with the same source files. The uncached leg hides the isolated index. The test requires nonempty, matching text and exercises damaged graph and damaged source handling. The test also migrates a full ORT cache and repairs same-size damage when a compact recipe is active. Check the graph bytes to distinguish a compact run from a manual ORT run. Use the segmented recognition path for long recordings beyond the model’s single-pass limit. Close the test shell before launching the desktop application.
 
 ## Compare one change at a time
 
-1. Keep the current Windows run as the no-cache and full ORT baseline. Record the original commit before changing the exporter. Repeat the same pairs with a candidate compact build. Confirm which format actually loaded by inspecting graph size, index version and the native timing log. A successful fallback does not establish compact loading.
+1. Use a build from before Windows compact support as the no-cache and full ORT baseline. Record the original commit before changing the exporter. Repeat the same pairs with a candidate compact build. Confirm which format actually loaded by inspecting graph size, index version and the native timing log. A successful fallback does not establish compact loading.
 2. Start with Parakeet TDT v3 and Ultra, then GigaAM v4 and v3. Evaluate Multilingual v2 separately, including the original decoder and tokenizer. Keep thread count and CPU session options constant during the format comparison. Evaluate CPU profiles independently after verifying the format.
 3. Check [the adapter](../desktop/src-tauri/native/gigaam/bridge.cc), [weight lookup](../desktop/src-tauri/native/gigaam/compact.h), [graph recipes](../desktop/src-tauri/src/sherpa/gigaam/compact.rs) and [cache lifecycle](../desktop/src-tauri/src/model_cache.rs). Verify the Windows DLL exports, compile API, UTF-16 paths and calling convention. Test non-ASCII paths and spaces. Prove deterministic output across supported CPUs before pinning source and graph digests. Never accept a digest supplied solely by the writable cache index. Check relative filenames, offsets, lengths and weight bytes against the original.
 4. Keep unsupported revisions on the standard path. Exercise a legacy ORT cache, interrupted preparation, cancellation while queued, disk exhaustion, a locked file, a stale index, deletion during use, reinstallation and portable relocation. Preserve original weights and manual removal. Test fallback after an incompatible graph and rejection of corrupted source weights.
@@ -52,12 +52,12 @@ Each `RESTORE` row contains model ID, threads, pair number, cache enabled, load 
 
 ## Automatic upgrade matrix
 
-Run these checks on Windows before enabling compact caches there. Until then, verify that Windows retains the existing manual ORT controls. Use the same scenarios on macOS as a reference. Use disposable profiles in a VM or independent portable installations. An isolated model directory alone does not isolate settings. Keep the data and model paths unchanged between restarts of each case.
+Run these checks on each qualified Windows configuration. Verify that other configurations retain the manual ORT controls. Use the same scenarios on macOS as a reference. Use disposable profiles in a VM or independent portable installations. An isolated model directory alone does not isolate settings. Keep the data and model paths unchanged between restarts of each case.
 
 | Initial installation | Action | Evidence to collect |
 |---|---|---|
 | Fresh download | Download through the catalog and separately through onboarding | No migration question. Original usable immediately, compact graph prepared automatically. Restart and confirm a successful cached context. |
-| All five models installed | Mix full-size, absent and ready compact caches. Select one model, then launch without opening the catalog. | Initial model load completes first. Background preparation covers inactive models too, one at a time, without prompts or downloads. Compare original weight hashes before and after. |
+| All five models installed | Mix full-size, absent and ready compact caches. Leave GigaAM v3 on its manual Windows path. Select one model, then launch without opening the catalog. | Initial model load completes first. Background preparation covers inactive models too, one at a time, without prompts or downloads. Compare original weight hashes before and after. |
 | Valid full-size ORT | Start with the old file mapped by the recognizer | Verify original weights, compact file digest, successful native probe and index switch before cleanup. Test Windows file locks, defer removal until unload if necessary and check cleanup at next launch. |
 | Stale full-size ORT | Upgrade the app and start it twice | First load can use original weights. Reject the old incompatible index. Check the compact graph on restart. |
 | Ready compact caches | Record file identities, timestamps and hashes, then relaunch with each model selected | No export, rewrite or prompt. Confirm cached startup, idle restore and unchanged text. |

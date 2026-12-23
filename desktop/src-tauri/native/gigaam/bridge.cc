@@ -10,7 +10,7 @@
 #include "sherpa-onnx/csrc/offline-recognizer-gigaam-impl.h"
 #include "sherpa-onnx/csrc/offline-recognizer-impl.h"
 #include "onnxruntime_cxx_api.h"
-#if defined(__APPLE__) && defined(__aarch64__)
+#if (defined(__APPLE__) && defined(__aarch64__)) || defined(_WIN64)
 #include "compact.h"
 #endif
 
@@ -80,20 +80,24 @@ extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
   return ExportOrt(input, output, threads);
 }
 
-#if defined(__APPLE__) && defined(__aarch64__)
+#if (defined(__APPLE__) && defined(__aarch64__)) || defined(_WIN64)
 extern "C" SOTTO_EXPORT int32_t SottoExportCompact(
     const uint8_t *model, size_t size, size_t weights_end,
     const char *filename, const char *output, int32_t pool_threads) noexcept {
   try {
     if (!model || weights_end > size || !filename || !output) return 0;
     sotto::WeightIndex index(model, weights_end, filename);
+#ifdef _WIN32
+    Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
+#else
     auto env = CreateRuntimeEnv(pool_threads);
+#endif
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(1);
     options.SetInterOpNumThreads(1);
     Ort::ModelCompilationOptions compiler(env, options);
     compiler.SetInputModelFromBuffer(model, size);
-    compiler.SetOutputModelPath(output);
+    compiler.SetOutputModelPath(std::filesystem::u8path(output).c_str());
     compiler.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     compiler.SetFlags(OrtCompileApiFlags_NONE);
     compiler.SetOutputModelGetInitializerLocationFunc(sotto::WeightIndex::Locate, &index);

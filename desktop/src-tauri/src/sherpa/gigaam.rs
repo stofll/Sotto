@@ -222,7 +222,7 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 fn built_runtime_exports_the_recognizer_api() {
     let library = load_library().unwrap();
     unsafe {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
         library
             .get::<compact::Export>(b"SottoExportCompact\0")
             .unwrap();

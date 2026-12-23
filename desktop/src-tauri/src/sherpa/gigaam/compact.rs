@@ -1,4 +1,4 @@
-//! Apple Silicon graph recipes. Each output digest pins the entire ONNX
+//! Platform-specific graph recipes. Each output digest pins the entire ONNX
 //! graph, including every external filename, byte offset and tensor length.
 //! Never trust those fields solely on the strength of the local cache index.
 use super::{load_library, native_path};
@@ -17,6 +17,74 @@ pub(crate) struct Compact {
     matrices: usize,
 }
 
+#[cfg(windows)]
+fn qualified_cpu(brand: &str, process_mask: usize, system_mask: usize) -> bool {
+    process_mask == system_mask
+        && process_mask.count_ones() == 16
+        && brand.trim() == "AMD Ryzen 7 5800X 8-Core Processor"
+}
+
+// Windows exports keep the original constant inputs. Expanding the Apple
+// matrix inputs would also change prepacking and needs separate validation.
+#[cfg(windows)]
+pub(crate) fn windows_recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
+    let (bytes, digest) = match source.sha256 {
+        // parakeet-tdt-v3
+        "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247" => (
+            875_318,
+            "f77913e30d0e4fb9a1dee07a706b4fa84fe5e3f88e275fa2d714acb3e0617f8b",
+        ),
+        // parakeet-ultra
+        "181382735a719c75076d13658dc4418de4b566aef39935ca0f8f55da16928f4e" => (
+            892_349,
+            "7e03de8f74ca1aa5c67fa3044413f708b2a5208cc0525d21e4cc1bdd251e8551",
+        ),
+        // gigaam-v4
+        "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462" => (
+            2_135_650,
+            "e109af35e5318cb4155e5fbad37aa7349e4da3e785b01bc4427698c04b4b4b0b",
+        ),
+        // gigaam-multilingual-v2
+        "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d" => (
+            1_477_736,
+            "a5dff4298a8ec8a31cc356510950b67aaf2e56aff32e70948c1e6e52fb6a0c1a",
+        ),
+        _ => return None,
+    };
+    Some(Compact {
+        matrices: 0,
+        bytes,
+        digest,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
+    static QUALIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let candidate = windows_recipe(source)?;
+    let supported = QUALIFIED.get_or_init(|| {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+
+        // available_parallelism can report all logical CPUs under a restricted affinity mask.
+        let (mut process_mask, mut system_mask) = (0, 0);
+        // SAFETY: the current process pseudo-handle is valid and both outputs are writable.
+        if unsafe {
+            GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask)
+        } == 0
+        {
+            return false;
+        }
+        let mut system = sysinfo::System::new();
+        system.refresh_cpu_all();
+        system.cpus().first().is_some_and(|cpu| {
+            qualified_cpu(cpu.brand(), process_mask, system_mask)
+                && std::thread::available_parallelism().is_ok_and(|n| n.get() == 16)
+        })
+    });
+    supported.then_some(candidate)
+}
+
+#[cfg(not(windows))]
 pub(crate) fn recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return None;
@@ -228,6 +296,22 @@ impl Compact {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_qualification_excludes_other_processors_and_reduced_thread_counts() {
+        let brand = "AMD Ryzen 7 5800X 8-Core Processor";
+        assert!(qualified_cpu(brand, 0xffff, 0xffff));
+        assert!(!qualified_cpu(brand, 0x55, 0xffff));
+        assert!(!qualified_cpu(brand, 0xf, 0xf));
+        assert!(!qualified_cpu(brand, 0, 0));
+        assert!(!qualified_cpu(
+            "AMD Ryzen 7 5800X3D 8-Core Processor",
+            0xffff,
+            0xffff
+        ));
+        assert!(!qualified_cpu("", 0xffff, 0xffff));
+    }
 
     #[test]
     fn matrix_inputs_keep_original_weight_offsets_and_reject_incomplete_shapes() {

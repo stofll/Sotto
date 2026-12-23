@@ -1492,7 +1492,10 @@ pub fn purge_user_data() -> i32 {
 fn spawn_model_autoload(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         autoload_model(&app).await;
-        #[cfg(all(sotto_sherpa, target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(
+            sotto_sherpa,
+            any(windows, all(target_os = "macos", target_arch = "aarch64"))
+        ))]
         crate::model_cache::upgrade_installed(&app).await;
     });
 }

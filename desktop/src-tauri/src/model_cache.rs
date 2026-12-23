@@ -91,7 +91,10 @@ async fn finish_automatic(app: &tauri::AppHandle, entry: &'static Entry, work: n
     let _ = app.emit_to("main", "model-cache-finished", entry.public_id);
 }
 
-#[cfg(all(sotto_sherpa, target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    sotto_sherpa,
+    any(windows, all(target_os = "macos", target_arch = "aarch64"))
+))]
 pub(crate) async fn upgrade_installed(app: &tauri::AppHandle) {
     // The configured model gets the first load. Backfill even when the app
     // starts in cloud mode or another model is selected.
@@ -186,10 +189,14 @@ mod native {
     pub(crate) fn is_cache_file(entry: &Entry, name: &str) -> bool {
         match name {
             GRAPH_NAME | STAGING_NAME => cache_role(entry).is_some(),
-            COMPACT_NAME | COMPACT_STAGING => entry
-                .artifacts
-                .iter()
-                .any(|file| sherpa::compact::recipe(file).is_some()),
+            COMPACT_NAME | COMPACT_STAGING => entry.artifacts.iter().any(|file| {
+                // A portable installation can move to an unqualified CPU.
+                #[cfg(windows)]
+                let recipe = sherpa::compact::windows_recipe(file);
+                #[cfg(not(windows))]
+                let recipe = sherpa::compact::recipe(file);
+                recipe.is_some()
+            }),
             _ => false,
         }
     }
@@ -627,7 +634,7 @@ mod native {
         Some(work)
     }
 
-    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(any(test, windows, all(target_os = "macos", target_arch = "aarch64")))]
     pub(super) fn automatic_update(entry: &'static Entry) -> Option<Update> {
         let cache = Cache::new(entry).ok()?;
         sherpa::compact::recipe(cache.source)?;
@@ -845,7 +852,7 @@ mod native {
             assert_eq!(model::models_dir().unwrap(), root.join("models"));
             // Never write into a pre-existing profile, even with inherited overrides.
             fs::create_dir(&root).unwrap();
-            let model = entry("gigaam-v3");
+            let model = entry("gigaam-v4");
             assert!(crate::model_cache::info(model).is_none());
             let cache = Cache::new(model).unwrap();
             let dir = cache.graph.parent().unwrap();
@@ -865,8 +872,7 @@ mod native {
                 panic!()
             };
             assert_open_lifetime(model, &files);
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            {
+            if cache.compact.is_some() {
                 assert!(automatic_update(entry("zipformer-ru")).is_none());
                 assert!(automatic_update(model).is_some());
                 let legacy = dir.join(GRAPH_NAME);
@@ -1063,13 +1069,20 @@ mod native {
             }
         }
 
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
         #[test]
         fn interrupted_migration_follows_the_published_index() {
             let root = tempfile::tempdir().unwrap();
             let model = entry("parakeet-ultra");
             let current = || Cache::at(model, root.path(), root.path()).unwrap();
             let compact = current();
+            if compact.compact.is_none() {
+                // A portable bundle remains removable after moving to an unqualified CPU.
+                assert!(compact.graph.ends_with(GRAPH_NAME));
+                assert!(is_cache_file(model, COMPACT_NAME));
+                assert!(is_cache_file(model, COMPACT_STAGING));
+                return;
+            }
             let dir = compact.graph.parent().unwrap();
             fs::create_dir_all(dir).unwrap();
             fs::create_dir_all(compact.index.parent().unwrap()).unwrap();
@@ -1101,6 +1114,13 @@ mod native {
             write(&index);
             assert_eq!(current().graph, compact.graph);
             assert!(current().read_index().is_some());
+            // Even a matching local digest cannot authorize a different graph.
+            let pinned = index.sha256.clone();
+            index.sha256 = model::file_digest(&compact.graph).unwrap();
+            write(&index);
+            assert!(current().read_index().is_none());
+            index.sha256 = pinned;
+            write(&index);
             assert!(!current().verify(&index, false).unwrap());
             assert_eq!(fs::read(legacy).unwrap(), b"old");
         }
@@ -1142,16 +1162,45 @@ mod native {
 
         #[cfg(windows)]
         #[test]
+        fn windows_compact_graphs_are_limited_to_qualified_sources() {
+            for id in [
+                "parakeet-tdt-v3",
+                "parakeet-ultra",
+                "gigaam-v4",
+                "gigaam-multilingual-v2",
+            ] {
+                let model = entry(id);
+                assert!(is_cache_file(model, COMPACT_NAME));
+                let source = model
+                    .artifacts
+                    .iter()
+                    .find(|f| Some(f.role) == cache_role(model))
+                    .unwrap();
+                let changed = model::BundleArtifactManifestEntry {
+                    sha256: "unverified",
+                    ..*source
+                };
+                assert!(sherpa::compact::windows_recipe(&changed).is_none());
+            }
+            // The compact v3 graph retains more private memory on repeated long inputs.
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("gigaam-v3"), root.path(), root.path()).unwrap();
+            assert!(cache.graph.ends_with(GRAPH_NAME));
+            assert!(!is_cache_file(cache.entry, COMPACT_NAME));
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn locked_index_stays_rejected_until_replacement_is_published() {
             use std::os::windows::fs::OpenOptionsExt;
             let root = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
             let dir = cache.index.parent().unwrap();
             fs::create_dir_all(dir).unwrap();
             fs::write(&cache.graph, b"graph").unwrap();
             let index = Index {
-                profile: Profile::new("gigaam-v4", "cpu"),
+                profile: Profile::new("zipformer-ru", "cpu"),
                 version: cache.version().into(),
                 bytes: 5,
                 sha256: model::file_digest(&cache.graph).unwrap(),
@@ -1169,7 +1218,7 @@ mod native {
             assert_eq!(fs::read(&cache.index).unwrap(), bytes);
             assert_eq!(cache.info().unwrap().state, "invalid");
             drop(lock);
-            let replacement = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let replacement = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             assert!(replacement.read_index().is_none());
             fs::write(&replacement.graph, b"graph").unwrap();
             let mut file = tempfile::NamedTempFile::new_in(dir).unwrap();

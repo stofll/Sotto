@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,8 +16,8 @@ namespace sotto {
 // referencing it. Unknown or transformed tensors stay inline.
 class WeightIndex {
  public:
-  WeightIndex(const uint8_t *data, size_t size, std::string filename)
-      : data_(data), filename_(std::move(filename)) {
+  WeightIndex(const uint8_t *data, size_t size, const char *filename)
+      : data_(data), filename_(std::filesystem::u8path(filename)) {
     for (size_t pos = 0; pos + 3 < size;) {
       auto hit = static_cast<const uint8_t *>(
           std::memchr(data + pos, 0x4a, size - pos - 3));
@@ -74,7 +75,7 @@ class WeightIndex {
   }
   struct Range { size_t offset, size; };
   const uint8_t *data_;
-  std::string filename_;
+  std::filesystem::path filename_;
   std::unordered_multimap<uint64_t, Range> ranges_;
 };
 
