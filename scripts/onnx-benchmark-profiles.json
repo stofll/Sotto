@@ -1,0 +1,210 @@
+{
+  "v3": {
+    "id": "gigaam-v3",
+    "files": {
+      "model.int8.onnx": "d5fea8df94263c285e54b21e5774b707c707192d3bdbeffd7b1eb07fb6743b35",
+      "tokens.txt": "142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd"
+    },
+    "cpu": {
+      "custom": true,
+      "graph": "tinyscores",
+      "pin": "reserve",
+      "threshold": 0,
+      "override": "int8"
+    },
+    "cpuGraphs": {
+      "results/B08h/int8/gigaam-v3/model.onnx.zst": "3643166c3434a5c11beeb300b292092ead14d5ddf48df7b8714012a7bab15b94"
+    },
+    "directml": {
+      "cap": 1280,
+      "context": 80,
+      "limit": 25,
+      "exact": true,
+      "meta": true,
+      "packet": "lab-d41native1280.dlt",
+      "bytes": 9484,
+      "sha": "5a45aab12f3dd38a030b826cd41cf95edcb9c6a36c349cef21966dd76ca7f6dd",
+      "reconstructed": "82edd06c264334d50a34d55099fed9100be822a9b6bacf7d3d5b4f59bd6cebf6",
+      "arrays": 163,
+      "weights": 409191168,
+      "method": "expanded",
+      "original_bytes": 220447488
+    },
+    "staged": {
+      "bytes": 207017,
+      "sha": "e67e6d8ea4a1e2a34c9ca5e247929b8762ef2304e117f2921e0692e01c3fe41a",
+      "reconstructed": "aefe352ec8fd0f050a5d4f9af80bda127a92ee93cd7f0426edba3cdddadb2c40",
+      "poolMiB": 64
+    }
+  },
+  "v4": {
+    "id": "gigaam-v4",
+    "files": {
+      "model.int8.onnx": "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462",
+      "tokens.txt": "c6a37fab667d53c37e66835c90083808daa116c3993c5e93ce518b5a3896de6e"
+    },
+    "cpu": {
+      "custom": true,
+      "graph": "tinyscores",
+      "pin": "reserve",
+      "threshold": 0,
+      "override": "dyn"
+    },
+    "cpuGraphs": {
+      "results/B08h/dyn/gigaam-v4/model.onnx.zst": "476cb7fdb16e145c43ecb1a28010b6e8d48fb4ad5ac524ebfe4e77ebbf43a556"
+    },
+    "directml": {
+      "cap": 1664,
+      "context": 0,
+      "limit": 16,
+      "exact": true,
+      "meta": true,
+      "packet": "lab-d41native1664.dlt",
+      "bytes": 9412,
+      "sha": "bc1063b448cc7f8ead246adc92dd384ecdeba4a34741494b838f01083924573f",
+      "reconstructed": "122f3a1656bae724b26fd5b981efa58e711edd0b43a5c88587851984273135d4",
+      "arrays": 135,
+      "weights": 473970176,
+      "method": "expanded",
+      "original_bytes": 237041152
+    },
+    "staged": {
+      "bytes": 127382,
+      "sha": "8b03c433f622cbe3b911931cb5411dd56f22def580e047c3a372c956b954ef06",
+      "reconstructed": "92a42dce7b8ab84570531dc017232c18d77fb4ae8f771251cdc36f7c91912f91",
+      "poolMiB": 128
+    }
+  },
+  "multi": {
+    "id": "gigaam-multilingual-v2",
+    "files": {
+      "multilingual_v2_rnnt_advance.onnx": "7cba5f1245f9c14d2b9ec70c33d49b83babd864bb6753e8b6031dd4d7f1e80cc",
+      "multilingual_v2_rnnt_e2e_tokenizer.model": "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a",
+      "multilingual_v2_rnnt_encoder.int8.onnx": "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d"
+    },
+    "cpu": {
+      "custom": true,
+      "graph": "tinyscores",
+      "pin": "reserve",
+      "threshold": 0,
+      "override": "int8"
+    },
+    "cpuGraphs": {
+      "results/B08h/int8/gigaam-multilingual-v2/encoder.onnx.zst": "3c472e2c6a87d0ef5c8a84e955b5b20daa6391a08a309fb05aaa78381d4b65f1"
+    },
+    "directml": {
+      "cap": 1024,
+      "context": 64,
+      "limit": 25,
+      "exact": true,
+      "meta": true,
+      "single": true,
+      "packet": "lab-d41native1024.dlt",
+      "bytes": 15351,
+      "sha": "a1797e6cb98cde26fb0514d005fb48ba476f7e39427d9ff05c195f6686ebf42f",
+      "reconstructed": "25aae5dd99d11d1c30412caa810707948ffb1adfebc8dacb51315f6971ea61af",
+      "arrays": 236,
+      "weights": 1540358144,
+      "advance": "02bbb8627e79bc5f9ba15de8ae7708c3f41ae12797c623dcee30d537e9b5c25b",
+      "advance_bytes": 11211,
+      "method": "expanded",
+      "original_bytes": 770179072
+    },
+    "staged": {
+      "bytes": 259639,
+      "sha": "1e487dffc6395960a882bf1bb0d65612141cc8048be7ece42e7e2c383bb0da64",
+      "reconstructed": "bca7fbaccef6d6c023e1c3499881a0896f2001d9d840b913028338863b0a7892",
+      "poolMiB": 128
+    }
+  },
+  "tdt": {
+    "id": "parakeet-tdt-v3",
+    "files": {
+      "decoder.int8.onnx": "179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e",
+      "encoder.int8.onnx": "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247",
+      "joiner.int8.onnx": "3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3",
+      "tokens.txt": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+    },
+    "cpu": {
+      "custom": true,
+      "graph": "scores",
+      "threshold": 0,
+      "extra": "R",
+      "n": 6,
+      "spin": 100,
+      "small": 1,
+      "nopack": true
+    },
+    "cpuGraphs": {
+      "results/B08c/parakeet-tdt-v3/decoder.onnx.zst": "94b31c7c24ed90b5ae1a1a5870a9c75ef8436b16d8a3c773c5f289fc0da1a293",
+      "results/B08c/parakeet-tdt-v3/joiner.onnx.zst": "d836946d7d498ca95cd1188d33f42816f8b925c2c9abd627e699e3508c8b1d31",
+      "results/R02/parakeet-tdt-v3/encoder.onnx.zst": "3f06c521f6c2c48f27bd160dd9d8aa233d9e8a608b2dd0cd1675967df998fa2f"
+    },
+    "directml": {
+      "cap": 1472,
+      "context": 0,
+      "limit": 14,
+      "exact": false,
+      "meta": false,
+      "small": 1,
+      "legacy": true,
+      "packet": "lab-d27w1472.dlt",
+      "bytes": 7491,
+      "sha": "cb7cf5753851aee8a673ef7aaf6d08bf4cd258a4b10240b516833562c284dcd9",
+      "reconstructed": "4b0621a8b24b17b026d003b8abb9b94212fd8c24642a551fb71346121903e4b7",
+      "arrays": 267,
+      "weights": 608305152
+    },
+    "staged": {
+      "bytes": 189042,
+      "sha": "4f52bf5fdb9e85e17f0110320fc04952d95267a6d339c468ef300e2565a3031e",
+      "reconstructed": "3f15e1d31c90225746d7a6057c039448d0399211bb0fa909c76e1c214cef6f46",
+      "poolMiB": 128
+    }
+  },
+  "ultra": {
+    "id": "parakeet-ultra",
+    "files": {
+      "decoder.int8.onnx": "0ba8ace2de04bb2d9a6b20ed2d67138c23df4a385f268438df0ff200502de77a",
+      "encoder.int8.onnx": "181382735a719c75076d13658dc4418de4b566aef39935ca0f8f55da16928f4e",
+      "joiner.int8.onnx": "20ae4350c2484ba607d94f08ef25ae3ead762d8aaf70753758ffcc504e255ebb",
+      "tokens.txt": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"
+    },
+    "cpu": {
+      "custom": true,
+      "graph": "scores",
+      "threshold": 0,
+      "extra": "R",
+      "n": 6,
+      "spin": 100,
+      "small": 2,
+      "nopack": true
+    },
+    "cpuGraphs": {
+      "results/B08c/parakeet-ultra/decoder.onnx.zst": "1f173314cbe1341cea5de7d4e487fc8049a3d3d3a3ebbb8e4844cc63600efbec",
+      "results/B08c/parakeet-ultra/joiner.onnx.zst": "1fed4219a5ff90ba577f5ab5fef2610087385f9103eec458c3e54617abe9f495",
+      "results/R02/parakeet-ultra/encoder.onnx.zst": "88109b0be2c8f001da693b53611bcaa727be3fafae6e09982d159e121b6bb88f"
+    },
+    "directml": {
+      "cap": 1280,
+      "context": 20,
+      "limit": 120,
+      "exact": false,
+      "meta": false,
+      "small": 1,
+      "legacy": true,
+      "packet": "lab-d27w1280.dlt",
+      "bytes": 7637,
+      "sha": "c3314452f354bff63225f768352325373ad4bb21eed522495f7c7471605be40a",
+      "reconstructed": "87457e9b2f021fc74c374d8ee64ecdf52284b5ee6e4ec3c8b7f62cd03e721cd0",
+      "arrays": 268,
+      "weights": 608960512
+    },
+    "staged": {
+      "bytes": 184227,
+      "sha": "2b9febd7c02eb1696eaf756e5207d6c0ac41f872500b7f87ffef17b3df431d8c",
+      "reconstructed": "dad01d292a2041177b04da1bfdff2c2e5353d338d11ab8b98576e633b0751246",
+      "poolMiB": 128
+    }
+  }
+}

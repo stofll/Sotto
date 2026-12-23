@@ -1,5 +1,4 @@
-//! Optional local ORT graphs. Only a successful explicit preparation publishes
-//! an index entry. A downloaded bundle alone can never opt into a derived graph.
+//! Only a verified, successfully probed local graph gets a cache index.
 use crate::model::{self, BundleModelManifestEntry as Entry};
 use serde::Serialize;
 
@@ -33,23 +32,88 @@ pub(crate) async fn model_cache_action(
         if matches!(action, Action::Cancel) {
             return native::cancel(entry, preparation_id.ok_or("CACHE_BUSY")?);
         }
-        let work = native::begin_update(entry, action)?;
-        if let Some(id) = work.preparation_id {
-            use tauri::Emitter;
-            let _ = app.emit_to(
-                "main",
-                "model-cache-preparing",
-                serde_json::json!({"model": entry.public_id, "preparation_id": id}),
-            );
-        }
-        tauri::async_runtime::spawn_blocking(move || work.run())
-            .await
-            .map_err(|_| "CACHE_FAILED".to_string())?
+        run_update(&app, entry, native::begin_update(entry, action)?).await
     }
     #[cfg(not(sotto_sherpa))]
     {
         let _ = (app, entry, action, preparation_id);
         Err("CACHE_UNSUPPORTED".into())
+    }
+}
+
+#[cfg(sotto_sherpa)]
+async fn run_update(
+    app: &tauri::AppHandle,
+    entry: &'static Entry,
+    work: native::Update,
+) -> Result<(), String> {
+    use tauri::Emitter;
+
+    // Reserve queued jobs immediately so cancellation and deletion see them.
+    // Only one graph at a time may allocate a second set of model weights.
+    static EXPORT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = if let Some(id) = work.preparation_id {
+        let _ = app.emit_to(
+            "main",
+            "model-cache-preparing",
+            serde_json::json!({"model": entry.public_id, "preparation_id": id}),
+        );
+        Some(EXPORT.acquire().await.map_err(|_| "CACHE_FAILED")?)
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        work.run()
+    })
+    .await
+    .map_err(|_| "CACHE_FAILED".to_string())?
+}
+
+#[cfg(sotto_sherpa)]
+pub(crate) fn after_download(app: &tauri::AppHandle, entry: &'static Entry) {
+    if let Some(work) = native::download_update(entry) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            finish_automatic(&app, entry, work).await;
+        });
+    }
+}
+
+#[cfg(sotto_sherpa)]
+async fn finish_automatic(app: &tauri::AppHandle, entry: &'static Entry, work: native::Update) {
+    use tauri::Emitter;
+    if let Err(error) = run_update(app, entry, work).await {
+        if error != "CACHE_CANCELLED" {
+            log::warn!("automatic model cache unavailable, keeping original bundle");
+        }
+    }
+    let _ = app.emit_to("main", "model-cache-finished", entry.public_id);
+}
+
+#[cfg(all(
+    sotto_sherpa,
+    any(windows, all(target_os = "macos", target_arch = "aarch64"))
+))]
+pub(crate) async fn upgrade_installed(app: &tauri::AppHandle) {
+    // The configured model gets the first load. Backfill even when the app
+    // starts in cloud mode or another model is selected.
+    for entry in model::bundle_manifest() {
+        if !entry
+            .artifacts
+            .iter()
+            .any(|a| crate::sherpa::compact::recipe(a).is_some())
+        {
+            continue;
+        }
+        while crate::whisper::app_is_busy(app) {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let work =
+            tauri::async_runtime::spawn_blocking(move || native::automatic_update(entry)).await;
+        if let Ok(Some(work)) = work {
+            finish_automatic(app, entry, work).await;
+        }
     }
 }
 
@@ -63,7 +127,7 @@ pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
 }
 
 #[cfg(sotto_sherpa)]
-pub(crate) use native::{is_cache_file, open, reserve_delete, Deletion};
+pub(crate) use native::{check_open, is_cache_file, reserve_delete, CheckedOpen, Deletion};
 
 #[cfg(sotto_sherpa)]
 mod native {
@@ -86,7 +150,6 @@ mod native {
         Preparing(u32),
         Cancelled(u32),
         Publishing(u32),
-        Opening,
         Removing,
         Deleting,
     }
@@ -102,38 +165,57 @@ mod native {
 
     // Reserve the model before queuing work. Never hold a mutex across a native
     // call or an await, including the engine's reply to an unload request.
-    static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    struct Active {
+        jobs: BTreeMap<&'static str, Operation>,
+        // An open may read the original during cache preparation or removal.
+        // Finishing that job must not release the bundle for deletion.
+        opening: BTreeSet<&'static str>,
+    }
+
+    static ACTIVE: Mutex<Active> = Mutex::new(Active {
+        jobs: BTreeMap::new(),
+        opening: BTreeSet::new(),
+    });
     // A readable index can survive a failed unlink. Scope rejections to the
     // profile and model root, just like the index itself.
     static REJECTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     const GRAPH_NAME: &str = ".sotto-cache.ort";
     const STAGING_NAME: &str = ".sotto-cache.pending.ort";
 
+    #[cfg(windows)]
+    const COMPACT_VERSION: &str = "onnx-external-probed-v2";
+    #[cfg(not(windows))]
+    const COMPACT_VERSION: &str = "onnx-external-v1";
+    const COMPACT_NAME: &str = ".sotto-cache.onnx";
+    const COMPACT_STAGING: &str = ".sotto-cache.pending.onnx";
+
     pub(crate) fn is_cache_file(entry: &Entry, name: &str) -> bool {
-        matches!(name, GRAPH_NAME | STAGING_NAME) && cache_role(entry).is_some()
+        match name {
+            GRAPH_NAME | STAGING_NAME => cache_role(entry).is_some(),
+            COMPACT_NAME | COMPACT_STAGING => entry
+                .artifacts
+                .iter()
+                .any(|file| sherpa::compact::recipe(file).is_some()),
+            _ => false,
+        }
     }
 
     struct Reservation(&'static str);
 
     impl Reservation {
-        fn claim(entry: &Entry, op: Operation) -> Result<Self, Operation> {
+        fn claim(entry: &Entry, op: Operation) -> Result<Self, String> {
             let mut active = crate::mutex_recover::lock(&ACTIVE);
-            if let Some(current) = active.get(entry.public_id) {
-                return Err(*current);
-            }
-            // Each export can allocate another model's worth of memory.
-            if op.preparation_id().is_some()
-                && active.values().any(|op| op.preparation_id().is_some())
+            if active.opening.contains(entry.public_id) || active.jobs.contains_key(entry.public_id)
             {
-                return Err(op);
+                return Err("CACHE_BUSY".into());
             }
-            active.insert(entry.public_id, op);
+            active.jobs.insert(entry.public_id, op);
             Ok(Self(entry.public_id))
         }
 
         fn check_cancelled(&self) -> Result<(), String> {
             if matches!(
-                crate::mutex_recover::lock(&ACTIVE).get(self.0),
+                crate::mutex_recover::lock(&ACTIVE).jobs.get(self.0),
                 Some(Operation::Cancelled(_))
             ) {
                 return Err("CACHE_CANCELLED".into());
@@ -143,17 +225,17 @@ mod native {
 
         fn begin_publish(&self) -> Result<(), String> {
             let mut active = crate::mutex_recover::lock(&ACTIVE);
-            let Some(Operation::Preparing(id)) = active.get(self.0).copied() else {
+            let Some(Operation::Preparing(id)) = active.jobs.get(self.0).copied() else {
                 return Err("CACHE_CANCELLED".into());
             };
-            active.insert(self.0, Operation::Publishing(id));
+            active.jobs.insert(self.0, Operation::Publishing(id));
             Ok(())
         }
     }
 
     impl Drop for Reservation {
         fn drop(&mut self) {
-            crate::mutex_recover::lock(&ACTIVE).remove(self.0);
+            crate::mutex_recover::lock(&ACTIVE).jobs.remove(self.0);
         }
     }
 
@@ -164,8 +246,7 @@ mod native {
 
     pub(crate) fn reserve_delete(entry: &'static Entry) -> Result<Deletion, String> {
         Ok(Deletion {
-            _reservation: Reservation::claim(entry, Operation::Deleting)
-                .map_err(|_| "CACHE_BUSY")?,
+            _reservation: Reservation::claim(entry, Operation::Deleting)?,
             entry,
         })
     }
@@ -174,6 +255,7 @@ mod native {
         pub(crate) fn invalidate(self) {
             if let Ok(cache) = Cache::new(self.entry) {
                 cache.invalidate();
+                cache.clear_opt_out();
             }
         }
     }
@@ -189,6 +271,7 @@ mod native {
     pub(super) struct Cache<'a> {
         entry: &'a Entry,
         graph: PathBuf,
+        compact: Option<sherpa::compact::Compact>,
         index: PathBuf,
         source: &'a model::BundleArtifactManifestEntry,
     }
@@ -230,45 +313,171 @@ mod native {
             // Separate model roots (including isolated test and portable
             // profiles) cannot activate or invalidate one another's files.
             let root = Sha256::digest(models.as_os_str().as_encoded_bytes());
+            let index = data
+                .join("model-cache")
+                .join(format!("{}-{root:x}.json", entry.public_id));
+            // On Windows a legacy ORT file survives until publication, but never
+            // supplies the recognizer for a compact-only model.
+            let compact = sherpa::compact::recipe(source);
+            #[cfg(windows)]
+            if compact.is_none()
+                && matches!(
+                    entry.public_id,
+                    "gigaam-v3"
+                        | "gigaam-v4"
+                        | "gigaam-multilingual-v2"
+                        | "parakeet-tdt-v3"
+                        | "parakeet-ultra"
+                )
+            {
+                return Err("CACHE_UNSUPPORTED".into());
+            }
+            #[cfg(not(windows))]
+            let compact = compact.filter(|_| {
+                dir.join(GRAPH_NAME).symlink_metadata().is_err()
+                    || (dir.join(COMPACT_NAME).symlink_metadata().is_ok()
+                        && Self::stored_index(&index).is_some_and(|i| i.version == COMPACT_VERSION))
+            });
             Ok(Self {
                 entry,
                 source,
-                graph: dir.join(GRAPH_NAME),
-                index: data
-                    .join("model-cache")
-                    .join(format!("{}-{root:x}.json", entry.public_id)),
+                compact,
+                graph: dir.join(if compact.is_some() {
+                    COMPACT_NAME
+                } else {
+                    GRAPH_NAME
+                }),
+                index,
             })
         }
 
-        fn version() -> &'static str {
-            concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION"))
+        fn version(&self) -> &'static str {
+            if self.compact.is_some() {
+                COMPACT_VERSION
+            } else {
+                concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION"))
+            }
+        }
+
+        fn stored_index(path: &Path) -> Option<Index> {
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > 4096 {
+                return None;
+            }
+            serde_json::from_slice(&fs::read(path).ok()?).ok()
         }
 
         fn read_index(&self) -> Option<Index> {
             if crate::mutex_recover::lock(&REJECTED).contains(&self.index) {
                 return None;
             }
-            let meta = self.index.symlink_metadata().ok()?;
-            if !meta.is_file() || meta.len() > 4096 {
-                return None;
-            }
-            let stored: Index = serde_json::from_slice(&fs::read(&self.index).ok()?).ok()?;
+            let stored = Self::stored_index(&self.index)?;
             let graph = self.graph.symlink_metadata().ok()?;
             (graph.is_file()
                 && graph.len() == stored.bytes
                 && stored.bytes > 0
-                && stored.version == Self::version()
+                && stored.version == self.version()
+                && self.compact.is_none_or(|recipe| {
+                    stored.bytes == recipe.bytes && stored.sha256 == recipe.digest
+                })
                 && stored.profile == Profile::new(self.entry.public_id, "cpu"))
             .then_some(stored)
         }
 
+        fn source_is_safe(&self) -> bool {
+            self.compact.is_none()
+                || self
+                    .graph
+                    .with_file_name(self.source.file_name)
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file())
+        }
+
+        fn estimate(&self) -> u64 {
+            self.compact
+                .map_or(self.source.expected_bytes, |recipe| recipe.bytes)
+        }
+
+        fn staging_name(&self) -> &'static str {
+            if self.compact.is_some() {
+                COMPACT_STAGING
+            } else {
+                STAGING_NAME
+            }
+        }
+
+        fn opt_out(&self) -> PathBuf {
+            self.index.with_extension("manual")
+        }
+
+        fn opt_out_of_preparation(&self) -> Result<(), String> {
+            if sherpa::compact::recipe(self.source).is_none() {
+                return Ok(());
+            }
+            fs::create_dir_all(self.index.parent().ok_or("CACHE_IO")?).map_err(|_| "CACHE_IO")?;
+            match fs::File::create_new(self.opt_out()) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(_) => Err("CACHE_IO".into()),
+            }
+        }
+
+        fn clear_opt_out(&self) {
+            if sherpa::compact::recipe(self.source).is_some() {
+                let _ = fs::remove_file(self.opt_out());
+                #[cfg(windows)]
+                let _ = fs::remove_file(self.index.with_extension("incompatible"));
+            }
+        }
+
+        // A failed probe suppresses only automatic retries for this exact
+        // profile. The marker cannot authorize a graph or replace a valid index.
+        #[cfg(windows)]
+        fn probe_key(&self) -> Option<Vec<u8>> {
+            let id = self.entry.public_id;
+            serde_json::to_vec(&(
+                Profile::new(id, "cpu"),
+                self.compact?.digest,
+                self.version(),
+                env!("CARGO_PKG_VERSION"),
+                sherpa::inference_threads(id),
+            ))
+            .ok()
+        }
+
+        #[cfg(windows)]
+        fn incompatible(&self) -> bool {
+            let path = self.index.with_extension("incompatible");
+            path.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+                && self
+                    .probe_key()
+                    .is_some_and(|key| fs::read(path).is_ok_and(|saved| saved == key))
+        }
+
+        #[cfg(windows)]
+        fn remember_incompatible(&self) -> std::io::Result<()> {
+            let (Some(dir), Some(key)) = (self.index.parent(), self.probe_key()) else {
+                return Ok(());
+            };
+            fs::create_dir_all(dir)?;
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            temp.write_all(&key)?;
+            temp.persist(self.index.with_extension("incompatible"))?;
+            Ok(())
+        }
+
         fn has_interrupted_export(&self, preparation_id: Option<u32>) -> bool {
-            preparation_id.is_none() && self.graph.with_file_name(STAGING_NAME).exists()
+            preparation_id.is_none()
+                && [STAGING_NAME, COMPACT_STAGING].iter().any(|name| {
+                    is_cache_file(self.entry, name) && self.graph.with_file_name(name).exists()
+                })
         }
 
         pub(super) fn info(&self) -> Option<CacheInfo> {
-            let size = self.source.expected_bytes;
+            let size = self.estimate();
             let preparation_id = crate::mutex_recover::lock(&ACTIVE)
+                .jobs
                 .get(self.entry.public_id)
                 .and_then(Operation::preparation_id);
             if self.has_interrupted_export(preparation_id) {
@@ -320,17 +529,36 @@ mod native {
         // A direct process exit skips TempPath::drop. Reclaim only our
         // reserved staging path while holding this model's reservation.
         fn reclaim_interrupted(&self) {
-            let path = self.graph.with_file_name(STAGING_NAME);
-            if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-                let _ = fs::remove_file(path);
+            for name in [STAGING_NAME, COMPACT_STAGING] {
+                let path = self.graph.with_file_name(name);
+                if is_cache_file(self.entry, name)
+                    && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+
+        fn remove_legacy(&self) {
+            let legacy = self.graph.with_file_name(GRAPH_NAME);
+            if legacy.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                // A mapped file may remain allocated until the current recognizer unloads.
+                if fs::remove_file(legacy).is_err() {
+                    log::warn!("old model cache cleanup deferred until next launch");
+                }
             }
         }
 
         fn remove(&self) -> Result<(), String> {
-            match fs::remove_file(&self.graph) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(_) => return Err("CACHE_REMOVE_FAILED".into()),
+            for name in [GRAPH_NAME, COMPACT_NAME] {
+                if !is_cache_file(self.entry, name) {
+                    continue;
+                }
+                match fs::remove_file(self.graph.with_file_name(name)) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err("CACHE_REMOVE_FAILED".into()),
+                }
             }
             self.invalidate();
             Ok(())
@@ -346,15 +574,20 @@ mod native {
             SherpaRecognizer::cached(&files, threads, self.entry.engine)
         }
 
-        fn prepare(&self, job: &Reservation) -> Result<(), String> {
+        fn prepare(&self, job: &Reservation, replace: bool) -> Result<(), String> {
             job.check_cancelled()?;
             self.reclaim_interrupted();
             let dir = self.graph.parent().ok_or("CACHE_UNSUPPORTED")?;
-            if self.graph.try_exists().map_err(|_| "CACHE_IO")? {
-                return Err("CACHE_EXISTS".into());
+            match self.graph.symlink_metadata() {
+                Ok(meta) if !replace || !meta.is_file() => return Err("CACHE_EXISTS".into()),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err("CACHE_IO".into()),
+                _ => (),
             }
-            crate::model_download::ensure_free_space(dir, self.source.expected_bytes)
+            crate::model_download::ensure_free_space(dir, self.estimate())
                 .map_err(|_| "CACHE_SPACE")?;
+            if !self.source_is_safe() {
+                return Err("CACHE_ORIGINAL".into());
+            }
             model::verify_bundle_files(self.entry.public_id).map_err(|_| "CACHE_ORIGINAL")?;
             let model::ModelLoadSpec::Sherpa { files, .. } =
                 model::model_load_spec(self.entry.public_id, false)?
@@ -363,29 +596,64 @@ mod native {
             };
             job.check_cancelled()?;
             let staged = tempfile::Builder::new()
-                .prefix(STAGING_NAME)
+                .prefix(self.staging_name())
                 .rand_bytes(0)
                 .tempfile_in(dir)
                 .map_err(|_| "CACHE_IO")?
                 .into_temp_path();
-            let threads = crate::whisper::sherpa_threads();
-            sherpa::export_ort(files.path(self.source.role)?, &staged, threads)
-                .map_err(|_| "CACHE_EXPORT")?;
+            let threads = sherpa::inference_threads(self.entry.public_id);
+            let input = files.path(self.source.role)?;
+            if let Some(recipe) = self.compact {
+                recipe.export(self.source, input, &staged)?;
+                // Check the pinned references before even probing the native loader.
+                if model::file_digest(&staged)? != recipe.digest {
+                    job.check_cancelled()?;
+                    return Err(if cfg!(windows) {
+                        "CACHE_INCOMPATIBLE"
+                    } else {
+                        "CACHE_EXPORT"
+                    }
+                    .into());
+                }
+            } else {
+                sherpa::export_ort(input, &staged, threads.min(8)).map_err(|_| "CACHE_EXPORT")?;
+            }
             job.check_cancelled()?;
-            let mut probe = self
-                .recognizer(&staged, &files, threads)
-                .map_err(|_| "CACHE_PROBE")?;
-            probe
-                .transcribe(16000, &vec![0.0; 16000])
-                .map_err(|_| "CACHE_PROBE")?;
-            drop(probe);
+            #[cfg(windows)]
+            if self.compact.is_some() {
+                let samples = sherpa::compact::probe_samples();
+                // Release the reference session before allocating the candidate.
+                let reference = SherpaRecognizer::open(self.entry.engine, &files, threads)
+                    .and_then(|mut rec| rec.transcribe(16000, &samples))
+                    .map_err(|_| "CACHE_PROBE")?;
+                job.check_cancelled()?;
+                let candidate = self
+                    .recognizer(&staged, &files, threads)
+                    .and_then(|mut rec| rec.transcribe(16000, &samples))
+                    .map_err(|_| "CACHE_PROBE")?;
+                job.check_cancelled()?;
+                if !probe_matches(&reference, &candidate) {
+                    return Err("CACHE_INCOMPATIBLE".into());
+                }
+            }
+            if !cfg!(windows) || self.compact.is_none() {
+                self.recognizer(&staged, &files, threads)
+                    .and_then(|mut probe| probe.transcribe(16000, &vec![0.0; 16000]))
+                    .map_err(|_| "CACHE_PROBE")?;
+            }
             job.check_cancelled()?;
             let record = Index {
-                version: Self::version().into(),
+                version: self.version().into(),
                 profile: Profile::new(self.entry.public_id, "cpu"),
                 bytes: staged.metadata().map_err(|_| "CACHE_IO")?.len(),
                 sha256: model::file_digest(&staged).map_err(|_| "CACHE_IO")?,
             };
+            if self
+                .compact
+                .is_some_and(|r| r.digest != record.sha256 || r.bytes != record.bytes)
+            {
+                return Err("CACHE_EXPORT".into());
+            }
             let index_dir = self.index.parent().ok_or("CACHE_IO")?;
             fs::create_dir_all(index_dir).map_err(|_| "CACHE_IO")?;
             let mut index = tempfile::NamedTempFile::new_in(index_dir).map_err(|_| "CACHE_IO")?;
@@ -393,25 +661,41 @@ mod native {
                 .write_all(&serde_json::to_vec(&record).map_err(|_| "CACHE_IO")?)
                 .map_err(|_| "CACHE_IO")?;
             job.begin_publish()?;
-            staged
-                .persist_noclobber(&self.graph)
-                .map_err(|_| "CACHE_IO")?;
+            if replace {
+                // Only an invalid or uncommitted compact graph can be replaced.
+                // Preserve the old ORT file until the index switches.
+                staged.persist(&self.graph).map_err(|_| "CACHE_IO")?;
+            } else {
+                staged
+                    .persist_noclobber(&self.graph)
+                    .map_err(|_| "CACHE_IO")?;
+            }
             if let Err(error) = self.publish_index(index) {
                 let _ = fs::remove_file(&self.graph);
                 return Err(error);
+            }
+            if replace || (cfg!(windows) && self.compact.is_some()) {
+                self.remove_legacy();
             }
             Ok(())
         }
     }
 
+    #[cfg(windows)]
+    fn probe_matches(reference: &str, candidate: &str) -> bool {
+        !reference.trim().is_empty() && reference == candidate
+    }
+
     pub(super) fn cancel(entry: &Entry, id: u32) -> Result<(), String> {
         let mut active = crate::mutex_recover::lock(&ACTIVE);
-        match active.get(entry.public_id) {
+        match active.jobs.get(entry.public_id) {
             Some(Operation::Preparing(current) | Operation::Cancelled(current))
                 if *current == id =>
             {
-                active.insert(entry.public_id, Operation::Cancelled(id));
-                Ok(())
+                active
+                    .jobs
+                    .insert(entry.public_id, Operation::Cancelled(id));
+                Cache::new(entry)?.opt_out_of_preparation()
             }
             _ => Err("CACHE_BUSY".into()),
         }
@@ -419,8 +703,52 @@ mod native {
 
     pub(super) struct Update {
         entry: &'static Entry,
+        automatic: bool,
         job: Reservation,
         pub(super) preparation_id: Option<u32>,
+    }
+
+    pub(super) fn download_update(entry: &'static Entry) -> Option<Update> {
+        let cache = Cache::new(entry).ok()?;
+        cache.compact?;
+        if cache.graph.try_exists().ok()? {
+            return None;
+        }
+        let work = begin_update(entry, Action::Prepare).ok()?;
+        cache.clear_opt_out();
+        Some(work)
+    }
+
+    #[cfg(any(test, windows, all(target_os = "macos", target_arch = "aarch64")))]
+    pub(super) fn automatic_update(entry: &'static Entry) -> Option<Update> {
+        let cache = Cache::new(entry).ok()?;
+        sherpa::compact::recipe(cache.source)?;
+        if !model::is_downloaded(entry.public_id) || cache.opt_out().try_exists().unwrap_or(true) {
+            return None;
+        }
+        if cache.compact.is_some()
+            && cache
+                .read_index()
+                .is_some_and(|i| cache.verify(&i, false).unwrap_or(false))
+        {
+            // Recover an exit after switching the index but before unlinking the old graph.
+            if cache.graph.with_file_name(GRAPH_NAME).exists() {
+                let _guard = Reservation::claim(entry, Operation::Removing).ok()?;
+                cache.remove_legacy();
+            }
+            return None;
+        }
+        #[cfg(windows)]
+        if cache.incompatible() {
+            return None;
+        }
+        let mut work = begin_update(entry, Action::Prepare).ok()?;
+        // Removal or another export could have finished during the digest check.
+        if cache.opt_out().try_exists().unwrap_or(true) {
+            return None;
+        }
+        work.automatic = true;
+        Some(work)
     }
 
     pub(super) fn begin_update(entry: &'static Entry, action: Action) -> Result<Update, String> {
@@ -432,80 +760,146 @@ mod native {
         };
         Ok(Update {
             entry,
-            job: Reservation::claim(entry, op).map_err(|_| "CACHE_BUSY")?,
+            automatic: false,
+            job: Reservation::claim(entry, op)?,
             preparation_id: op.preparation_id(),
         })
     }
 
     impl Update {
         pub(super) fn run(self) -> Result<(), String> {
-            let cache = Cache::new(self.entry)?;
-            if self.preparation_id.is_some() {
-                cache.prepare(&self.job)
-            } else {
-                cache.remove()
+            let mut cache = Cache::new(self.entry)?;
+            if self.preparation_id.is_none() {
+                cache.opt_out_of_preparation()?;
+                return cache.remove();
             }
+            if self.automatic {
+                cache.compact =
+                    Some(sherpa::compact::recipe(cache.source).ok_or("CACHE_UNSUPPORTED")?);
+                cache.graph.set_file_name(COMPACT_NAME);
+            }
+            let result = cache.prepare(&self.job, self.automatic);
+            match &result {
+                #[cfg(windows)]
+                Err(error) if error == "CACHE_INCOMPATIBLE" => {
+                    let _ = cache.remember_incompatible();
+                }
+                Err(error) if error == "CACHE_CANCELLED" => cache.opt_out_of_preparation()?,
+                Ok(()) => cache.clear_opt_out(),
+                _ => (),
+            }
+            result
         }
     }
 
-    // Explicit loads already verified the original on the blocking pool.
-    // Restores always check it, even with a valid cache.
-    pub(crate) fn open(
+    // A check applies to a single queued open. Keep the reservation through
+    // route validation and native construction, including cancellation.
+    pub(crate) struct CheckedOpen {
+        id: &'static str,
+        graph: Option<(Cache<'static>, bool)>,
+        reason: Option<crate::whisper::ModelLoadReason>,
+    }
+
+    impl Drop for CheckedOpen {
+        fn drop(&mut self) {
+            crate::mutex_recover::lock(&ACTIVE).opening.remove(self.id);
+        }
+    }
+
+    #[cfg(test)]
+    fn open(
         name: &str,
         files: &BundleFiles,
         threads: i32,
         reason: crate::whisper::ModelLoadReason,
         can_open: impl FnOnce() -> bool,
     ) -> Result<Option<SherpaRecognizer>, String> {
-        let restore = reason == crate::whisper::ModelLoadReason::Restore;
+        check_open(name, reason)?.open(files, threads, can_open)
+    }
+
+    pub(crate) fn check_open(
+        name: &str,
+        reason: crate::whisper::ModelLoadReason,
+    ) -> Result<CheckedOpen, String> {
+        let check_source = reason.verifies_on_engine();
         let entry = model::bundle_manifest_entry(name)?;
-        let access = match Reservation::claim(entry, Operation::Opening) {
-            Ok(guard) => Some(guard),
-            Err(Operation::Deleting) => return Err("CACHE_BUSY".into()),
-            // Preparing or removing a cache leaves the original bundle usable.
-            Err(_) => None,
+        let id = entry.public_id;
+        let use_cache = {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            if active.jobs.get(id) == Some(&Operation::Deleting) || !active.opening.insert(id) {
+                return Err("CACHE_BUSY".into());
+            }
+            !active.jobs.contains_key(id)
         };
-        let cache = access.as_ref().and_then(|_| {
+        let mut checked = CheckedOpen {
+            id,
+            graph: None,
+            reason: Some(reason),
+        };
+        let cache = use_cache.then_some(entry).and_then(|entry| {
             let cache = Cache::new(entry).ok()?;
             let index = cache.read_index()?;
             Some((cache, index))
         });
         let started = std::time::Instant::now();
         let verified = match cache.as_ref() {
-            Some((cache, index)) => cache.verify(index, restore),
-            None if restore => model::verify_bundle_files(name).map(|_| false),
+            Some((cache, index)) => cache.verify(index, check_source),
+            None if check_source => model::verify_bundle_files(name).map(|_| false),
             None => Ok(false),
         };
-        if restore || cache.is_some() {
+        if check_source || cache.is_some() {
             crate::whisper::log_model_timing("verify", reason.label(), started, verified.is_ok());
         }
         let valid = verified?;
-        if !can_open() {
-            return Err("capture restore not confirmed".into());
-        }
-        let Some((cache, _)) = cache else {
-            return Ok(None);
-        };
-        if valid {
-            let started = std::time::Instant::now();
-            if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
-                crate::whisper::log_model_timing("cached_context", reason.label(), started, true);
-                return Ok(Some(recognizer));
+        checked.graph = cache.map(|(cache, _)| (cache, valid));
+        Ok(checked)
+    }
+
+    impl CheckedOpen {
+        pub(crate) fn open(
+            &mut self,
+            files: &BundleFiles,
+            threads: i32,
+            can_open: impl FnOnce() -> bool,
+        ) -> Result<Option<SherpaRecognizer>, String> {
+            // Consume the verification once, even on cancellation or fallback.
+            let reason = self.reason.take().ok_or("MODEL_CHECK_CONSUMED")?;
+            if self.id != files.public_id {
+                return Err("MODEL_BUNDLE_MISMATCH".into());
             }
+            if !can_open() {
+                return Err("capture restore not confirmed".into());
+            }
+            let Some((cache, valid)) = self.graph.take() else {
+                return Ok(None);
+            };
+            if valid {
+                let started = std::time::Instant::now();
+                if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
+                    crate::whisper::log_model_timing(
+                        "cached_context",
+                        reason.label(),
+                        started,
+                        true,
+                    );
+                    return Ok(Some(recognizer));
+                }
+            }
+            cache.invalidate();
+            log::warn!("model cache rejected, using the original bundle");
+            Ok(None)
         }
-        cache.invalidate();
-        log::warn!("model cache rejected, using the original bundle");
-        Ok(None)
     }
 
     impl Cache<'_> {
-        fn verify(&self, index: &Index, restore: bool) -> Result<bool, String> {
+        fn verify(&self, index: &Index, check_source: bool) -> Result<bool, String> {
             std::thread::scope(|s| {
-                let original = restore.then(|| {
+                let original = check_source.then(|| {
                     std::thread::Builder::new()
                         .spawn_scoped(s, || model::verify_bundle_files(self.entry.public_id))
                 });
-                let valid = model::file_digest(&self.graph).is_ok_and(|hash| hash == index.sha256);
+                let valid = self.source_is_safe()
+                    && model::file_digest(&self.graph).is_ok_and(|hash| hash == index.sha256);
                 match original {
                     Some(Ok(task)) => task.join().map_err(|_| "CACHE_VERIFY_FAILED")??,
                     Some(Err(_)) => model::verify_bundle_files(self.entry.public_id)?,
@@ -551,7 +945,7 @@ mod native {
             assert_eq!(model::models_dir().unwrap(), root.join("models"));
             // Never write into a pre-existing profile, even with inherited overrides.
             fs::create_dir(&root).unwrap();
-            let model = entry("gigaam-v3");
+            let model = entry("gigaam-v4");
             assert!(crate::model_cache::info(model).is_none());
             let cache = Cache::new(model).unwrap();
             let dir = cache.graph.parent().unwrap();
@@ -564,10 +958,129 @@ mod native {
             }
             assert_eq!(crate::model_cache::info(model).unwrap().state, "absent");
             fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            let id = model.public_id;
+            let model::ModelLoadSpec::Sherpa { files, .. } =
+                model::model_load_spec(id, false).unwrap()
+            else {
+                panic!()
+            };
+            assert_open_lifetime(model, &files);
+            if cache.compact.is_some() {
+                assert!(automatic_update(entry("zipformer-ru")).is_none());
+                assert!(automatic_update(model).is_some());
+                #[cfg(windows)]
+                {
+                    cache.remember_incompatible().unwrap();
+                    assert!(automatic_update(model).is_none());
+                    fs::write(
+                        cache.index.with_extension("incompatible"),
+                        b"previous profile",
+                    )
+                    .unwrap();
+                    assert!(automatic_update(model).is_some());
+                    cache.clear_opt_out();
+                }
+                let legacy = dir.join(GRAPH_NAME);
+                fs::write(&legacy, b"legacy").unwrap();
+                fs::write(&cache.index, b"old-index").unwrap();
+                let update = automatic_update(model).expect("upgrade installed ORT automatically");
+                assert_eq!(update.run().unwrap_err(), "CACHE_ORIGINAL");
+                assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+                assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");
+                let update = automatic_update(model).unwrap();
+                cancel(model, update.preparation_id.unwrap()).unwrap();
+                assert!(cache.opt_out().exists());
+                drop(update);
+                assert!(automatic_update(model).is_none());
+                cache.clear_opt_out();
+                let publishing = automatic_update(model).unwrap();
+                publishing.job.begin_publish().unwrap();
+                assert!(cancel(model, publishing.preparation_id.unwrap()).is_err());
+                assert!(!cache.opt_out().exists());
+                drop(publishing);
+                let update = automatic_update(model).unwrap();
+                cancel(model, update.preparation_id.unwrap()).unwrap();
+                assert!(cache.opt_out().exists());
+                assert_eq!(update.run().unwrap_err(), "CACHE_CANCELLED");
+                assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+                assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");
+                begin_update(model, Action::Remove).unwrap().run().unwrap();
+                assert!(!legacy.exists());
+                assert!(automatic_update(model).is_none());
+                let job = download_update(model).unwrap();
+                assert!(!cache.opt_out().exists());
+                assert!(automatic_update(model).is_none());
+                assert_eq!(cache.info().unwrap().state, "preparing");
+                assert!(reserve_delete(model).is_err());
+                cancel(model, job.preparation_id.unwrap()).unwrap();
+                assert_eq!(job.run().unwrap_err(), "CACHE_CANCELLED");
+                assert_eq!(cache.info().unwrap().state, "absent");
+                assert!(automatic_update(model).is_none());
+                cache.clear_opt_out();
+                assert_eq!(
+                    automatic_update(model).unwrap().run().unwrap_err(),
+                    "CACHE_ORIGINAL"
+                );
+                assert!(!cache.graph.exists());
+            }
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                use crate::whisper::ModelLoadReason::Startup;
+                // The sparse bundle has the expected sizes, but contains no valid weights.
+                let rejected = || {
+                    let result = open(id, &files, 1, Startup, || panic!("unchecked source"));
+                    assert!(matches!(result, Err(s) if s.contains("SHA256_MISMATCH")));
+                };
+                rejected();
+                fs::write(&cache.graph, b"graph").unwrap();
+                let index = Index {
+                    profile: Profile::new(id, "cpu"),
+                    version: cache.version().into(),
+                    bytes: 5,
+                    sha256: model::file_digest(&cache.graph).unwrap(),
+                };
+                fs::write(&cache.index, serde_json::to_vec(&index).unwrap()).unwrap();
+                // A matching local index cannot bless arbitrary external references.
+                assert!(cache.read_index().is_none());
+                rejected();
+            }
             fs::write(&cache.index, b"stale").unwrap();
+            cache.opt_out_of_preparation().unwrap();
             reserve_delete(model).unwrap().invalidate();
+            assert!(!cache.opt_out().exists());
             assert!(!cache.index.exists());
             fs::write(root.join("checked"), b"").unwrap();
+        }
+
+        fn assert_open_lifetime(model: &'static Entry, files: &BundleFiles) {
+            use crate::whisper::ModelLoadReason::Requested;
+            let id = model.public_id;
+            for action in [None, Some(Action::Prepare), Some(Action::Remove)] {
+                let job = action.map(|a| begin_update(model, a).unwrap());
+                let mut checked = check_open(id, Requested).unwrap();
+                // A concurrent cache job can finish before the original is opened.
+                drop(job);
+                assert!(reserve_delete(model).is_err());
+                assert!(checked.open(files, 1, || true).unwrap().is_none());
+                assert!(
+                    reserve_delete(model).is_err(),
+                    "bundle deletion admitted before native open"
+                );
+                assert!(
+                    matches!(checked.open(files, 1, || true), Err(e) if e == "MODEL_CHECK_CONSUMED")
+                );
+                drop(checked);
+                let deletion = reserve_delete(model).unwrap();
+                assert!(matches!(check_open(id, Requested), Err(e) if e == "CACHE_BUSY"));
+                drop(deletion);
+            }
+            let mut cancelled = check_open(id, Requested).unwrap();
+            assert!(cancelled.open(files, 1, || false).is_err());
+            assert!(
+                matches!(cancelled.open(files, 1, || true), Err(e) if e == "MODEL_CHECK_CONSUMED")
+            );
+            drop(cancelled);
+            assert!(reserve_delete(model).is_ok());
         }
 
         #[test]
@@ -576,14 +1089,14 @@ mod native {
             let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
             let dir = cache.graph.parent().unwrap();
             fs::create_dir(dir).unwrap();
-            let interrupted = dir.join(STAGING_NAME);
+            let interrupted = dir.join(cache.staging_name());
             assert!(!cache.has_interrupted_export(None));
             fs::write(&interrupted, b"unfinished").unwrap();
             assert!(!cache.has_interrupted_export(Some(1)));
             let keep = [
                 "model.onnx",
                 "own.ort",
-                ".sotto-cache.ort",
+                cache.graph.file_name().unwrap().to_str().unwrap(),
                 ".sotto-backup.ort",
             ];
             for name in keep {
@@ -636,6 +1149,94 @@ mod native {
             assert!(cancel(model, retry.preparation_id.unwrap()).is_err());
         }
 
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[test]
+        fn compact_cache_is_limited_to_verified_models_and_preserves_legacy_files() {
+            let root = tempfile::tempdir().unwrap();
+            for (id, bytes) in [
+                ("gigaam-v3", 685_567),
+                ("gigaam-v4", 2_139_548),
+                ("gigaam-multilingual-v2", 1_481_981),
+                ("parakeet-tdt-v3", 886_139),
+                ("parakeet-ultra", 903_428),
+            ] {
+                let cache = Cache::at(entry(id), root.path(), root.path()).unwrap();
+                assert_eq!(cache.info().unwrap().bytes, bytes, "{id}");
+                assert!(cache.graph.ends_with(".sotto-cache.onnx"));
+                fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
+                let legacy = cache.graph.with_file_name(".sotto-cache.ort");
+                fs::write(&legacy, b"legacy").unwrap();
+                let existing = Cache::at(entry(id), root.path(), root.path()).unwrap();
+                assert_eq!(existing.graph, legacy);
+                assert_ne!(existing.version(), cache.version());
+                assert!(is_cache_file(entry(id), COMPACT_NAME));
+                assert!(is_cache_file(entry(id), COMPACT_STAGING));
+                assert_eq!(existing.info().unwrap().state, "invalid");
+            }
+            for id in [
+                "parakeet-tdt-v2-en",
+                "parakeet-streaming-en",
+                "zipformer-ru",
+                "gigaam-multilingual",
+            ] {
+                let cache = Cache::at(entry(id), root.path(), root.path()).unwrap();
+                assert!(!is_cache_file(entry(id), COMPACT_NAME));
+                assert!(cache.graph.ends_with(".sotto-cache.ort"));
+                assert_eq!(cache.info().unwrap().bytes, cache.source.expected_bytes);
+            }
+        }
+
+        #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+        #[test]
+        fn interrupted_migration_follows_the_published_index() {
+            let root = tempfile::tempdir().unwrap();
+            let model = entry("parakeet-ultra");
+            let current = || Cache::at(model, root.path(), root.path()).unwrap();
+            let compact = current();
+            let dir = compact.graph.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            fs::create_dir_all(compact.index.parent().unwrap()).unwrap();
+            let legacy = dir.join(GRAPH_NAME);
+            fs::write(&legacy, b"old").unwrap();
+            let mut index = Index {
+                profile: Profile::new(model.public_id, "cpu"),
+                version: concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION")).into(),
+                bytes: 3,
+                sha256: model::file_digest(&legacy).unwrap(),
+            };
+            let write =
+                |idx: &Index| fs::write(&compact.index, serde_json::to_vec(idx).unwrap()).unwrap();
+            write(&index);
+            let pending = dir.join(COMPACT_STAGING);
+            fs::write(&pending, b"partial").unwrap();
+            assert_eq!(
+                current().info().unwrap().state,
+                if cfg!(windows) { "absent" } else { "ready" }
+            );
+            assert!(!pending.exists());
+            let recipe = compact.compact.unwrap();
+            fs::File::create(&compact.graph)
+                .unwrap()
+                .set_len(recipe.bytes)
+                .unwrap();
+            assert_eq!(current().read_index().is_some(), !cfg!(windows));
+            index.version = COMPACT_VERSION.into();
+            index.bytes = recipe.bytes;
+            index.sha256 = recipe.digest.into();
+            write(&index);
+            assert_eq!(current().graph, compact.graph);
+            assert!(current().read_index().is_some());
+            // Even a matching local digest cannot authorize a different graph.
+            let pinned = index.sha256.clone();
+            index.sha256 = model::file_digest(&compact.graph).unwrap();
+            write(&index);
+            assert!(current().read_index().is_none());
+            index.sha256 = pinned;
+            write(&index);
+            assert!(!current().verify(&index, false).unwrap());
+            assert_eq!(fs::read(legacy).unwrap(), b"old");
+        }
+
         #[test]
         fn cache_actions_select_the_pinned_heavy_graph() {
             let root = tempfile::tempdir().unwrap();
@@ -652,7 +1253,9 @@ mod native {
             ] {
                 let graph = cache(id).unwrap();
                 assert_eq!(graph.source.role, role, "{id}");
-                assert_eq!(graph.info().unwrap().bytes, graph.source.expected_bytes);
+                if graph.compact.is_none() {
+                    assert_eq!(graph.info().unwrap().bytes, graph.source.expected_bytes);
+                }
             }
             assert_eq!(cache("gigaam-v4").unwrap().source.role, ArtifactRole::Model);
             assert_eq!(
@@ -671,17 +1274,56 @@ mod native {
 
         #[cfg(windows)]
         #[test]
+        fn windows_compact_graphs_are_limited_to_qualified_sources() {
+            for id in [
+                "gigaam-v3",
+                "parakeet-tdt-v3",
+                "parakeet-ultra",
+                "gigaam-v4",
+                "gigaam-multilingual-v2",
+            ] {
+                let model = entry(id);
+                assert!(is_cache_file(model, COMPACT_NAME));
+                let source = model
+                    .artifacts
+                    .iter()
+                    .find(|f| Some(f.role) == cache_role(model))
+                    .unwrap();
+                let changed = model::BundleArtifactManifestEntry {
+                    sha256: "unverified",
+                    ..*source
+                };
+                assert!(sherpa::compact::recipe(&changed).is_none());
+            }
+            let root = tempfile::tempdir().unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
+            assert!(cache.graph.ends_with(GRAPH_NAME));
+            assert!(!is_cache_file(cache.entry, COMPACT_NAME));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn compatibility_requires_identical_nonempty_output() {
+            assert!(probe_matches("One, 2.", "One, 2."));
+            for other in ["One 2.", "One, 3.", "One, 2", ""] {
+                assert!(!probe_matches("One, 2.", other));
+            }
+            assert!(!probe_matches(" ", " "));
+        }
+
+        #[cfg(windows)]
+        #[test]
         fn locked_index_stays_rejected_until_replacement_is_published() {
             use std::os::windows::fs::OpenOptionsExt;
             let root = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
             let dir = cache.index.parent().unwrap();
             fs::create_dir_all(dir).unwrap();
             fs::write(&cache.graph, b"graph").unwrap();
             let index = Index {
-                profile: Profile::new("gigaam-v4", "cpu"),
-                version: Cache::version().into(),
+                profile: Profile::new("zipformer-ru", "cpu"),
+                version: cache.version().into(),
                 bytes: 5,
                 sha256: model::file_digest(&cache.graph).unwrap(),
             };
@@ -698,7 +1340,7 @@ mod native {
             assert_eq!(fs::read(&cache.index).unwrap(), bytes);
             assert_eq!(cache.info().unwrap().state, "invalid");
             drop(lock);
-            let replacement = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let replacement = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             assert!(replacement.read_index().is_none());
             fs::write(&replacement.graph, b"graph").unwrap();
             let mut file = tempfile::NamedTempFile::new_in(dir).unwrap();
@@ -710,12 +1352,12 @@ mod native {
         #[test]
         fn cache_index_size_limit_is_inclusive_and_empty_graphs_are_invalid() {
             let root = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
             fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
             fs::write(&cache.graph, b"graph").unwrap();
             let mut index = Index {
-                profile: Profile::new("gigaam-v4", "cpu"),
+                profile: Profile::new("zipformer-ru", "cpu"),
                 version: concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION")).into(),
                 bytes: 5,
                 sha256: model::file_digest(&cache.graph).unwrap(),
@@ -745,7 +1387,7 @@ mod native {
         #[test]
         fn only_an_absent_cache_can_need_space_for_preparation() {
             let root = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v4"), root.path(), root.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             let source = model::BundleArtifactManifestEntry {
                 expected_bytes: u64::MAX,
                 ..*cache.source
@@ -767,7 +1409,7 @@ mod native {
         fn invalid_or_stale_graphs_are_not_trusted_and_cleanup_preserves_the_original() {
             let root = tempfile::tempdir().unwrap();
             let data = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v4"), root.path(), data.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), data.path()).unwrap();
             fs::create_dir_all(cache.graph.parent().unwrap()).unwrap();
             let original = cache.graph.with_file_name(cache.source.file_name);
             fs::write(&original, b"original").unwrap();
@@ -776,8 +1418,8 @@ mod native {
             assert_eq!(cache.info().unwrap().state, "invalid");
             fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
             let mut index = Index {
-                profile: Profile::new("gigaam-v4", "cpu"),
-                version: Cache::version().into(),
+                profile: Profile::new("zipformer-ru", "cpu"),
+                version: cache.version().into(),
                 bytes: 5,
                 sha256: model::file_digest(&cache.graph).unwrap(),
             };
@@ -869,7 +1511,14 @@ mod native {
                 .unwrap();
             }
             let cache = Cache::new(entry).unwrap();
-            begin_update(entry, Action::Prepare).unwrap().run().unwrap();
+            if cache.compact.is_some() {
+                download_update(entry).unwrap().run().unwrap();
+                assert!(download_update(entry).is_none());
+                assert!(automatic_update(entry).is_none());
+                assert_eq!(cache.graph.metadata().unwrap().len(), cache.estimate());
+            } else {
+                begin_update(entry, Action::Prepare).unwrap().run().unwrap();
+            }
             assert_eq!(cache.info().unwrap().state, "ready");
             assert!(begin_update(entry, Action::Prepare).unwrap().run().is_err());
             let model::ModelLoadSpec::Sherpa { engine, files } =
@@ -877,7 +1526,7 @@ mod native {
             else {
                 panic!()
             };
-            let threads = crate::whisper::sherpa_threads();
+            let threads = sherpa::inference_threads(&id);
             if let Some(audio) = std::env::var_os("SOTTO_TEST_CACHE_WAV") {
                 compare_restores(&cache, &files, threads, Path::new(&audio));
             }
@@ -926,6 +1575,48 @@ mod native {
             begin_update(entry, Action::Remove).unwrap().run().unwrap();
             assert_eq!(cache.info().unwrap().state, "absent");
             assert!(model::is_downloaded(&id));
+            if let Some(recipe) = cache.compact {
+                assert!(automatic_update(entry).is_none());
+                // Recreate a pre-upgrade installation and exercise a real replacement.
+                cache.clear_opt_out();
+                let mut legacy = Cache::new(entry).unwrap();
+                legacy.graph.set_file_name(GRAPH_NAME);
+                legacy.compact = None;
+                let export = begin_update(entry, Action::Prepare).unwrap();
+                legacy.prepare(&export.job, false).unwrap();
+                drop(export);
+                assert!(legacy.read_index().is_some());
+                // Simulate exit before the compact index was published.
+                fs::write(&cache.graph, b"partial").unwrap();
+                assert_eq!(
+                    Cache::new(entry).unwrap().graph == legacy.graph,
+                    !cfg!(windows)
+                );
+                automatic_update(entry).unwrap().run().unwrap();
+                assert!(!legacy.graph.exists());
+                assert_eq!(cache.graph.metadata().unwrap().len(), recipe.bytes);
+                assert_eq!(cache.info().unwrap().state, "ready");
+                assert!(automatic_update(entry).is_none());
+                // A same-size corruption must be repaired even for an inactive model.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&cache.graph)
+                    .unwrap()
+                    .write_all(b"broken")
+                    .unwrap();
+                automatic_update(entry).unwrap().run().unwrap();
+                assert_eq!(model::file_digest(&cache.graph).unwrap(), recipe.digest);
+                assert!(open(
+                    &id,
+                    &files,
+                    threads,
+                    crate::whisper::ModelLoadReason::Restore,
+                    || true
+                )
+                .unwrap()
+                .is_some());
+                begin_update(entry, Action::Remove).unwrap().run().unwrap();
+            }
             drop(normal);
             fs::write(files.path(cache.source.role).unwrap(), b"broken").unwrap();
             assert!(open(

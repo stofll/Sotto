@@ -183,6 +183,8 @@ jobs:
   # in CI, and Windows-only runtime failures were invisible.
   # ---------------------------------------------------------------
   build-test:
+    env:
+      SOTTO_MAC_CPUINFO: "1"
     name: ${{ github.event_name == 'push' && 'Build shared cache' || 'Build + test' }} (${{ matrix.os }})
     needs: changes
     # Expand the required per-OS check names on every PR. Site-only PRs use
@@ -313,6 +315,10 @@ jobs:
       - name: Compile Windows installer and test native options
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: bun scripts/test-nsis-bundle.mjs
+
+      - name: Test stock and optional Apple Silicon runtime preparation
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        run: bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs
 
       # The release builds its disk image with dmgbuild only on a tag, so
       # exercise the same script headlessly with a signed synthetic bundle.

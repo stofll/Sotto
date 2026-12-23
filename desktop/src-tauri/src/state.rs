@@ -374,7 +374,13 @@ impl AppState {
             .map(|m| m.id.clone())
     }
 
-    pub(crate) fn queue_completed_fragment(&self, session_id: u64, seconds: f64, trim: bool) {
+    pub(crate) fn queue_completed_fragment(
+        &self,
+        session_id: u64,
+        seconds: f64,
+        trim: bool,
+        language: Option<&str>,
+    ) {
         if !self.owns_dictation(session_id)
             || !crate::preview_has_room(self.engine_cmd_tx.capacity())
         {
@@ -383,10 +389,19 @@ impl AppState {
         let Some(model) = self.loaded_model_id() else {
             return;
         };
-        if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
-        {
-            return;
-        }
+        use crate::model::ModelEngine;
+        let (hint, guard_samples) = match crate::model::model_engine(&model) {
+            Ok(ModelEngine::SherpaNemoCtc) => (None, 0),
+            Ok(ModelEngine::SherpaGigaamRnnt) => {
+                let hint = language.filter(|lang| !lang.is_empty() && *lang != "auto");
+                if hint.is_some_and(|lang| !crate::model::model_supports_language(&model, lang)) {
+                    return;
+                }
+                // Avoid speculative work when the recording ends at a cut.
+                (hint, crate::vad::MULTILINGUAL_GUARD)
+            }
+            _ => return,
+        };
         let mut active = crate::mutex_recover::lock(&self.active_sessions);
         let Some(session) = active.get_mut(&session_id) else {
             return;
@@ -394,14 +409,20 @@ impl AppState {
         if session.fragment_pending || session.stop.is_some() {
             return;
         }
-        let start = session
-            .fragments
-            .as_ref()
-            .map_or(Some(0), |f| f.next_start(&model));
-        if start.is_some_and(|s| seconds * 16_000.0 >= (s + crate::vad::FRAGMENT_WINDOW) as f64) {
+        let start = session.fragments.as_ref().map_or(Some(0), |f| {
+            f.next_start(&model).filter(|_| f.matches_hint(hint))
+        });
+        if start.is_some_and(|s| {
+            seconds * 16_000.0 >= (s + crate::vad::FRAGMENT_WINDOW + guard_samples) as f64
+        }) {
             session.fragment_pending = self
                 .engine_cmd_tx
-                .try_send(crate::whisper::EngineCommand::PrepareFragment { session_id, trim })
+                .try_send(crate::whisper::EngineCommand::PrepareFragment {
+                    session_id,
+                    trim,
+                    model,
+                    language: hint.map(str::to_owned),
+                })
                 .is_ok();
         }
     }
@@ -1011,6 +1032,30 @@ mod tests {
 
     #[cfg(sotto_sherpa)]
     #[test]
+    fn multilingual_early_work_carries_only_a_valid_hint() {
+        let mut state = test_state();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(crate::PREVIEW_QUEUE_RESERVE + 1);
+        state.engine_cmd_tx = tx;
+        let id = state.try_begin_dictation().unwrap();
+        *state.engine_current_model.lock().unwrap() = Some(crate::whisper::LoadedModel {
+            id: "gigaam-multilingual-v2".into(),
+            compute: crate::telemetry::Compute::Cpu,
+        });
+        state.queue_completed_fragment(id, 26.0, true, Some("ru"));
+        assert!(rx.try_recv().is_err());
+        state.queue_completed_fragment(id, 32.0, true, Some("invalid"));
+        assert!(rx.try_recv().is_err());
+        for (request, expected) in [(Some("auto"), None), (Some("ru"), Some("ru"))] {
+            state.queue_completed_fragment(id, 32.0, true, request);
+            assert!(matches!(rx.try_recv(),
+                Ok(crate::whisper::EngineCommand::PrepareFragment { model, language, .. })
+                if model == "gigaam-multilingual-v2" && language.as_deref() == expected));
+            state.finish_fragment(id, None);
+        }
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
     fn offline_work_is_bounded_and_late_results_expire_with_the_recording() {
         let mut state = test_state();
         let (tx, mut rx) = tokio::sync::mpsc::channel(crate::PREVIEW_QUEUE_RESERVE + 1);
@@ -1020,27 +1065,27 @@ mod tests {
             id: "parakeet-ultra".into(),
             compute: crate::telemetry::Compute::Cpu,
         });
-        state.queue_completed_fragment(id, 32.0, true);
+        state.queue_completed_fragment(id, 32.0, true, None);
         assert!(rx.try_recv().is_err());
         *state.engine_current_model.lock().unwrap() = Some(crate::whisper::LoadedModel {
             id: "gigaam-v4".into(),
             compute: crate::telemetry::Compute::Cpu,
         });
-        state.queue_completed_fragment(id, 25.0, true);
+        state.queue_completed_fragment(id, 25.0, true, None);
         assert!(rx.try_recv().is_err());
         let reserved = state.engine_cmd_tx.try_reserve().unwrap();
-        state.queue_completed_fragment(id, 26.0, true);
+        state.queue_completed_fragment(id, 26.0, true, None);
         assert!(rx.try_recv().is_err());
         drop(reserved);
-        state.queue_completed_fragment(id, 26.0, true);
+        state.queue_completed_fragment(id, 26.0, true, None);
         assert!(
             matches!(rx.try_recv(), Ok(crate::whisper::EngineCommand::PrepareFragment { session_id, .. }) if session_id == id)
         );
-        state.queue_completed_fragment(id, 27.0, true);
+        state.queue_completed_fragment(id, 27.0, true, None);
         assert!(rx.try_recv().is_err());
         // A model switch overtakes the queued command. It produces no result.
         state.finish_fragment(id, None);
-        state.queue_completed_fragment(id, 28.0, true);
+        state.queue_completed_fragment(id, 28.0, true, None);
         assert!(
             matches!(rx.try_recv(), Ok(crate::whisper::EngineCommand::PrepareFragment { session_id, .. }) if session_id == id)
         );

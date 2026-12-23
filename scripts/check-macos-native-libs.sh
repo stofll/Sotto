@@ -11,3 +11,12 @@ if printf '%s\n' "$dependencies" | tail -n +"$first_dependency" | grep -Eiv '^[[
   echo 'Unexpected non-system dynamic dependency in the macOS binary' >&2
   exit 1
 fi
+
+# The pinned ORT builds differ in this diagnostic even after stripping symbols.
+# Check the main executable separately from the independently linked adapter.
+if [ "${SOTTO_MAC_CPUINFO:-0}" = 1 ] && [ "${binary##*/}" = Sotto ]; then
+  if ! LC_ALL=C grep -aFq 'Failed to initialize PyTorch cpuinfo library' "$binary"; then
+    echo 'Missing cpuinfo-enabled ONNX Runtime in Sotto' >&2
+    exit 1
+  fi
+fi

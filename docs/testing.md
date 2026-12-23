@@ -63,7 +63,7 @@ Also run `bun scripts/test-nsis-bundle.mjs` on Windows. It compiles the producti
 
 On macOS, PR CI builds a debug app, checks its nested signature and runs the bundled CLI. Unix tests exercise link creation in temporary directories. See [release checks](RELEASE.md#bundled-command-line) for manual verification on test accounts.
 
-Run `bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks.
+Run `bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs` when changing native dependency inventory or its locks. On macOS this also checks preparation of both Apple Silicon runtimes, corruption handling and switching back to the standard library using local test archives.
 
 ## Prepared speech and real models
 

@@ -3,11 +3,16 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "sherpa-onnx/csrc/offline-recognizer-gigaam-impl.h"
 #include "sherpa-onnx/csrc/offline-recognizer-impl.h"
 #include "onnxruntime_cxx_api.h"
+#if (defined(__APPLE__) && defined(__aarch64__)) || defined(_WIN64)
+#include "compact.h"
+#endif
 
 #ifdef _WIN32
 #define SOTTO_EXPORT __declspec(dllexport)
@@ -26,14 +31,27 @@ void ReportError(char *buffer, size_t size, const char *message) noexcept {
   if (size != 0) std::snprintf(buffer, size, "%s", message);
 }
 
-}  // namespace
+#if defined(__APPLE__) && defined(__aarch64__)
+// This library has a private ORT singleton. Either an export or a recognizer
+// can create it first, so both entry points must provide the shared pool.
+Ort::Env CreateRuntimeEnv(int32_t threads) {
+  Ort::ThreadingOptions pools;
+  pools.SetGlobalIntraOpNumThreads(threads);
+  pools.SetGlobalInterOpNumThreads(1);
+  pools.SetGlobalSpinControl(0);
+  return Ort::Env(pools, ORT_LOGGING_LEVEL_ERROR, "sotto-gigaam");
+}
+#endif
 
 // Export only the heavy graph. Giving every session in a transducer the
 // same output path would overwrite the encoder with the decoder or joiner.
-extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
-    const char *input, const char *output, int32_t threads) noexcept {
+int32_t ExportOrt(const char *input, const char *output, int32_t threads) noexcept {
   try {
+#if defined(__APPLE__) && defined(__aarch64__)
+    auto env = CreateRuntimeEnv(threads);
+#else
     Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
+#endif
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(threads);
     options.SetInterOpNumThreads(threads);
@@ -55,6 +73,42 @@ extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
   }
 }
 
+}  // namespace
+
+extern "C" SOTTO_EXPORT int32_t SottoExportOrt(
+    const char *input, const char *output, int32_t threads) noexcept {
+  return ExportOrt(input, output, threads);
+}
+
+#if (defined(__APPLE__) && defined(__aarch64__)) || defined(_WIN64)
+extern "C" SOTTO_EXPORT int32_t SottoExportCompact(
+    const uint8_t *model, size_t size, size_t weights_end,
+    const char *filename, const char *output, int32_t pool_threads) noexcept {
+  try {
+    if (!model || weights_end > size || !filename || !output) return 0;
+    sotto::WeightIndex index(model, weights_end, filename);
+#ifdef _WIN32
+    Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "sotto-cache");
+#else
+    auto env = CreateRuntimeEnv(pool_threads);
+#endif
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(1);
+    options.SetInterOpNumThreads(1);
+    Ort::ModelCompilationOptions compiler(env, options);
+    compiler.SetInputModelFromBuffer(model, size);
+    compiler.SetOutputModelPath(std::filesystem::u8path(output).c_str());
+    compiler.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
+    compiler.SetFlags(OrtCompileApiFlags_NONE);
+    compiler.SetOutputModelGetInitializerLocationFunc(sotto::WeightIndex::Locate, &index);
+    Ort::ThrowOnError(Ort::CompileModel(env, compiler));
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+#endif
+
 extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
     const char *encoder, const char *advance, const char *tokenizer,
     int32_t threads, char *error, size_t error_size) noexcept {
@@ -67,6 +121,10 @@ extern "C" SOTTO_EXPORT void *SottoGigaamCreate(
     gigaam.advance = advance;
     gigaam.tokenizer = tokenizer;
     auto recognizer = std::make_unique<Recognizer>();
+#if defined(__APPLE__) && defined(__aarch64__)
+    // The recognizer takes its own reference to this environment.
+    auto env = CreateRuntimeEnv(threads);
+#endif
     recognizer->engine = sherpa_onnx::CreateOfflineRecognizerGigaAM(config);
     return recognizer.release();
   } catch (const std::exception &exception) {

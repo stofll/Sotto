@@ -5,7 +5,7 @@
 //! thread, NOT in `tauri::State`. Commands come in via `mpsc::Receiver`,
 //! results go out via `mpsc::Sender`.
 
-pub use crate::vad::SpeechTiming;
+pub use crate::vad::{SpeechFrames, SpeechTiming};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -39,6 +39,16 @@ impl ModelLoadReason {
         }
     }
 
+    pub(crate) fn verifies_on_engine(self) -> bool {
+        self == Self::Restore
+            || (self == Self::Startup
+                && cfg!(all(
+                    sotto_sherpa,
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )))
+    }
+
     fn shows_status(self) -> bool {
         self != Self::Restore
     }
@@ -64,6 +74,7 @@ pub enum EngineCommand {
         /// Where `audio` starts in the recording, past the silence trimmed off
         /// its front. Lines it up with the live preview's chunks.
         audio_offset: usize,
+        speech_frames: Option<SpeechFrames>,
         speech_timing: SpeechTiming,
         cancel_flag: Arc<AtomicBool>,
         /// Target language (e.g. `"ru"`). `None` or `"auto"` auto-detects.
@@ -108,6 +119,8 @@ pub enum EngineCommand {
     PrepareFragment {
         session_id: u64,
         trim: bool,
+        model: String,
+        language: Option<String>,
     },
     /// A chunk of audio for the live preview.
     ///
@@ -286,15 +299,6 @@ pub fn preview_action(current: Option<u64>, incoming: u64) -> PreviewAction {
     }
 }
 
-/// ONNX Runtime scales poorly past a handful of threads on desktop CPUs and
-/// competes with the rest of the app, so the pool is capped rather than
-/// matched to the machine.
-pub(crate) fn sherpa_threads() -> i32 {
-    std::thread::available_parallelism()
-        .map(|n| n.get().min(8) as i32)
-        .unwrap_or(4)
-}
-
 /// Engine thread entry point. Owns the WhisperContext lifecycle.
 /// All channels use `tokio::sync::mpsc` so engine thread (std::thread)
 /// uses `blocking_recv()`/`blocking_send()` and dispatcher (async task)
@@ -336,8 +340,14 @@ pub fn engine_thread_main(
             engine.last_activity = std::time::Instant::now();
         }
         match cmd {
-            EngineCommand::PrepareFragment { session_id, trim } => {
-                let fragments = engine.prepare_fragment(session_id, trim);
+            EngineCommand::PrepareFragment {
+                session_id,
+                trim,
+                model,
+                language,
+            } => {
+                let fragments =
+                    engine.prepare_fragment(session_id, trim, &model, language.as_deref());
                 engine
                     .app
                     .state::<crate::state::AppState>()
@@ -347,6 +357,7 @@ pub fn engine_thread_main(
                 session_id,
                 audio,
                 audio_offset,
+                speech_frames,
                 speech_timing,
                 cancel_flag,
                 language,
@@ -360,6 +371,7 @@ pub fn engine_thread_main(
                         .state::<crate::state::AppState>()
                         .take_fragments(session_id)
                         .filter(|early| early.matches_offset(audio_offset)),
+                    speech_frames,
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -380,6 +392,7 @@ pub fn engine_thread_main(
                 Job {
                     session_id,
                     fragments: None,
+                    speech_frames: None,
                     speech_timing,
                     cancel_flag,
                     reply,
@@ -423,6 +436,7 @@ pub fn engine_thread_main(
 struct Job {
     session_id: u64,
     fragments: Option<Box<crate::sherpa::EarlyFragments>>,
+    speech_frames: Option<SpeechFrames>,
     speech_timing: SpeechTiming,
     cancel_flag: Arc<AtomicBool>,
     reply: oneshot::Sender<Result<InferenceResult, String>>,
@@ -527,6 +541,8 @@ impl Engine {
         &mut self,
         session_id: u64,
         trim: bool,
+        queued_model: &str,
+        language: Option<&str>,
     ) -> Option<Box<crate::sherpa::EarlyFragments>> {
         let state = self.app.state::<crate::state::AppState>();
         let stopped = || {
@@ -539,19 +555,31 @@ impl Engine {
             return None;
         }
         let model = self.loaded_id()?;
-        if crate::model::model_engine(&model).ok() != Some(crate::model::ModelEngine::SherpaNemoCtc)
-        {
+        if model != queued_model {
             return None;
         }
+        let multilingual = match crate::model::model_engine(&model).ok()? {
+            crate::model::ModelEngine::SherpaNemoCtc => false,
+            crate::model::ModelEngine::SherpaGigaamRnnt => true,
+            _ => return None,
+        };
         let recognizer = self.sherpa.as_mut()?;
-        let mut fragments = state
-            .take_fragments(session_id)
-            .unwrap_or_else(|| Box::new(crate::sherpa::EarlyFragments::new(model.clone())));
+        let mut fragments = state.take_fragments(session_id).unwrap_or_else(|| {
+            let empty = crate::sherpa::EarlyFragments::new(model.clone());
+            Box::new(if multilingual {
+                empty.with_multilingual_hint(language)
+            } else {
+                empty
+            })
+        });
+        if !fragments.matches_hint(language) {
+            return Some(fragments);
+        }
         if let Some(start) = fragments.next_start(&model) {
             if let Some(window) = state.recorder.fragment_window(start) {
                 fragments.prepare(start, &window, trim, stopped, |samples| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        recognizer.transcribe(16_000, samples)
+                        recognizer.decode_offline_fragment(samples, language, None)
                     }))
                     .map_err(crate::panic_msg)?
                 });
@@ -835,9 +863,7 @@ impl Engine {
         // is read the original has either succeeded — and this is it — or
         // failed, leaving the slot empty for a genuine retry.
         //
-        // A request for the model as it is already loaded is the same race the
-        // other way round: startup's auto-load hashes the bundle before it
-        // queues, and a first dictation in the meantime restores the model.
+        // Startup and the first dictation can also race for the same slot.
         let loaded = crate::mutex_recover::lock(&self.current_model)
             .as_ref()
             .is_some_and(|m| m.id == name);
@@ -849,14 +875,46 @@ impl Engine {
             }
             return;
         }
+        // Queue before hashing so a concurrent restore cannot start a second
+        // read. Keep the resident model until the files and route are checked.
+        #[cfg(sotto_sherpa)]
+        let mut opening = if reason == ModelLoadReason::Startup
+            && reason.verifies_on_engine()
+            && matches!(spec, crate::model::ModelLoadSpec::Sherpa { .. })
+        {
+            let result = crate::model_cache::check_open(&name, reason);
+            if !crate::model_load_is_current(&self.app, &name, reason, Some(&spec)) {
+                let _ = reply.send(Ok(()));
+                return;
+            }
+            match result {
+                Ok(checked) => Some(checked),
+                Err(message) => {
+                    let _ = reply.send(Err(message));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if reason.shows_status() {
             let _ = self
                 .events
                 .blocking_send(EngineEvent::ModelLoading { name: name.clone() });
         }
         log::info!("loading model {name} ({spec:?}, {reason:?})");
-        let result = self.load(&name, spec, reason, can_open);
+        let result = self.load(
+            &name,
+            spec,
+            reason,
+            can_open,
+            #[cfg(sotto_sherpa)]
+            &mut opening,
+        );
         self.publish_model(&name);
+        // Only now can deletion see the new slot and queue an unload.
+        #[cfg(sotto_sherpa)]
+        drop(opening);
         match result {
             Ok(()) => {
                 let _ = reply.send(Ok(()));
@@ -897,6 +955,7 @@ impl Engine {
         spec: crate::model::ModelLoadSpec,
         reason: ModelLoadReason,
         can_open: impl FnOnce() -> bool,
+        #[cfg(sotto_sherpa)] opening: &mut Option<crate::model_cache::CheckedOpen>,
     ) -> Result<(), String> {
         self.drop_models("replace");
         let loaded_spec = spec.clone();
@@ -911,9 +970,15 @@ impl Engine {
                 // Restores are queued synchronously at capture start. Hashing
                 // here keeps slow disk I/O ahead of all audio commands without
                 // blocking capture or the UI.
-                let threads = sherpa_threads();
+                let threads = crate::sherpa::inference_threads(name);
                 #[cfg(sotto_sherpa)]
-                let cached = crate::model_cache::open(name, &files, threads, reason, can_open)?;
+                let cached = {
+                    let checked = match opening {
+                        Some(checked) => checked,
+                        None => opening.insert(crate::model_cache::check_open(name, reason)?),
+                    };
+                    checked.open(&files, threads, can_open)?
+                };
                 #[cfg(not(sotto_sherpa))]
                 let cached = {
                     if reason == ModelLoadReason::Restore {
@@ -1152,20 +1217,26 @@ fn decode_sherpa(
         _ => requested.map(str::to_string),
     };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if let Some(id) = model_id.filter(|id| {
+        let ctc = model_id.is_some_and(|id| {
             crate::model::model_engine(id).ok() == Some(crate::model::ModelEngine::SherpaNemoCtc)
-        }) {
-            let prepared = job
-                .fragments
-                .as_ref()
-                .map_or(&[][..], |fragments| fragments.for_model(id));
+        });
+        let prepared = crate::sherpa::PreparedSegments {
+            text: model_id
+                .zip(job.fragments.as_ref())
+                .map_or(&[][..], |(id, fragments)| {
+                    fragments.for_request(id, if ctc { None } else { requested })
+                }),
+            frames: job.speech_frames.as_ref(),
+        };
+        if ctc {
             recognizer.finish_gigaam(audio, prepared, || job.cancelled())
         } else if !recognizer.is_streaming() {
             let fragment_seconds =
                 model_id.map_or(crate::vad::FRAGMENT_SECONDS, crate::model::fragment_seconds);
-            recognizer.transcribe_segmented(
+            recognizer.finish_segmented(
                 audio,
                 fragment_seconds,
+                prepared,
                 requested,
                 initial_prompt,
                 || job.cancelled(),
@@ -1201,7 +1272,7 @@ fn decode_sherpa(
 /// engine the same way — long before `Transcribe`, already during decoding. Only
 /// the application state knows about this, which is why this is the one place
 /// where the engine thread looks outward.
-fn app_is_busy(app: &AppHandle) -> bool {
+pub(crate) fn app_is_busy(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         // The engine starts before the state is registered. So there is neither
         // a recording nor a file yet — and no busyness either.

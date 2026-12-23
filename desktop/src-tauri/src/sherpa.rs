@@ -15,16 +15,18 @@
 #[cfg(sotto_sherpa)]
 mod gigaam;
 #[cfg(sotto_sherpa)]
-pub(crate) use gigaam::export_ort;
-#[cfg(sotto_sherpa)]
 pub use gigaam::runtime_path as gigaam_runtime_path;
+#[cfg(sotto_sherpa)]
+pub(crate) use gigaam::{compact, export_ort};
 mod qwen3;
 mod stitching;
 
-/// Only used by GigaAM CTC, whose offline streams have no prompt or language
-/// conditioning. The microphone buffer is append-only within a session.
+/// Reuse GigaAM results only for the same recording, model and language hint.
+/// Neither supported GigaAM path consumes a vocabulary prompt.
 pub(crate) struct EarlyFragments {
     model: String,
+    language: Option<String>,
+    multilingual: bool,
     offset: usize,
     detector: crate::vad::FragmentDetector,
     completed: Vec<(std::ops::Range<usize>, String)>,
@@ -35,11 +37,23 @@ impl EarlyFragments {
     pub(crate) fn new(model: String) -> Self {
         Self {
             model,
+            language: None,
+            multilingual: false,
             offset: 0,
             detector: Default::default(),
             completed: Vec::new(),
             failed: false,
         }
+    }
+
+    pub(crate) fn with_multilingual_hint(mut self, language: Option<&str>) -> Self {
+        self.language = language.map(str::to_owned);
+        self.multilingual = true;
+        self
+    }
+
+    pub(crate) fn matches_hint(&self, language: Option<&str>) -> bool {
+        self.language.as_deref() == language
     }
 
     pub(crate) fn next_start(&self, model: &str) -> Option<usize> {
@@ -60,7 +74,8 @@ impl EarlyFragments {
         decode: impl FnOnce(&[f32]) -> Result<String, String>,
     ) {
         if start == 0 && trim {
-            let Some(offset) = crate::vad::leading_trim(samples, &cancelled) else {
+            let offset = crate::vad::leading_trim(samples, self.multilingual, &cancelled);
+            let Some(offset) = offset else {
                 self.failed = true;
                 return;
             };
@@ -83,8 +98,17 @@ impl EarlyFragments {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn for_model(&self, model: &str) -> &[(std::ops::Range<usize>, String)] {
-        if self.model == model {
+        self.for_request(model, None)
+    }
+
+    pub(crate) fn for_request(
+        &self,
+        model: &str,
+        language: Option<&str>,
+    ) -> &[(std::ops::Range<usize>, String)] {
+        if self.model == model && self.matches_hint(language) {
             &self.completed
         } else {
             &[]
@@ -159,18 +183,89 @@ fn path_string(path: &Path) -> Result<String, String> {
     Ok(path)
 }
 
+/// Keep CPU workers available for capture and the desktop during recognition.
+pub fn inference_threads(id: &str) -> i32 {
+    let available = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(4);
+    thread_budget(id, available)
+}
+
+fn thread_budget(id: &str, available: usize) -> i32 {
+    // Keep at least two cores free when lifting the usual ceiling.
+    // Higher thread counts can change quantized GigaAM output.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) && available >= 14 {
+        match id {
+            "gigaam-v3" | "gigaam-multilingual-v2" => return 12,
+            "gigaam-v4" => return 9,
+            "parakeet-tdt-v3" | "parakeet-ultra" if available >= 15 => return 13,
+            _ => {}
+        }
+    }
+    available.min(8) as i32
+}
+
+#[cfg(sotto_sherpa)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CpuProfile {
+    Default,
+    ShortWait,
+    WindowsGigaamV3,
+    GigaamV3,
+    GigaamV4,
+    Parakeet,
+}
+
+#[cfg(sotto_sherpa)]
+impl CpuProfile {
+    fn windows(limit: bool) -> Self {
+        if cfg!(windows) && limit {
+            Self::ShortWait
+        } else {
+            Self::Default
+        }
+    }
+
+    fn cached(engine: crate::model::ModelEngine, id: &str, threads: i32) -> Self {
+        if cfg!(windows) && engine == crate::model::ModelEngine::SherpaNemoCtc && id == "gigaam-v3"
+        {
+            return Self::WindowsGigaamV3;
+        }
+        Self::offline(engine, id, threads)
+    }
+
+    fn offline(engine: crate::model::ModelEngine, id: &str, threads: i32) -> Self {
+        use crate::model::ModelEngine;
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && threads > 1 {
+            match (engine, id) {
+                (ModelEngine::SherpaNemoCtc, "gigaam-v3") => return Self::GigaamV3,
+                (ModelEngine::SherpaNemoCtc, "gigaam-v4") => return Self::GigaamV4,
+                (ModelEngine::SherpaNemoTransducer, "parakeet-tdt-v3" | "parakeet-ultra") => {
+                    return Self::Parakeet
+                }
+                _ => {}
+            }
+        }
+        // Idle pools compete with whichever graph is currently decoding.
+        Self::windows(match engine {
+            ModelEngine::SherpaNemoTransducer => threads > 1,
+            ModelEngine::SherpaMoonshine => threads == 8,
+            _ => false,
+        })
+    }
+}
+
 /// Sherpa reads CPU options while constructing the recognizer. Keep the
 /// file private and alive through creation, never in the models directory.
 #[cfg(sotto_sherpa)]
 fn cpu_options(
     provider: &mut Option<String>,
     cached: Option<crate::model::ModelEngine>,
-    limit_spinning: bool,
+    profile: CpuProfile,
 ) -> Result<Option<tempfile::NamedTempFile>, String> {
     use crate::model::ModelEngine;
     use std::io::Write;
-    let limit_spinning = cfg!(windows) && limit_spinning;
-    if cached.is_none() && !limit_spinning {
+    if cached.is_none() && profile == CpuProfile::Default {
         return Ok(None);
     }
     let mut options = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
@@ -198,10 +293,47 @@ fn cpu_options(
             )
             .map_err(|e| e.to_string())?;
     }
-    if limit_spinning {
-        options
+    match profile {
+        CpuProfile::Default => (),
+        // Replaying the compact v3 memory pattern retains an extra arena
+        // allocation on the second long decode. Keep the CPU arena itself.
+        CpuProfile::WindowsGigaamV3 => options
+            .write_all(b"EnableMemPattern=0\n")
+            .map_err(|e| e.to_string())?,
+        CpuProfile::ShortWait => options
             .write_all(b"SessionConfig.session.intra_op.spin_duration_us=100\n")
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?,
+        CpuProfile::GigaamV3 | CpuProfile::GigaamV4 | CpuProfile::Parakeet => {
+            if cached.is_some() && matches!(profile, CpuProfile::GigaamV4 | CpuProfile::Parakeet) {
+                // Skips the sequential buffer search. A per-session inter-op
+                // pool of one would silently revert to the sequential planner.
+                options
+                    .write_all(
+                        concat!(
+                            "SessionConfig.session.execution_mode=parallel\n",
+                            "SessionConfig.session.inter_op_num_threads=2\n",
+                            "SessionConfig.session.inter_op.allow_spinning=0\n",
+                        )
+                        .as_bytes(),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            // Disabling all packing changes v4 convolution outputs.
+            if profile == CpuProfile::GigaamV3 {
+                options
+                    .write_all(b"SessionConfig.session.disable_prepacking=1\n")
+                    .map_err(|e| e.to_string())?;
+            }
+            options
+                .write_all(
+                    concat!(
+                        "SessionConfig.session.force_spinning_stop=1\n",
+                        "SessionConfig.session.intra_op.spin_duration_us=25\n",
+                    )
+                    .as_bytes(),
+                )
+                .map_err(|e| e.to_string())?;
+        }
     }
     *provider = Some(format!(
         "cpu:{}",
@@ -213,9 +345,9 @@ fn cpu_options(
 #[cfg(sotto_sherpa)]
 fn optional_cpu_options(
     provider: &mut Option<String>,
-    limit_spinning: bool,
+    profile: CpuProfile,
 ) -> Option<tempfile::NamedTempFile> {
-    cpu_options(provider, None, limit_spinning).unwrap_or_else(|_| {
+    cpu_options(provider, None, profile).unwrap_or_else(|_| {
         log::warn!("custom CPU options unavailable, using default settings");
         None
     })
@@ -230,17 +362,6 @@ fn rejects_lossy_paths() {
 
 #[cfg(sotto_sherpa)]
 impl OfflineRecognizer {
-    // Idle ONNX pools compete with whichever graph is currently decoding.
-    // Moonshine only showed a consistent gain with the full eight workers.
-    fn limit_spinning(engine: crate::model::ModelEngine, threads: i32) -> bool {
-        use crate::model::ModelEngine;
-        match engine {
-            ModelEngine::SherpaNemoTransducer => threads > 1,
-            ModelEngine::SherpaMoonshine => threads == 8,
-            _ => false,
-        }
-    }
-
     fn cached(
         files: &crate::model::BundleFiles,
         threads: i32,
@@ -274,7 +395,7 @@ impl OfflineRecognizer {
         let _options = cpu_options(
             &mut model.provider,
             Some(engine),
-            Self::limit_spinning(engine, threads),
+            CpuProfile::cached(engine, files.public_id, threads),
         )?;
         Self::create(model, features)
     }
@@ -292,9 +413,12 @@ impl OfflineRecognizer {
             ModelEngine::Whisper => {
                 Err("SHERPA_WRONG_ENGINE: whisper does not run through sherpa".to_string())
             }
-            ModelEngine::SherpaNemoCtc => {
-                Self::nemo_ctc(files.path(R::Model)?, files.path(R::Tokens)?, num_threads)
-            }
+            ModelEngine::SherpaNemoCtc => Self::nemo_ctc_with_profile(
+                files.path(R::Model)?,
+                files.path(R::Tokens)?,
+                num_threads,
+                CpuProfile::offline(engine, files.public_id, num_threads),
+            ),
             ModelEngine::SherpaTransducer | ModelEngine::SherpaNemoTransducer => {
                 Self::open_transducer(engine, files, num_threads, None)
             }
@@ -385,7 +509,7 @@ impl OfflineRecognizer {
         };
         let _options = optional_cpu_options(
             &mut model_config.provider,
-            Self::limit_spinning(crate::model::ModelEngine::SherpaMoonshine, num_threads),
+            CpuProfile::offline(crate::model::ModelEngine::SherpaMoonshine, "", num_threads),
         );
         Self::create(model_config, None)
     }
@@ -436,15 +560,23 @@ impl OfflineRecognizer {
         tokens_path: &Path,
         num_threads: i32,
     ) -> Result<Self, String> {
-        Self::create(
-            Self::single_graph_config(
-                crate::model::ModelEngine::SherpaNemoCtc,
-                model_path,
-                tokens_path,
-                num_threads,
-            )?,
-            None,
-        )
+        Self::nemo_ctc_with_profile(model_path, tokens_path, num_threads, CpuProfile::Default)
+    }
+
+    fn nemo_ctc_with_profile(
+        model_path: &Path,
+        tokens_path: &Path,
+        num_threads: i32,
+        profile: CpuProfile,
+    ) -> Result<Self, String> {
+        let mut model = Self::single_graph_config(
+            crate::model::ModelEngine::SherpaNemoCtc,
+            model_path,
+            tokens_path,
+            num_threads,
+        )?;
+        let _options = optional_cpu_options(&mut model.provider, profile);
+        Self::create(model, None)
     }
 
     fn single_graph_config(
@@ -516,7 +648,7 @@ impl OfflineRecognizer {
         let mut config = Self::catalog_transducer_config(engine, files, num_threads)?;
         let _options = optional_cpu_options(
             &mut config.provider,
-            Self::limit_spinning(engine, num_threads),
+            CpuProfile::offline(engine, files.public_id, num_threads),
         );
         Self::create_with_beam(config, Some((16_000, 80)), beam_size)
     }
@@ -851,6 +983,173 @@ impl OfflineRecognizer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn gigaam_cpu_budget_leaves_room_for_the_desktop() {
+        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (id, budget) in [
+            ("gigaam-v3", 12),
+            ("gigaam-v4", 9),
+            ("gigaam-multilingual-v2", 12),
+        ] {
+            for available in [1, 4, 8, 10, 12, 13] {
+                assert_eq!(thread_budget(id, available), available.min(8) as i32);
+            }
+            for available in [14, 15, 16, 24] {
+                assert_eq!(thread_budget(id, available), if apple { budget } else { 8 });
+            }
+        }
+        for id in ["gigaam-multilingual", "gigaam-multilingual-large", "turbo"] {
+            assert_eq!(thread_budget(id, 15), 8);
+        }
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn offline_parakeet_uses_bounded_threads_and_fast_cache_planning() {
+        use crate::model::ModelEngine::{SherpaNemoTransducer, SherpaTransducer};
+        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (engine, id, eligible) in [
+            (SherpaNemoTransducer, "parakeet-tdt-v3", true),
+            (SherpaNemoTransducer, "parakeet-tdt-v2-en", false),
+            (SherpaNemoTransducer, "parakeet-ultra", true),
+            (SherpaTransducer, "parakeet-ultra", false),
+            (SherpaTransducer, "parakeet-tdt-v3", false),
+        ] {
+            for available in [1, 8, 12, 14, 15, 16, 24] {
+                let threads = thread_budget(id, available);
+                let expected = match id {
+                    "parakeet-tdt-v3" if apple && available >= 15 => 13,
+                    "parakeet-ultra" if apple && available >= 15 => 13,
+                    _ => available.min(8) as i32,
+                };
+                assert_eq!(threads, expected);
+                for cached in [false, true] {
+                    let mut provider = Some("cpu".to_owned());
+                    let options = cpu_options(
+                        &mut provider,
+                        cached.then_some(engine),
+                        CpuProfile::offline(engine, id, threads),
+                    )
+                    .unwrap();
+                    let settings = options
+                        .map(|file| std::fs::read_to_string(file.path()).unwrap())
+                        .unwrap_or_default();
+                    let tuned = apple && eligible && threads > 1;
+                    for name in [
+                        "session.force_spinning_stop=1",
+                        "session.intra_op.spin_duration_us=25",
+                    ] {
+                        assert_eq!(settings.contains(name), tuned);
+                    }
+                    assert!(!settings.contains("session.disable_prepacking=1"));
+                    for name in [
+                        "session.execution_mode=parallel",
+                        "session.inter_op_num_threads=2",
+                        "session.inter_op.allow_spinning=0",
+                    ] {
+                        assert_eq!(settings.contains(name), tuned && cached);
+                    }
+                    assert_eq!(
+                        settings.contains("session.use_memory_mapped_ort_model=1"),
+                        cached
+                    );
+                    let windows = cfg!(windows) && engine == SherpaNemoTransducer && threads > 1;
+                    assert_eq!(
+                        settings.contains("session.intra_op.spin_duration_us=100"),
+                        windows
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn gigaam_cpu_options_are_scoped_to_the_tested_bundles() {
+        use crate::model::ModelEngine::SherpaNemoCtc;
+        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (id, threads, tuned) in [
+            ("gigaam-v3", 12, apple),
+            ("gigaam-v3", 8, apple),
+            ("gigaam-v4", 9, apple),
+            ("gigaam-v4", 8, apple),
+            ("gigaam-v4", 1, false),
+            ("gigaam-v3", 1, false),
+            ("gigaam-multilingual", 12, false),
+            ("gigaam-multilingual-large", 12, false),
+        ] {
+            for cached in [false, true] {
+                let mut model = common_model_config("tokens.txt".into(), threads);
+                let options = cpu_options(
+                    &mut model.provider,
+                    cached.then_some(SherpaNemoCtc),
+                    if cached {
+                        CpuProfile::cached(SherpaNemoCtc, id, threads)
+                    } else {
+                        CpuProfile::offline(SherpaNemoCtc, id, threads)
+                    },
+                )
+                .unwrap();
+                if !tuned && !cached {
+                    assert!(options.is_none());
+                    assert_eq!(model.provider.as_deref(), Some("cpu"));
+                    continue;
+                }
+                let path = Path::new(
+                    model
+                        .provider
+                        .as_deref()
+                        .unwrap()
+                        .strip_prefix("cpu:")
+                        .unwrap(),
+                );
+                let settings = std::fs::read_to_string(path).unwrap();
+                assert_eq!(
+                    settings.lines().any(|line| line == "EnableMemPattern=0"),
+                    cfg!(windows) && cached && id == "gigaam-v3"
+                );
+                assert_eq!(
+                    settings.contains("session.disable_prepacking=1"),
+                    tuned && id == "gigaam-v3"
+                );
+                for key in [
+                    "session.execution_mode=parallel",
+                    "session.inter_op_num_threads=2",
+                    "session.inter_op.allow_spinning=0",
+                ] {
+                    assert_eq!(
+                        settings
+                            .lines()
+                            .any(|line| line == format!("SessionConfig.{key}")),
+                        tuned && cached && id == "gigaam-v4"
+                    );
+                }
+                for key in [
+                    "session.force_spinning_stop=1",
+                    "session.intra_op.spin_duration_us=25",
+                ] {
+                    assert_eq!(
+                        settings
+                            .lines()
+                            .any(|line| line == format!("SessionConfig.{key}")),
+                        tuned
+                    );
+                }
+                assert_eq!(
+                    settings.contains("session.use_memory_mapped_ort_model=1"),
+                    cached
+                );
+                assert_eq!(
+                    settings.contains("session.use_ort_model_bytes_for_initializers=1"),
+                    cached
+                );
+                assert_eq!(settings.contains("GraphOptimizationLevel=0"), cached);
+                drop(options);
+                assert!(!path.exists());
+            }
+        }
+    }
+
     #[cfg(sotto_sherpa)]
     #[test]
     fn offline_config_preserves_token_file_and_cpu_thread_budget() {
@@ -884,7 +1183,7 @@ mod tests {
             let options = cpu_options(
                 &mut model.provider,
                 cached.then_some(engine),
-                OfflineRecognizer::limit_spinning(engine, threads),
+                CpuProfile::offline(engine, "", threads),
             )
             .unwrap();
             let provider = model.provider.as_deref().unwrap();
@@ -923,7 +1222,7 @@ mod tests {
         use crate::model::ModelEngine::{SherpaQwen3Asr, SherpaStreamingTransducer};
         for engine in [SherpaQwen3Asr, SherpaStreamingTransducer] {
             let mut provider = Some(PROVIDER_CPU.to_string());
-            let options = cpu_options(&mut provider, Some(engine), false)
+            let options = cpu_options(&mut provider, Some(engine), CpuProfile::Default)
                 .unwrap()
                 .unwrap();
             let settings = std::fs::read_to_string(options.path()).unwrap();
@@ -994,6 +1293,7 @@ mod tests {
             false,
             crate::vad::FRAGMENT_SECONDS,
             &[],
+            None,
             || false,
             |fragment| {
                 assert!(fragment.len() <= 25 * 16_000);
@@ -1012,6 +1312,7 @@ mod tests {
             false,
             crate::vad::FRAGMENT_SECONDS,
             &[],
+            None,
             || true,
             |_| {
                 decoded = true;
@@ -1090,6 +1391,47 @@ mod tests {
     }
 
     #[test]
+    fn early_multilingual_uses_only_matching_language_and_range() {
+        let audio = vec![0.0; 31 * 16000];
+        let model = "gigaam-multilingual-v2";
+        let mut early = EarlyFragments::new(model.to_owned()).with_multilingual_hint(Some("ru"));
+        early.prepare(0, &audio, false, || false, |_| Ok("first".into()));
+        let mut calls = 0;
+        for (lang, expected, total) in [
+            (Some("ru"), "first tail", 1),
+            (None, "tail tail", 3),
+            (Some("en"), "tail tail", 5),
+        ] {
+            let result = transcribe_segments(
+                &audio,
+                false,
+                25,
+                early.for_request(model, lang),
+                None,
+                || false,
+                |_| {
+                    calls += 1;
+                    Ok("tail".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(calls, total);
+        }
+        let result = transcribe_segments(
+            &audio[..24 * 16000],
+            false,
+            25,
+            early.for_request(model, Some("ru")),
+            None,
+            || false,
+            |_| Ok("whole".into()),
+        )
+        .unwrap();
+        assert_eq!(result, "whole");
+    }
+
+    #[test]
     fn early_ctc_reuses_only_the_same_cut_and_still_checks_the_seam() {
         let audio = vec![0.0; 31 * 16_000];
         let mut early = EarlyFragments::new("gigaam-v4".into());
@@ -1104,6 +1446,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             prepared,
+            None,
             || false,
             |part| {
                 calls.push(part.len());
@@ -1126,6 +1469,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             prepared,
+            None,
             || false,
             |part| {
                 assert_eq!(part.len(), shorter.len());
@@ -1155,6 +1499,7 @@ mod tests {
             true,
             crate::vad::FRAGMENT_SECONDS,
             early.for_model("gigaam-v4"),
+            None,
             || false,
             |part| {
                 seen += part.len();
@@ -1317,14 +1662,15 @@ impl OnlineRecognizer {
             "parakeet-streaming-en" => model.num_threads == 8,
             _ => false,
         };
+        let profile = CpuProfile::windows(limit_spinning);
         if cached {
             cpu_options(
                 &mut model.provider,
                 Some(crate::model::ModelEngine::SherpaStreamingTransducer),
-                limit_spinning,
+                profile,
             )
         } else {
-            Ok(optional_cpu_options(&mut model.provider, limit_spinning))
+            Ok(optional_cpu_options(&mut model.provider, profile))
         }
     }
 
@@ -1552,8 +1898,14 @@ pub enum SherpaRecognizer {
     Online(OnlineRecognizer),
 }
 
+#[derive(Default)]
+pub(crate) struct PreparedSegments<'a> {
+    pub text: &'a [(std::ops::Range<usize>, String)],
+    pub frames: Option<&'a crate::vad::SpeechFrames>,
+}
+
 impl SherpaRecognizer {
-    /// Bounded path for every offline model except GigaAM: an offline encoder
+    /// Bounded path for every offline model except GigaAM CTC: an offline encoder
     /// sees the whole buffer at once and degrades past short utterances.
     /// Supported language and vocabulary hints belong to a fresh stream, so
     /// changing a dictionary never reloads weights or leaks hints.
@@ -1565,25 +1917,51 @@ impl SherpaRecognizer {
         prompt: Option<&str>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
+        self.finish_segmented(
+            samples,
+            fragment_seconds,
+            PreparedSegments::default(),
+            language,
+            prompt,
+            cancelled,
+        )
+    }
+
+    pub(crate) fn finish_segmented(
+        &mut self,
+        samples: &[f32],
+        fragment_seconds: usize,
+        prepared: PreparedSegments<'_>,
+        language: Option<&str>,
+        prompt: Option<&str>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<String, String> {
         let hotwords = prompt.map(qwen3::bounded_hotwords);
         transcribe_segments(
             samples,
             false,
             fragment_seconds,
-            &[],
+            prepared.text,
+            prepared.frames,
             cancelled,
-            |fragment| match self {
-                Self::Offline(recognizer) => recognizer.transcribe_with_context(
-                    16_000,
-                    fragment,
-                    language,
-                    hotwords.as_deref(),
-                ),
-                Self::Online(_) => {
-                    Err("SHERPA_WRONG_ENGINE: segmentation requires an offline model".into())
-                }
-            },
+            |fragment| self.decode_offline_fragment(fragment, language, hotwords.as_deref()),
         )
+    }
+
+    pub(crate) fn decode_offline_fragment(
+        &mut self,
+        samples: &[f32],
+        language: Option<&str>,
+        hotwords: Option<&str>,
+    ) -> Result<String, String> {
+        match self {
+            Self::Offline(recognizer) => {
+                recognizer.transcribe_with_context(16_000, samples, language, hotwords)
+            }
+            Self::Online(_) => {
+                Err("SHERPA_WRONG_ENGINE: segmentation requires an offline model".into())
+            }
+        }
     }
 
     /// Bounded GigaAM recognition shared by microphone and file transcription.
@@ -1594,20 +1972,21 @@ impl SherpaRecognizer {
         samples: &[f32],
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
-        self.finish_gigaam(samples, &[], cancelled)
+        self.finish_gigaam(samples, PreparedSegments::default(), cancelled)
     }
 
     pub(crate) fn finish_gigaam(
         &mut self,
         samples: &[f32],
-        prepared: &[(std::ops::Range<usize>, String)],
+        prepared: PreparedSegments<'_>,
         cancelled: impl Fn() -> bool,
     ) -> Result<String, String> {
         transcribe_segments(
             samples,
             true,
             crate::vad::FRAGMENT_SECONDS,
-            prepared,
+            prepared.text,
+            prepared.frames,
             cancelled,
             |fragment| self.transcribe(16_000, fragment),
         )
@@ -1728,6 +2107,7 @@ fn transcribe_gigaam_segments(
         true,
         crate::vad::FRAGMENT_SECONDS,
         &[],
+        None,
         cancelled,
         decode,
     )
@@ -1738,6 +2118,7 @@ fn transcribe_segments(
     recover_boundary: bool,
     fragment_seconds: usize,
     prepared: &[(std::ops::Range<usize>, String)],
+    frames: Option<&crate::vad::SpeechFrames>,
     cancelled: impl Fn() -> bool,
     mut decode: impl FnMut(&[f32]) -> Result<String, String>,
 ) -> Result<String, String> {
@@ -1745,8 +2126,9 @@ fn transcribe_segments(
     if cancelled() {
         return Err(cancel_error());
     }
-    let ranges = crate::vad::recognition_segments_unless(samples, fragment_seconds, &cancelled)
-        .ok_or_else(cancel_error)?;
+    let ranges =
+        crate::vad::recognition_segments_unless(samples, fragment_seconds, frames, &cancelled)
+            .ok_or_else(cancel_error)?;
     let mut text = String::new();
     for (index, range) in ranges.into_iter().enumerate() {
         if cancelled() {

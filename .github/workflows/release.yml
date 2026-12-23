@@ -122,6 +122,8 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ matrix.target_dir }}
       CARGO_BUILD_TARGET: ${{ matrix.target_triple }}
+      # The Tauri wrapper prepares the macOS runtime again before bundling.
+      SOTTO_MAC_CPUINFO: "1"
     timeout-minutes: 90
 
     steps:
@@ -403,6 +405,7 @@ jobs:
           version=$(bun -p "require('./desktop/package.json').version")
           image="$RUNNER_TEMP/Sotto_${version}_aarch64.dmg"
           app="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release/bundle/macos/Sotto.app"
+          sh scripts/check-macos-native-libs.sh "$app/Contents/MacOS/Sotto"
           sh scripts/check-macos-native-libs.sh "$app/Contents/Frameworks/libsotto-gigaam-runtime.dylib"
           sh scripts/build-dmg.sh "$app" "$image"
           gh release upload "$RELEASE_TAG" "$image" --clobber

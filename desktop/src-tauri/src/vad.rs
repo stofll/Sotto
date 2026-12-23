@@ -57,6 +57,7 @@ fn is_speech(score: f32) -> bool {
 pub(crate) fn recognition_segments_unless(
     samples: &[f32],
     max_seconds: usize,
+    cached: Option<&SpeechFrames>,
     mut cancelled: impl FnMut() -> bool,
 ) -> Option<Vec<Range<usize>>> {
     if cancelled() {
@@ -65,17 +66,31 @@ pub(crate) fn recognition_segments_unless(
     if samples.len() <= max_seconds * SAMPLE_RATE {
         return Some(std::iter::once(0..samples.len()).collect());
     }
-    let mut detector = FragmentDetector::default();
-    detector.extend(samples, &mut cancelled)?;
-    Some(segment_ranges(samples.len(), &detector.frames, max_seconds))
+    let mut detector;
+    let flags = match cached.and_then(|cache| cache.for_audio(samples)) {
+        Some(flags) => flags,
+        None => {
+            detector = FragmentDetector::default();
+            detector.extend(samples, &mut cancelled)?;
+            &detector.frames
+        }
+    };
+    find_segments(samples, flags, max_seconds, cancelled)
 }
+
+/// Wait beyond the cut to reduce wasted work when trailing silence is trimmed.
+pub(crate) const MULTILINGUAL_GUARD: usize = 2 * SAMPLE_RATE;
 
 // The energy tie-breaker at the right edge reads two more frames.
 pub(crate) const FRAGMENT_WINDOW: usize = FRAGMENT_SECONDS * SAMPLE_RATE + 2 * FRAME;
 
+fn frame_energy(frame: &[f32]) -> f64 {
+    frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64
+}
+
 pub(crate) struct FragmentDetector {
     detector: Box<earshot::Detector>,
-    frames: Vec<(bool, f64)>,
+    frames: Vec<bool>,
 }
 
 impl Default for FragmentDetector {
@@ -95,9 +110,8 @@ impl FragmentDetector {
             if cancelled() {
                 return None;
             }
-            let energy = frame.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / FRAME as f64;
             self.frames
-                .push((is_speech(self.detector.predict_f32(frame)), energy));
+                .push(is_speech(self.detector.predict_f32(frame)));
         }
         (!cancelled()).then_some(())
     }
@@ -107,17 +121,36 @@ impl FragmentDetector {
     pub(crate) fn advance(
         &mut self,
         samples: &[f32],
-        cancelled: impl FnMut() -> bool,
+        mut cancelled: impl FnMut() -> bool,
     ) -> Option<usize> {
         let window = samples.get(..FRAGMENT_WINDOW)?;
-        self.extend(window, cancelled)?;
-        let end = segment_ranges(window.len(), &self.frames, FRAGMENT_SECONDS)[0].end;
+        self.extend(window, &mut cancelled)?;
+        let end = find_segments(window, &self.frames, FRAGMENT_SECONDS, cancelled)?[0].end;
         self.frames.drain(..end / FRAME);
         Some(end)
     }
 }
 
-fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> Vec<Range<usize>> {
+fn find_segments(
+    samples: &[f32],
+    frames: &[bool],
+    max_seconds: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> Option<Vec<Range<usize>>> {
+    let chunks = samples.as_chunks::<FRAME>().0;
+    debug_assert_eq!(chunks.len(), frames.len());
+    let ranges = split_ranges(samples.len(), frames, max_seconds, |index| {
+        (!cancelled()).then(|| frame_energy(&chunks[index]))
+    })?;
+    (!cancelled()).then_some(ranges)
+}
+
+fn split_ranges(
+    length: usize,
+    frames: &[bool],
+    max_seconds: usize,
+    mut energy: impl FnMut(usize) -> Option<f64>,
+) -> Option<Vec<Range<usize>>> {
     const MIN_PAUSE_FRAMES: usize = 16; // 256 ms, leaving room on both sides.
     let max_len = max_seconds * SAMPLE_RATE;
     let (min_len, target_len) = (max_len * 3 / 5, max_len * 4 / 5);
@@ -131,7 +164,7 @@ fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> 
         let mut best_pause = None;
         for (offset, speech) in frames[low..high]
             .iter()
-            .map(|frame| frame.0)
+            .copied()
             .chain(std::iter::once(true))
             .enumerate()
         {
@@ -151,27 +184,36 @@ fn segment_ranges(length: usize, frames: &[(bool, f64)], max_seconds: usize) -> 
         // Continuous speech has no guaranteed word boundary. Choose a quiet
         // 80 ms neighbourhood instead of an arbitrary fixed-time cut; no
         // overlap means stitching cannot delete deliberate word repetitions.
-        let cut_frame = best_pause.unwrap_or_else(|| {
+        let cut_frame = if let Some(midpoint) = best_pause {
+            midpoint
+        } else {
+            // Only a window with no pause needs its energies. Preserve the
+            // original summation order for ties and the two-frame lookahead.
+            let first = low.saturating_sub(2);
+            let stop = (high + 2).min(frames.len());
+            let mut energies = Vec::with_capacity(stop - first);
+            for index in first..stop {
+                energies.push(energy(index)?);
+            }
+            let cost = |i: usize| {
+                energies[i.saturating_sub(2) - first..(i + 3).min(stop) - first]
+                    .iter()
+                    .sum::<f64>()
+            };
             (low..high)
                 .min_by(|&a, &b| {
-                    let energy = |i: usize| {
-                        frames[i.saturating_sub(2)..(i + 3).min(frames.len())]
-                            .iter()
-                            .map(|frame| frame.1)
-                            .sum::<f64>()
-                    };
-                    energy(a)
-                        .total_cmp(&energy(b))
+                    cost(a)
+                        .total_cmp(&cost(b))
                         .then_with(|| a.abs_diff(target).cmp(&b.abs_diff(target)))
                 })
                 .unwrap_or(target)
-        });
+        };
         let end = cut_frame * FRAME;
         ranges.push(start..end);
         start = end;
     }
     ranges.push(start..length);
-    ranges
+    Some(ranges)
 }
 
 pub fn enabled(config: &Value) -> bool {
@@ -227,12 +269,28 @@ impl SpeechTiming {
     }
 }
 
+/// Decisions of the recurrent detector used during trimming. They are valid
+/// only for the same recording with the same starting sample.
+#[derive(Debug)]
+pub struct SpeechFrames {
+    audio: std::sync::Weak<Vec<f32>>,
+    flags: Vec<bool>,
+}
+
+impl SpeechFrames {
+    fn for_audio(&self, samples: &[f32]) -> Option<&[bool]> {
+        let audio = self.audio.upgrade()?;
+        std::ptr::eq(audio.as_slice(), samples).then_some(&self.flags)
+    }
+}
+
 /// A dictation's audio ready for speech recognition.
 pub struct PreparedDictation {
     pub audio: Arc<Vec<f32>>,
     /// Where `audio` starts in the recording: the silence trimmed off its front.
     pub offset: usize,
     pub timing: SpeechTiming,
+    pub frames: Option<SpeechFrames>,
 }
 
 /// Analyze speech and optionally trim its outer bounds.
@@ -252,32 +310,58 @@ pub fn prepare_dictation_unless(
     if cancel_flag.load(Ordering::Acquire) {
         return None;
     }
-    let whole = |audio, timing| PreparedDictation {
-        audio,
-        offset: 0,
-        timing,
-    };
     if !config.is_some_and(enabled) {
         let timing = SpeechTiming::start(&audio, cancel_flag);
-        return Some(whole(audio, timing));
+        return Some(PreparedDictation {
+            audio,
+            offset: 0,
+            timing,
+            frames: None,
+        });
     }
     // One detector pass serves both metrics and trimming. Timing is independent
     // of the trim preference, and never removes internal pauses from STT audio.
-    let analysis = analyze_speech_unless(&audio, || cancel_flag.load(Ordering::Acquire)).ok()?;
+    let mut flags = (audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE)
+        .then(|| Vec::with_capacity(audio.len() / FRAME));
+    let analysis = analyze_with_frames(
+        &audio,
+        || cancel_flag.load(Ordering::Acquire),
+        |speech| {
+            if let Some(flags) = &mut flags {
+                flags.push(speech);
+            }
+        },
+    )
+    .ok()?;
     let timing = SpeechTiming::Ready(analysis.as_ref().map(|value| value.active_seconds));
-    let Some((range, removed)) = trim_decision(audio.len(), analysis.map(|value| value.range))
-    else {
-        return Some(whole(audio, timing));
+    let (audio, offset) = match trim_decision(audio.len(), analysis.map(|value| value.range)) {
+        Some((range, removed)) => {
+            log::info!(
+                "trimmed {removed:.1}s of silence ({:.1}s → {:.1}s)",
+                audio.len() as f32 / SAMPLE_RATE as f32,
+                range.len() as f32 / SAMPLE_RATE as f32
+            );
+            let offset = range.start;
+            (Arc::new(audio[range].to_vec()), offset)
+        }
+        None => (audio, 0),
     };
-    log::info!(
-        "trimmed {removed:.1}s of silence ({:.1}s → {:.1}s)",
-        audio.len() as f32 / SAMPLE_RATE as f32,
-        range.len() as f32 / SAMPLE_RATE as f32
-    );
+    // Trimming the tail leaves complete frames intact. A leading trim changes
+    // the initial detector state, even when it happens to be frame-aligned.
+    let frames = flags
+        .filter(|_| offset == 0 && audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE)
+        .map(|mut flags| {
+            flags.truncate(audio.len() / FRAME);
+            SpeechFrames {
+                audio: Arc::downgrade(&audio),
+                flags,
+            }
+        });
     Some(PreparedDictation {
-        offset: range.start,
-        audio: Arc::new(audio[range].to_vec()),
+        audio,
+        offset,
         timing,
+        frames,
     })
 }
 
@@ -292,7 +376,11 @@ fn trim_decision(audio_len: usize, range: Option<Range<usize>>) -> Option<(Range
 
 /// Only count leading silence that would justify trimming even if there were
 /// no trailing silence. The final pass checks the actual offset again.
-pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Option<usize> {
+pub(crate) fn leading_trim(
+    samples: &[f32],
+    require_stable: bool,
+    cancelled: impl Fn() -> bool,
+) -> Option<usize> {
     let mut detector = earshot::Detector::default_boxed();
     for (index, frame) in samples.chunks_exact(FRAME).enumerate() {
         if cancelled() {
@@ -300,10 +388,13 @@ pub(crate) fn leading_trim(samples: &[f32], cancelled: impl Fn() -> bool) -> Opt
         }
         if is_speech(detector.predict_f32(frame)) {
             let start = speech_range_from_frames(samples.len(), index, index).start;
-            return Some(
-                trim_decision(samples.len(), Some(start..samples.len()))
-                    .map_or(0, |(range, _)| range.start),
-            );
+            let trim = trim_decision(samples.len(), Some(start..samples.len()));
+            // The final offset can still change if trailing silence pushes a
+            // small leading gap over the trimming threshold.
+            if require_stable && start > 0 && trim.is_none() {
+                return None;
+            }
+            return Some(trim.map_or(0, |(range, _)| range.start));
         }
     }
     None
@@ -320,7 +411,15 @@ struct AnalysisCancelled;
 
 fn analyze_speech_unless(
     samples: &[f32],
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<SpeechAnalysis>, AnalysisCancelled> {
+    analyze_with_frames(samples, cancelled, |_| {})
+}
+
+fn analyze_with_frames(
+    samples: &[f32],
     mut cancelled: impl FnMut() -> bool,
+    mut record: impl FnMut(bool),
 ) -> Result<Option<SpeechAnalysis>, AnalysisCancelled> {
     let started = std::time::Instant::now();
     if cancelled() {
@@ -343,7 +442,11 @@ fn analyze_speech_unless(
             was_cancelled = cancelled();
             !was_cancelled
         })
-        .filter_map(|(index, frame)| is_speech(detector.predict_f32(frame)).then_some(index));
+        .filter_map(|(index, frame)| {
+            let speech = is_speech(detector.predict_f32(frame));
+            record(speech);
+            speech.then_some(index)
+        });
     let analysis = analyze_speech_frames(samples.len(), frames);
     if was_cancelled || cancelled() {
         return Err(AnalysisCancelled);
@@ -392,8 +495,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn segment_ranges(length: usize, frames: &[(bool, f64)], limit: usize) -> Vec<Range<usize>> {
+        let speech: Vec<_> = frames.iter().map(|frame| frame.0).collect();
+        split_ranges(length, &speech, limit, |i| Some(frames[i].1)).unwrap()
+    }
+
     fn recognition_segments(samples: &[f32], max_seconds: usize) -> Vec<Range<usize>> {
-        recognition_segments_unless(samples, max_seconds, || false).unwrap()
+        recognition_segments_unless(samples, max_seconds, None, || false).unwrap()
     }
 
     fn analyze_speech(samples: &[f32]) -> Option<SpeechAnalysis> {
@@ -402,6 +510,62 @@ mod tests {
 
     fn prepare_dictation(config: Option<&Value>, audio: Arc<Vec<f32>>) -> PreparedDictation {
         prepare_dictation_unless(config, audio, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+
+    #[test]
+    fn only_long_unshifted_audio_can_reuse_speech_frames() {
+        let config = json!({});
+        let long = Arc::new(vec![0.0; FRAGMENT_SECONDS * SAMPLE_RATE + 37]);
+        let prepared = prepare_dictation(Some(&config), Arc::clone(&long));
+        let cached = prepared.frames.as_ref().unwrap();
+        assert_eq!(cached.for_audio(&long).unwrap().len(), long.len() / FRAME);
+        assert!(cached.for_audio(&long[1..]).is_none());
+        assert!(cached.for_audio(&long.to_vec()).is_none());
+        let segments = recognition_segments_unless(&long, FRAGMENT_SECONDS, Some(cached), || false);
+        assert_eq!(
+            segments.unwrap(),
+            recognition_segments(&long, FRAGMENT_SECONDS)
+        );
+        let mut calls = 0;
+        assert!(
+            recognition_segments_unless(&long, FRAGMENT_SECONDS, Some(cached), || {
+                calls += 1;
+                calls == 2
+            })
+            .is_none()
+        );
+        assert_eq!(calls, 2);
+        let short = Arc::new(silence(FRAGMENT_SECONDS as f32));
+        assert!(prepare_dictation(Some(&config), short).frames.is_none());
+        let untrimmed = prepare_dictation(Some(&json!({"trim_silence": false})), long);
+        assert!(untrimmed.frames.is_none());
+        untrimmed.timing.resolve();
+    }
+
+    #[test]
+    fn short_leading_gap_can_still_be_trimmed_when_the_tail_is_unknown() {
+        let mut audio = silence(0.8);
+        audio.extend(tone(2.0));
+        assert_eq!(leading_trim(&audio, false, || false), Some(0));
+        assert_eq!(leading_trim(&audio, true, || false), None);
+        let mut stable = silence(2.0);
+        stable.extend(tone(2.0));
+        let offset = leading_trim(&stable, true, || false).unwrap();
+        assert!(offset > 0);
+        assert_eq!(Some(offset), leading_trim(&stable, false, || false));
+    }
+
+    #[test]
+    fn leading_silence_invalidates_the_detector_history() {
+        let mut samples = silence(2.0);
+        for _ in 0..15 {
+            samples.extend(tone(1.0));
+            samples.extend(silence(1.0));
+        }
+        let trimmed = prepare_dictation(Some(&json!({})), Arc::new(samples));
+        assert!(trimmed.offset > 0);
+        assert!(trimmed.audio.len() > FRAGMENT_SECONDS * SAMPLE_RATE);
+        assert!(trimmed.frames.is_none());
     }
 
     #[test]
@@ -441,9 +605,26 @@ mod tests {
         audio.extend(tone(2.0));
         audio.extend([0.5; FRAME]);
         detector.extend(&audio, || false).unwrap();
-        assert_eq!(detector.frames[0], (false, 0.0));
-        assert!(detector.frames.iter().any(|frame| frame.0));
-        assert_eq!(detector.frames.last().unwrap().1, 0.25);
+        assert!(!detector.frames[0]);
+        assert!(detector.frames.contains(&true));
+        assert_eq!(frame_energy(&audio[..FRAME]), 0.0);
+        assert_eq!(frame_energy(&audio[audio.len() - FRAME..]), 0.25);
+    }
+
+    #[test]
+    fn energy_is_only_requested_within_uninterrupted_speech_and_can_be_cancelled() {
+        let length = 300 * FRAME;
+        let mut flags = vec![false; 300];
+        let cuts = split_ranges(length, &flags, 4, |_| panic!("unexpected energy read")).unwrap();
+        assert_eq!(cuts, [0..200 * FRAME, 200 * FRAME..length]);
+        flags.fill(true);
+        let mut visited = Vec::new();
+        let aborted = split_ranges(length, &flags, 4, |i| {
+            visited.push(i);
+            (i < 152).then_some(0.0)
+        });
+        assert!(aborted.is_none());
+        assert_eq!(visited, [148, 149, 150, 151, 152]);
     }
 
     #[test]
@@ -473,7 +654,7 @@ mod tests {
     fn a_clip_at_the_limit_skips_detection_and_keeps_every_sample() {
         let samples = vec![0.0; 4 * SAMPLE_RATE];
         let mut checks = 0;
-        let ranges = recognition_segments_unless(&samples, 4, || {
+        let ranges = recognition_segments_unless(&samples, 4, None, || {
             checks += 1;
             checks > 1
         })
@@ -629,7 +810,7 @@ mod tests {
     fn cancellation_during_longform_analysis_returns_no_partial_segments() {
         let audio = tone(26.0);
         let mut checks = 0;
-        let ranges = recognition_segments_unless(&audio, FRAGMENT_SECONDS, || {
+        let ranges = recognition_segments_unless(&audio, FRAGMENT_SECONDS, None, || {
             checks += 1;
             checks == 12
         });
@@ -637,7 +818,8 @@ mod tests {
         assert_eq!(checks, 12);
         for length in [0, 1, SAMPLE_RATE] {
             assert!(
-                recognition_segments_unless(&audio[..length], FRAGMENT_SECONDS, || true).is_none()
+                recognition_segments_unless(&audio[..length], FRAGMENT_SECONDS, None, || true)
+                    .is_none()
             );
         }
     }

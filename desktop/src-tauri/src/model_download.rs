@@ -1117,6 +1117,10 @@ pub(crate) async fn download_model(
                 return Err(format!("download: {error}"));
             }
         };
+        // A cache is derived only after a new, verified bundle was published.
+        // Re-selecting an installed model must respect a previous cache removal.
+        #[cfg(sotto_sherpa)]
+        crate::model_cache::after_download(&app, entry);
         return Ok(Some(DownloadOutcomeInfo {
             model_id: entry.public_id.to_string(),
             path: outcome.path.to_string_lossy().into_owned(),

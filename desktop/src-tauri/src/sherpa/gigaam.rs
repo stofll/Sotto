@@ -12,6 +12,8 @@ use libloading::Library;
 use super::{check_threads, path_string, LANG_AUTO};
 use crate::model::{ArtifactRole, BundleFiles};
 
+pub(crate) mod compact;
+
 type Create = unsafe extern "C" fn(
     *const c_char,
     *const c_char,
@@ -220,6 +222,10 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 fn built_runtime_exports_the_recognizer_api() {
     let library = load_library().unwrap();
     unsafe {
+        #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+        library
+            .get::<compact::Export>(b"SottoExportCompact\0")
+            .unwrap();
         library.get::<ExportOrt>(b"SottoExportOrt\0").unwrap();
         library.get::<Create>(b"SottoGigaamCreate\0").unwrap();
         library.get::<Decode>(b"SottoGigaamDecode\0").unwrap();

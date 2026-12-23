@@ -40,6 +40,19 @@ function(sotto_pair_cpu_rows)
             "${signature}\n${guard}\n#include \"${native}/${dot}.inc\"\n#endif"
             source "${source}")
         if(unit STREQUAL "ggml-cpu")
+            # The scratch tile has two columns with a stride of 16 floats.
+            # Keep the existing dispatcher for partial rows and odd extents.
+            set(inner "                    vec_dot(ne00, &tmp[ir0 - iir0], (num_rows_per_vec_dot > 1 ? 16 : 0),")
+            string(REPLACE "${inner}" "${guard}
+                    if (type == GGML_TYPE_Q8_0 && num_rows_per_vec_dot == 2 &&
+                         ir0 + 4 <= MIN(iir0 + blck_0, ir0_end)) {
+                        vec_dot(ne00, &tmp[ir0 - iir0], 16, src0_row + ir0 * nb01, nb01,
+                                src1_col, src1_col_stride, 4);
+                        ir0 += 2;  // The loop increment accounts for the other pair.
+                        continue;
+                    }
+#endif
+${inner}" source "${source}")
             # Leave ggml's existing odd-size and partial-tile checks in place.
             set(dispatch "        int64_t num_rows_per_vec_dot = vec_dot_num_rows;")
             string(REPLACE "${dispatch}" "${dispatch}\n${guard}

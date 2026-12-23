@@ -52,6 +52,12 @@ Offline Sherpa models decode long recordings in consecutive fragments; Whisper w
 
 File transcription therefore runs on every catalog model.
 
+On Apple Silicon with at least fourteen available CPU threads, GigaAM v3 and GigaAM Multilingual v2 use twelve threads and GigaAM v4 uses nine. Parakeet TDT v3 and Ultra use thirteen threads with at least fifteen available. Other configurations keep the usual eight-thread ceiling. GigaAM v3 and v4 limit active waiting between operations. Version 3 also avoids copying weights into a second packed layout. Version 4 retains convolution packing because disabling it can change the transcript.
+
+Parakeet TDT v3 and Ultra on Apple Silicon use the same limit on active waiting. With a prepared graph they also use the parallel execution plan for faster loading. This trades some throughput for a shorter delay before the first result.
+
+On Apple Silicon, the Multilingual v2 encoder and decoder share one CPU pool with active waiting disabled. The encoder uses the parallel execution plan to reduce startup time, with one inter-operator thread to avoid a second worker waiting for the result.
+
 On Windows, Sotto limits how long idle CPU workers compete with active workers when recognition alternates between neural networks. This applies to multithreaded offline Parakeet, Nemotron with four or eight workers, and Moonshine, streaming Parakeet and streaming Zipformer small with eight workers. Other worker counts retain the default scheduling where measurements were inconclusive.
 
 Sherpa reads this setting from a temporary file during model loading. Sotto removes the file once the recognizer opens. It contains only runtime settings, and the optional model cache is independent of this setting.
@@ -116,17 +122,29 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 ## Optional faster loading
 
-On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed Sherpa model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model.
+On Windows x64 and Apple Silicon Macs, Sotto automatically prepares a compact cache after downloading GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra. The optimized graph references weights in the original model and adds about 0.65–2.04 MiB on disk. No extra download is needed. You can use the original model while preparation runs or if preparation fails.
 
-All 17 Sherpa bundles support this option, including GigaAM Multilingual v2, Nemotron and both Zipformer models. Whisper uses a different model format and has no ONNX graph to prepare.
+On Windows, these five models use either a verified compact graph or the original model. Sotto compares the exact, nonempty transcripts from both using the same locally synthesized test signal. The test uses no microphone or saved recordings. Older full-size ORT files are ignored during migration and removed after successful publication.
+
+After the initial model load or startup check, Sotto also checks every installed model in this group, including inactive models. It automatically prepares missing compact caches and replaces full-size or damaged caches in the background. No confirmation is needed. A verified compact cache is reused without rewriting the files.
+
+Sotto verifies the original weights, checks the compact graph and runs a test transcription before switching the cache index. It then removes the old full-size file. If preparation fails before publication, the previous files remain in place. Transient failures are retried on the next launch. An incompatible cache falls back to the original model.
+
+On Windows, a mismatched graph digest or transcript stops automatic retries for that model and device profile. A change to the model, runtime, graph recipe or app version allows another check. Manual preparation and reinstalling the model also allow a retry.
+
+Cancelling preparation or manually removing the cache disables automatic preparation for that installation. You can prepare it again from the model menu or download the model again.
+
+On Windows x64, macOS arm64 and Linux x86_64 (glibc), you can prepare or retry a cache manually for any of the 17 Sherpa bundles. Open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Other models and platforms still require manual preparation. Whisper has no ONNX graph to prepare.
 
 Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
 
 Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
 
-The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
+Outside the compact configuration, the cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
+
+While the engine opens a Sherpa model, deleting that model can return a busy error. Retry when loading finishes. This also applies when Sotto opens the original files after rejecting a cache.
 
 Sotto checks the original bundle and the cached graph before use. A missing, incompatible or damaged cache falls back to the original. If the card says **Outdated cache**, remove it and prepare a new one. An app update or moving a portable installation to a different machine can require a new cache. Caching does not bypass a failed verification of the original model.
 
@@ -149,6 +167,8 @@ Local and hybrid mode load the selected downloaded model on startup, while cloud
 An explicit local load request after the mode switch cancels that deferred release once the requested files pass the initial availability check. If subsequent verification fails before replacing the resident model, the previous model can stay in memory, subject to the normal idle setting. Returning to local or hybrid mode also synchronizes a retained Whisper model with the current compute-device setting.
 
 The default idle limit is five minutes. Setting it to zero disables idle unloading, while a later switch to cloud still releases unused local weights. The next local dictation restores the model in parallel with capture. A local file job uses its initial configuration for restoration, so changing mode while the file is being decoded does not prevent its local model from being restored.
+
+On Apple Silicon, automatic Sherpa startup queues its verification on the recognition thread. The engine can skip a duplicate load if dictation already brought the same model into memory. For a prepared cache it checks the original files and the graph concurrently, then rechecks the selected model and mode before opening it. Explicit selection and device changes still validate the original bundle before entering the queue.
 
 For an unloaded Sherpa model, Sotto can start verifying the original files and any prepared cache while the microphone opens. The recognizer is created only after capture succeeds. If the device takes too long to open or the engine queue is full, Sotto falls back to the usual restore after capture starts. This can repeat verification on a slow device. Whisper starts restoring after the microphone opens.
 
@@ -181,6 +201,8 @@ The `sherpa-onnx` 1.13.8 crate — the Rust API maintained in the Sherpa-ONNX re
 Its build script downloads the archive for the target platform unless `SHERPA_ONNX_LIB_DIR` points at one already on disk, and it does not verify what it downloads. The repository's Cargo configuration deliberately sets the variable to a file path by default; the build script rejects it before any download.
 
 CI and the `bun run tauri dev/build` commands run `scripts/fetch-sherpa-runtime.ps1` (or the `.sh` twin on macOS arm64 and Linux x86_64) before building. The fetch script checks the archive against the SHA-256 pinned in `scripts/sherpa-runtime.lock` and supplies `SHERPA_ONNX_LIB_DIR` to Cargo. A local build for another native target needs its own reviewed archive entry first.
+
+On Apple Silicon, macOS release and CI builds use the static ONNX Runtime 1.28.2 archive already selected by the GigaAM adapter. Its CPU detection enables the UDOT kernel on supported hardware. The separate archive and extracted library are verified against `scripts/native-components.json` before use. This affects the main Sherpa backend across models. Local builds use the standard Sherpa archive by default. Set `SOTTO_MAC_CPUINFO=1` for both runtime preparation and the Tauri build to match the release.
 
 On Linux the fetch script also checks both extracted libraries against [their SHA-256 values](../scripts/linux-runtime.sha256) and restores a damaged cache from the verified archive. Development binaries load private copies under `sotto-runtime` so rebuilding the dependency cannot truncate a library already in use.
 

@@ -30,8 +30,8 @@
   "workspaces": ["."],
   "overrides": {
     "astro@7.4.7>vite": "8.3.7",
-    "css-select@6.0.0>css-what": "8.1.0",
     "semver": "7.8.6",
+    "svgo@4.1.0>css-select": "7.0.0",
     "svgo@4.1.0>css-what": "8.1.0"
   }
 }

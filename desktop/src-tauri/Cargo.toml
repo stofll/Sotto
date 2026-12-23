@@ -70,6 +70,10 @@ spellbook = "=0.4.2"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt"] }
 
+# sha2 0.10 gates ARM SHA-256 instructions behind the asm feature.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 # Windows uses shared Sherpa libraries packaged by the NSIS hook. `shared`
