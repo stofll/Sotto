@@ -244,6 +244,8 @@ jobs:
 
       - name: Download and verify the sherpa native runtime (macOS)
         if: runner.os == 'macOS'
+        env:
+          SOTTO_MAC_CPUINFO: "1"
         run: sh scripts/fetch-sherpa-runtime.sh osx-arm64-static
 
       # `tauri.windows.conf.json` declares `.tauri-native/windows/x64/*.dll`

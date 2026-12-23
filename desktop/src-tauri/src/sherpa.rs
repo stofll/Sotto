@@ -290,7 +290,7 @@ fn cpu_options(
             .write_all(b"SessionConfig.session.intra_op.spin_duration_us=100\n")
             .map_err(|e| e.to_string())?,
         CpuProfile::GigaamV3 | CpuProfile::GigaamV4 | CpuProfile::Parakeet => {
-            if cached.is_some() && profile == CpuProfile::Parakeet {
+            if cached.is_some() && matches!(profile, CpuProfile::GigaamV4 | CpuProfile::Parakeet) {
                 // Skips the sequential buffer search. A per-session inter-op
                 // pool of one would silently revert to the sequential planner.
                 options
@@ -1090,6 +1090,18 @@ mod tests {
                     settings.contains("session.disable_prepacking=1"),
                     tuned && id == "gigaam-v3"
                 );
+                for key in [
+                    "session.execution_mode=parallel",
+                    "session.inter_op_num_threads=2",
+                    "session.inter_op.allow_spinning=0",
+                ] {
+                    assert_eq!(
+                        settings
+                            .lines()
+                            .any(|line| line == format!("SessionConfig.{key}")),
+                        tuned && cached && id == "gigaam-v4"
+                    );
+                }
                 for key in [
                     "session.force_spinning_stop=1",
                     "session.intra_op.spin_duration_us=25",
