@@ -210,6 +210,7 @@ fn thread_budget(id: &str, available: usize) -> i32 {
 enum CpuProfile {
     Default,
     ShortWait,
+    WindowsGigaamV3,
     GigaamV3,
     GigaamV4,
     Parakeet,
@@ -223,6 +224,14 @@ impl CpuProfile {
         } else {
             Self::Default
         }
+    }
+
+    fn cached(engine: crate::model::ModelEngine, id: &str, threads: i32) -> Self {
+        if cfg!(windows) && engine == crate::model::ModelEngine::SherpaNemoCtc && id == "gigaam-v3"
+        {
+            return Self::WindowsGigaamV3;
+        }
+        Self::offline(engine, id, threads)
     }
 
     fn offline(engine: crate::model::ModelEngine, id: &str, threads: i32) -> Self {
@@ -286,6 +295,11 @@ fn cpu_options(
     }
     match profile {
         CpuProfile::Default => (),
+        // Replaying the compact v3 memory pattern retains an extra arena
+        // allocation on the second long decode. Keep the CPU arena itself.
+        CpuProfile::WindowsGigaamV3 => options
+            .write_all(b"EnableMemPattern=0\n")
+            .map_err(|e| e.to_string())?,
         CpuProfile::ShortWait => options
             .write_all(b"SessionConfig.session.intra_op.spin_duration_us=100\n")
             .map_err(|e| e.to_string())?,
@@ -381,7 +395,7 @@ impl OfflineRecognizer {
         let _options = cpu_options(
             &mut model.provider,
             Some(engine),
-            CpuProfile::offline(engine, files.public_id, threads),
+            CpuProfile::cached(engine, files.public_id, threads),
         )?;
         Self::create(model, features)
     }
@@ -1069,7 +1083,11 @@ mod tests {
                 let options = cpu_options(
                     &mut model.provider,
                     cached.then_some(SherpaNemoCtc),
-                    CpuProfile::offline(SherpaNemoCtc, id, threads),
+                    if cached {
+                        CpuProfile::cached(SherpaNemoCtc, id, threads)
+                    } else {
+                        CpuProfile::offline(SherpaNemoCtc, id, threads)
+                    },
                 )
                 .unwrap();
                 if !tuned && !cached {
@@ -1086,6 +1104,10 @@ mod tests {
                         .unwrap(),
                 );
                 let settings = std::fs::read_to_string(path).unwrap();
+                assert_eq!(
+                    settings.lines().any(|line| line == "EnableMemPattern=0"),
+                    cfg!(windows) && cached && id == "gigaam-v3"
+                );
                 assert_eq!(
                     settings.contains("session.disable_prepacking=1"),
                     tuned && id == "gigaam-v3"

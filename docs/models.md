@@ -122,13 +122,15 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 ## Optional faster loading
 
-On Apple Silicon Macs, Sotto automatically prepares a compact cache after downloading GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra. The optimized graph references weights in the original model and adds about 0.65–2.04 MiB on disk. No extra download is needed. You can use the original model while preparation runs or if preparation fails.
+On Windows x64 and Apple Silicon Macs, Sotto automatically prepares a compact cache after downloading GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra. The optimized graph references weights in the original model and adds about 0.65–2.04 MiB on disk. No extra download is needed. You can use the original model while preparation runs or if preparation fails.
 
-On Windows x64, automatic compact preparation is enabled for Parakeet TDT v3, Parakeet Ultra, GigaAM v4 and GigaAM Multilingual v2 on the AMD Ryzen 7 5800X with all 16 logical processors available. The graph adds about 0.83–2.04 MiB. Other Windows processors and GigaAM v3 retain manual ORT preparation. Moving a portable installation to an unsupported CPU leaves the original model usable.
+On Windows, these five models use either a verified compact graph or the original model. Sotto compares the exact, nonempty transcripts from both using the same locally synthesized test signal. The test uses no microphone or saved recordings. Older full-size ORT files are ignored during migration and removed after successful publication.
 
 After the initial model load or startup check, Sotto also checks every installed model in this group, including inactive models. It automatically prepares missing compact caches and replaces full-size or damaged caches in the background. No confirmation is needed. A verified compact cache is reused without rewriting the files.
 
-Sotto verifies the original weights, checks the compact graph and runs a test transcription before switching the cache index. It then removes the old full-size file. If preparation fails before publication, the previous cache remains in place and Sotto tries again on the next launch. An incompatible cache falls back to the original model.
+Sotto verifies the original weights, checks the compact graph and runs a test transcription before switching the cache index. It then removes the old full-size file. If preparation fails before publication, the previous files remain in place. Transient failures are retried on the next launch. An incompatible cache falls back to the original model.
+
+On Windows, a mismatched graph digest or transcript stops automatic retries for that model and device profile. A change to the model, runtime, graph recipe or app version allows another check. Manual preparation and reinstalling the model also allow a retry.
 
 Cancelling preparation or manually removing the cache disables automatic preparation for that installation. You can prepare it again from the model menu or download the model again.
 

@@ -17,17 +17,10 @@ pub(crate) struct Compact {
     matrices: usize,
 }
 
-#[cfg(windows)]
-fn qualified_cpu(brand: &str, process_mask: usize, system_mask: usize) -> bool {
-    process_mask == system_mask
-        && process_mask.count_ones() == 16
-        && brand.trim() == "AMD Ryzen 7 5800X 8-Core Processor"
-}
-
 // Windows exports keep the original constant inputs. Expanding the Apple
 // matrix inputs would also change prepacking and needs separate validation.
 #[cfg(windows)]
-pub(crate) fn windows_recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
+pub(crate) fn recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
     let (bytes, digest) = match source.sha256 {
         // parakeet-tdt-v3
         "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247" => (
@@ -38,6 +31,11 @@ pub(crate) fn windows_recipe(source: &BundleArtifactManifestEntry) -> Option<Com
         "181382735a719c75076d13658dc4418de4b566aef39935ca0f8f55da16928f4e" => (
             892_349,
             "7e03de8f74ca1aa5c67fa3044413f708b2a5208cc0525d21e4cc1bdd251e8551",
+        ),
+        // gigaam-v3
+        "d5fea8df94263c285e54b21e5774b707c707192d3bdbeffd7b1eb07fb6743b35" => (
+            685_246,
+            "3c1ead0836c09ccf5c172a70c018ed58b66618e63f46ad5c1cdd978ddd87d488",
         ),
         // gigaam-v4
         "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462" => (
@@ -58,30 +56,35 @@ pub(crate) fn windows_recipe(source: &BundleArtifactManifestEntry) -> Option<Com
     })
 }
 
+// Two voiced syllables with varying pitch and formants exercise the decoder
+// without recording audio or shipping a recording. Compare on the same host.
 #[cfg(windows)]
-pub(crate) fn recipe(source: &BundleArtifactManifestEntry) -> Option<Compact> {
-    static QUALIFIED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let candidate = windows_recipe(source)?;
-    let supported = QUALIFIED.get_or_init(|| {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
-
-        // available_parallelism can report all logical CPUs under a restricted affinity mask.
-        let (mut process_mask, mut system_mask) = (0, 0);
-        // SAFETY: the current process pseudo-handle is valid and both outputs are writable.
-        if unsafe {
-            GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask)
-        } == 0
-        {
-            return false;
-        }
-        let mut system = sysinfo::System::new();
-        system.refresh_cpu_all();
-        system.cpus().first().is_some_and(|cpu| {
-            qualified_cpu(cpu.brand(), process_mask, system_mask)
-                && std::thread::available_parallelism().is_ok_and(|n| n.get() == 16)
+pub(crate) fn probe_samples() -> Vec<f32> {
+    let band = |x: f64| (-x.powi(2)).exp();
+    let harmonics: Vec<_> = (1..=25)
+        .map(|h| {
+            let hz = f64::from(h) * 130.0;
+            let nasal = 0.25 * band((hz - 270.0) / 100.0);
+            let vowel = band((hz - 750.0) / 120.0)
+                + 0.55 * band((hz - 1250.0) / 125.0)
+                + 0.25 * band((hz - 2500.0) / 180.0);
+            (f64::from(h), nasal, vowel)
         })
-    });
-    supported.then_some(candidate)
+        .collect();
+    (0..16000)
+        .map(|i| {
+            let t = f64::from(i) / 16000.0;
+            let u = t % 0.4;
+            let mix = ((u - 0.09) * 20.0).min((0.39 - u) * 14.0).clamp(0.0, 1.0);
+            let phase = std::f64::consts::TAU * (130.0 * t - 15.0 * t * t);
+            let signal: f64 = harmonics
+                .iter()
+                .map(|(h, nasal, vowel)| (h * phase).sin() * ((1.0 - mix) * nasal + mix * vowel))
+                .sum();
+            let envelope = (t * 20.0).min((0.8 - t) * 15.0).clamp(0.0, 1.0);
+            f32::from((5000.0 * signal * envelope) as i16) / 32768.0
+        })
+        .collect()
 }
 
 #[cfg(not(windows))]
@@ -296,22 +299,6 @@ impl Compact {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_qualification_excludes_other_processors_and_reduced_thread_counts() {
-        let brand = "AMD Ryzen 7 5800X 8-Core Processor";
-        assert!(qualified_cpu(brand, 0xffff, 0xffff));
-        assert!(!qualified_cpu(brand, 0x55, 0xffff));
-        assert!(!qualified_cpu(brand, 0xf, 0xf));
-        assert!(!qualified_cpu(brand, 0, 0));
-        assert!(!qualified_cpu(
-            "AMD Ryzen 7 5800X3D 8-Core Processor",
-            0xffff,
-            0xffff
-        ));
-        assert!(!qualified_cpu("", 0xffff, 0xffff));
-    }
 
     #[test]
     fn matrix_inputs_keep_original_weight_offsets_and_reject_incomplete_shapes() {

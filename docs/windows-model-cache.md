@@ -1,6 +1,6 @@
 # Windows model cache verification
 
-Use this procedure to evaluate changes to the Windows x64 CPU path in a single cross-platform PR. See [model behavior](models.md), [native setup](development.md), [testing](testing.md) and [benchmarks](benchmarks.md). Windows x64 uses compact graphs only for the processor and model combinations listed in [Models](models.md). All other Windows configurations retain manual ORT preparation. Use the following checks before extending the list.
+Use this procedure to evaluate changes to the Windows x64 CPU path in a single cross-platform PR. See [model behavior](models.md), [native setup](development.md), [testing](testing.md) and [benchmarks](benchmarks.md). Windows x64 checks compact graphs locally for the five bundles listed in [Models](models.md). Other bundles retain manual ORT preparation. Use the following checks before extending the list.
 
 ## Establish a baseline
 
@@ -52,16 +52,17 @@ Each `RESTORE` row contains model ID, threads, pair number, cache enabled, load 
 
 ## Automatic upgrade matrix
 
-Run these checks on each qualified Windows configuration. Verify that other configurations retain the manual ORT controls. Use the same scenarios on macOS as a reference. Use disposable profiles in a VM or independent portable installations. An isolated model directory alone does not isolate settings. Keep the data and model paths unchanged between restarts of each case.
+Run these checks on Windows x64, including a process with restricted CPU affinity. Verify that the remaining bundles retain the manual ORT controls. Use the same scenarios on macOS as a reference. Use disposable profiles in a VM or independent portable installations. An isolated model directory alone does not isolate settings. Keep the data and model paths unchanged between restarts of each case.
 
 | Initial installation | Action | Evidence to collect |
 |---|---|---|
 | Fresh download | Download through the catalog and separately through onboarding | No migration question. Original usable immediately, compact graph prepared automatically. Restart and confirm a successful cached context. |
-| All five models installed | Mix full-size, absent and ready compact caches. Leave GigaAM v3 on its manual Windows path. Select one model, then launch without opening the catalog. | Initial model load completes first. Background preparation covers inactive models too, one at a time, without prompts or downloads. Compare original weight hashes before and after. |
-| Valid full-size ORT | Start with the old file mapped by the recognizer | Verify original weights, compact file digest, successful native probe and index switch before cleanup. Test Windows file locks, defer removal until unload if necessary and check cleanup at next launch. |
+| All five models installed | Mix full-size, absent and ready compact caches. Select one model, then launch without opening the catalog. | Initial model load completes first. Background preparation covers inactive models too, one at a time, without prompts or downloads. Compare original weight hashes before and after. |
+| Valid full-size ORT | Start with a valid old index and graph | Confirm Windows loads the original model during migration. Verify original weights, compact file digest, matching nonempty probe results and index switch before cleanup. Test Windows file locks, defer removal until unload if necessary and check cleanup at next launch. |
 | Stale full-size ORT | Upgrade the app and start it twice | First load can use original weights. Reject the old incompatible index. Check the compact graph on restart. |
 | Ready compact caches | Record file identities, timestamps and hashes, then relaunch with each model selected | No export, rewrite or prompt. Confirm cached startup, idle restore and unchanged text. |
 | Damaged compact graph | Change bytes without changing length on an inactive test model | Startup detects invalid content and repairs it. Verify digest and subsequent cache hit. Corrupt source weights must fail verification. |
+| Incompatible output | Reject a different graph digest, an empty probe or a changed transcript | Preserve the original and skip automatic retries for this profile on restart. Check manual retry, updated profile and reinstallation. |
 | Failed migration | Exhaust disk space, lock publication or interrupt the process in separate runs | Old cache and index survive pre-commit failures. Check recovery on both sides of index publication, continued processing of other models and retry after restart. |
 | User cancellation or removal | Cancel or remove, restart, select again, then reinstall | No new cache after explicit removal or cancellation. Manual preparation and a fresh download can enable caching again. |
 

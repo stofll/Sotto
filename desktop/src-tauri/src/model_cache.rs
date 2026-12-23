@@ -182,6 +182,9 @@ mod native {
     const GRAPH_NAME: &str = ".sotto-cache.ort";
     const STAGING_NAME: &str = ".sotto-cache.pending.ort";
 
+    #[cfg(windows)]
+    const COMPACT_VERSION: &str = "onnx-external-probed-v2";
+    #[cfg(not(windows))]
     const COMPACT_VERSION: &str = "onnx-external-v1";
     const COMPACT_NAME: &str = ".sotto-cache.onnx";
     const COMPACT_STAGING: &str = ".sotto-cache.pending.onnx";
@@ -189,14 +192,10 @@ mod native {
     pub(crate) fn is_cache_file(entry: &Entry, name: &str) -> bool {
         match name {
             GRAPH_NAME | STAGING_NAME => cache_role(entry).is_some(),
-            COMPACT_NAME | COMPACT_STAGING => entry.artifacts.iter().any(|file| {
-                // A portable installation can move to an unqualified CPU.
-                #[cfg(windows)]
-                let recipe = sherpa::compact::windows_recipe(file);
-                #[cfg(not(windows))]
-                let recipe = sherpa::compact::recipe(file);
-                recipe.is_some()
-            }),
+            COMPACT_NAME | COMPACT_STAGING => entry
+                .artifacts
+                .iter()
+                .any(|file| sherpa::compact::recipe(file).is_some()),
             _ => false,
         }
     }
@@ -317,9 +316,24 @@ mod native {
             let index = data
                 .join("model-cache")
                 .join(format!("{}-{root:x}.json", entry.public_id));
-            // The atomic index replacement commits a migration. If the process
-            // exited between publishing the two files, keep the old graph.
-            let compact = sherpa::compact::recipe(source).filter(|_| {
+            // On Windows a legacy ORT file survives until publication, but never
+            // supplies the recognizer for a compact-only model.
+            let compact = sherpa::compact::recipe(source);
+            #[cfg(windows)]
+            if compact.is_none()
+                && matches!(
+                    entry.public_id,
+                    "gigaam-v3"
+                        | "gigaam-v4"
+                        | "gigaam-multilingual-v2"
+                        | "parakeet-tdt-v3"
+                        | "parakeet-ultra"
+                )
+            {
+                return Err("CACHE_UNSUPPORTED".into());
+            }
+            #[cfg(not(windows))]
+            let compact = compact.filter(|_| {
                 dir.join(GRAPH_NAME).symlink_metadata().is_err()
                     || (dir.join(COMPACT_NAME).symlink_metadata().is_ok()
                         && Self::stored_index(&index).is_some_and(|i| i.version == COMPACT_VERSION))
@@ -411,7 +425,46 @@ mod native {
         fn clear_opt_out(&self) {
             if sherpa::compact::recipe(self.source).is_some() {
                 let _ = fs::remove_file(self.opt_out());
+                #[cfg(windows)]
+                let _ = fs::remove_file(self.index.with_extension("incompatible"));
             }
+        }
+
+        // A failed probe suppresses only automatic retries for this exact
+        // profile. The marker cannot authorize a graph or replace a valid index.
+        #[cfg(windows)]
+        fn probe_key(&self) -> Option<Vec<u8>> {
+            let id = self.entry.public_id;
+            serde_json::to_vec(&(
+                Profile::new(id, "cpu"),
+                self.compact?.digest,
+                self.version(),
+                env!("CARGO_PKG_VERSION"),
+                sherpa::inference_threads(id),
+            ))
+            .ok()
+        }
+
+        #[cfg(windows)]
+        fn incompatible(&self) -> bool {
+            let path = self.index.with_extension("incompatible");
+            path.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 4096)
+                && self
+                    .probe_key()
+                    .is_some_and(|key| fs::read(path).is_ok_and(|saved| saved == key))
+        }
+
+        #[cfg(windows)]
+        fn remember_incompatible(&self) -> std::io::Result<()> {
+            let (Some(dir), Some(key)) = (self.index.parent(), self.probe_key()) else {
+                return Ok(());
+            };
+            fs::create_dir_all(dir)?;
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            temp.write_all(&key)?;
+            temp.persist(self.index.with_extension("incompatible"))?;
+            Ok(())
         }
 
         fn has_interrupted_export(&self, preparation_id: Option<u32>) -> bool {
@@ -554,19 +607,40 @@ mod native {
                 recipe.export(self.source, input, &staged)?;
                 // Check the pinned references before even probing the native loader.
                 if model::file_digest(&staged)? != recipe.digest {
-                    return Err("CACHE_EXPORT".into());
+                    job.check_cancelled()?;
+                    return Err(if cfg!(windows) {
+                        "CACHE_INCOMPATIBLE"
+                    } else {
+                        "CACHE_EXPORT"
+                    }
+                    .into());
                 }
             } else {
                 sherpa::export_ort(input, &staged, threads.min(8)).map_err(|_| "CACHE_EXPORT")?;
             }
             job.check_cancelled()?;
-            let mut probe = self
-                .recognizer(&staged, &files, threads)
-                .map_err(|_| "CACHE_PROBE")?;
-            probe
-                .transcribe(16000, &vec![0.0; 16000])
-                .map_err(|_| "CACHE_PROBE")?;
-            drop(probe);
+            #[cfg(windows)]
+            if self.compact.is_some() {
+                let samples = sherpa::compact::probe_samples();
+                // Release the reference session before allocating the candidate.
+                let reference = SherpaRecognizer::open(self.entry.engine, &files, threads)
+                    .and_then(|mut rec| rec.transcribe(16000, &samples))
+                    .map_err(|_| "CACHE_PROBE")?;
+                job.check_cancelled()?;
+                let candidate = self
+                    .recognizer(&staged, &files, threads)
+                    .and_then(|mut rec| rec.transcribe(16000, &samples))
+                    .map_err(|_| "CACHE_PROBE")?;
+                job.check_cancelled()?;
+                if !probe_matches(&reference, &candidate) {
+                    return Err("CACHE_INCOMPATIBLE".into());
+                }
+            }
+            if !cfg!(windows) || self.compact.is_none() {
+                self.recognizer(&staged, &files, threads)
+                    .and_then(|mut probe| probe.transcribe(16000, &vec![0.0; 16000]))
+                    .map_err(|_| "CACHE_PROBE")?;
+            }
             job.check_cancelled()?;
             let record = Index {
                 version: self.version().into(),
@@ -574,6 +648,12 @@ mod native {
                 bytes: staged.metadata().map_err(|_| "CACHE_IO")?.len(),
                 sha256: model::file_digest(&staged).map_err(|_| "CACHE_IO")?,
             };
+            if self
+                .compact
+                .is_some_and(|r| r.digest != record.sha256 || r.bytes != record.bytes)
+            {
+                return Err("CACHE_EXPORT".into());
+            }
             let index_dir = self.index.parent().ok_or("CACHE_IO")?;
             fs::create_dir_all(index_dir).map_err(|_| "CACHE_IO")?;
             let mut index = tempfile::NamedTempFile::new_in(index_dir).map_err(|_| "CACHE_IO")?;
@@ -583,7 +663,7 @@ mod native {
             job.begin_publish()?;
             if replace {
                 // Only an invalid or uncommitted compact graph can be replaced.
-                // The old ORT file remains usable until the index switches.
+                // Preserve the old ORT file until the index switches.
                 staged.persist(&self.graph).map_err(|_| "CACHE_IO")?;
             } else {
                 staged
@@ -594,11 +674,16 @@ mod native {
                 let _ = fs::remove_file(&self.graph);
                 return Err(error);
             }
-            if replace {
+            if replace || (cfg!(windows) && self.compact.is_some()) {
                 self.remove_legacy();
             }
             Ok(())
         }
+    }
+
+    #[cfg(windows)]
+    fn probe_matches(reference: &str, candidate: &str) -> bool {
+        !reference.trim().is_empty() && reference == candidate
     }
 
     pub(super) fn cancel(entry: &Entry, id: u32) -> Result<(), String> {
@@ -653,6 +738,10 @@ mod native {
             }
             return None;
         }
+        #[cfg(windows)]
+        if cache.incompatible() {
+            return None;
+        }
         let mut work = begin_update(entry, Action::Prepare).ok()?;
         // Removal or another export could have finished during the digest check.
         if cache.opt_out().try_exists().unwrap_or(true) {
@@ -691,6 +780,10 @@ mod native {
             }
             let result = cache.prepare(&self.job, self.automatic);
             match &result {
+                #[cfg(windows)]
+                Err(error) if error == "CACHE_INCOMPATIBLE" => {
+                    let _ = cache.remember_incompatible();
+                }
                 Err(error) if error == "CACHE_CANCELLED" => cache.opt_out_of_preparation()?,
                 Ok(()) => cache.clear_opt_out(),
                 _ => (),
@@ -875,6 +968,18 @@ mod native {
             if cache.compact.is_some() {
                 assert!(automatic_update(entry("zipformer-ru")).is_none());
                 assert!(automatic_update(model).is_some());
+                #[cfg(windows)]
+                {
+                    cache.remember_incompatible().unwrap();
+                    assert!(automatic_update(model).is_none());
+                    fs::write(
+                        cache.index.with_extension("incompatible"),
+                        b"previous profile",
+                    )
+                    .unwrap();
+                    assert!(automatic_update(model).is_some());
+                    cache.clear_opt_out();
+                }
                 let legacy = dir.join(GRAPH_NAME);
                 fs::write(&legacy, b"legacy").unwrap();
                 fs::write(&cache.index, b"old-index").unwrap();
@@ -1076,13 +1181,6 @@ mod native {
             let model = entry("parakeet-ultra");
             let current = || Cache::at(model, root.path(), root.path()).unwrap();
             let compact = current();
-            if compact.compact.is_none() {
-                // A portable bundle remains removable after moving to an unqualified CPU.
-                assert!(compact.graph.ends_with(GRAPH_NAME));
-                assert!(is_cache_file(model, COMPACT_NAME));
-                assert!(is_cache_file(model, COMPACT_STAGING));
-                return;
-            }
             let dir = compact.graph.parent().unwrap();
             fs::create_dir_all(dir).unwrap();
             fs::create_dir_all(compact.index.parent().unwrap()).unwrap();
@@ -1090,7 +1188,7 @@ mod native {
             fs::write(&legacy, b"old").unwrap();
             let mut index = Index {
                 profile: Profile::new(model.public_id, "cpu"),
-                version: current().version().into(),
+                version: concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION")).into(),
                 bytes: 3,
                 sha256: model::file_digest(&legacy).unwrap(),
             };
@@ -1099,15 +1197,17 @@ mod native {
             write(&index);
             let pending = dir.join(COMPACT_STAGING);
             fs::write(&pending, b"partial").unwrap();
-            assert_eq!(current().info().unwrap().state, "ready");
+            assert_eq!(
+                current().info().unwrap().state,
+                if cfg!(windows) { "absent" } else { "ready" }
+            );
             assert!(!pending.exists());
             let recipe = compact.compact.unwrap();
             fs::File::create(&compact.graph)
                 .unwrap()
                 .set_len(recipe.bytes)
                 .unwrap();
-            assert_eq!(current().graph, legacy);
-            assert!(current().read_index().is_some());
+            assert_eq!(current().read_index().is_some(), !cfg!(windows));
             index.version = COMPACT_VERSION.into();
             index.bytes = recipe.bytes;
             index.sha256 = recipe.digest.into();
@@ -1164,6 +1264,7 @@ mod native {
         #[test]
         fn windows_compact_graphs_are_limited_to_qualified_sources() {
             for id in [
+                "gigaam-v3",
                 "parakeet-tdt-v3",
                 "parakeet-ultra",
                 "gigaam-v4",
@@ -1180,13 +1281,22 @@ mod native {
                     sha256: "unverified",
                     ..*source
                 };
-                assert!(sherpa::compact::windows_recipe(&changed).is_none());
+                assert!(sherpa::compact::recipe(&changed).is_none());
             }
-            // The compact v3 graph retains more private memory on repeated long inputs.
             let root = tempfile::tempdir().unwrap();
-            let cache = Cache::at(entry("gigaam-v3"), root.path(), root.path()).unwrap();
+            let cache = Cache::at(entry("zipformer-ru"), root.path(), root.path()).unwrap();
             assert!(cache.graph.ends_with(GRAPH_NAME));
             assert!(!is_cache_file(cache.entry, COMPACT_NAME));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn compatibility_requires_identical_nonempty_output() {
+            assert!(probe_matches("One, 2.", "One, 2."));
+            for other in ["One 2.", "One, 3.", "One, 2", ""] {
+                assert!(!probe_matches("One, 2.", other));
+            }
+            assert!(!probe_matches(" ", " "));
         }
 
         #[cfg(windows)]
@@ -1466,7 +1576,10 @@ mod native {
                 assert!(legacy.read_index().is_some());
                 // Simulate exit before the compact index was published.
                 fs::write(&cache.graph, b"partial").unwrap();
-                assert_eq!(Cache::new(entry).unwrap().graph, legacy.graph);
+                assert_eq!(
+                    Cache::new(entry).unwrap().graph == legacy.graph,
+                    !cfg!(windows)
+                );
                 automatic_update(entry).unwrap().run().unwrap();
                 assert!(!legacy.graph.exists());
                 assert_eq!(cache.graph.metadata().unwrap().len(), recipe.bytes);
