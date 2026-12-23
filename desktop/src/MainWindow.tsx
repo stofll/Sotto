@@ -429,6 +429,9 @@ export function MainWindow() {
       setModels((current) => current.map((item) => item.id === model && item.load_cache
         ? { ...item, load_cache: { ...item.load_cache, state: "preparing", preparation_id } } : item));
     }));
+    unlisteners.push(subscribe<string>("model-cache-finished", (model) => {
+      if (mounted) void refreshModelList(model);
+    }));
     unlisteners.push(subscribe<unknown>("model-ready", () => {
       if (mounted) setDownloadProgress(null);
       refreshModels();
@@ -588,7 +591,7 @@ export function MainWindow() {
       startupLoaders.current = {};
       unlisteners.forEach((stop) => stop());
     };
-  }, []);
+  }, [refreshModelList]);
 
   // A mirror of the Rust gate `transcription_route_available`: while there is
   // nothing to transcribe with, the hotkey silently does nothing — an overlay

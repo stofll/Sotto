@@ -12,6 +12,8 @@ use libloading::Library;
 use super::{check_threads, path_string, LANG_AUTO};
 use crate::model::{ArtifactRole, BundleFiles};
 
+pub(crate) mod compact;
+
 type Create = unsafe extern "C" fn(
     *const c_char,
     *const c_char,
@@ -36,40 +38,13 @@ fn native_path(path: &Path) -> Result<CString, String> {
         .map_err(|_| "Invalid model path".into())
 }
 
-fn export_symbol(source_sha: &str) -> &'static [u8] {
-    // Each matrix layout applies only to one verified artifact revision.
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        match source_sha {
-            "0f61ec8ca69517cb68e24531c5000053b80ab84cf7071cc294571edfae493462" => {
-                return b"SottoExportGigaamV4Ort\0";
-            }
-            "0c460231ed0d57e2f6251601d5459dd05cf55ab6a50b55ae2de9333f5bf58d3d" => {
-                return b"SottoExportGigaamMultilingualOrt\0";
-            }
-            "acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247" => {
-                return b"SottoExportParakeetTdtOrt\0";
-            }
-            "181382735a719c75076d13658dc4418de4b566aef39935ca0f8f55da16928f4e" => {
-                return b"SottoExportParakeetUltraOrt\0";
-            }
-            _ => {}
-        }
-    }
-    b"SottoExportOrt\0"
-}
-
-pub(crate) fn export_ort(
-    input: &Path,
-    output: &Path,
-    threads: i32,
-    source_sha: &str,
-) -> Result<(), String> {
+pub(crate) fn export_ort(input: &Path, output: &Path, threads: i32) -> Result<(), String> {
     let library = load_library()?;
     let input = native_path(input)?;
     let output = native_path(output)?;
     // Both paths outlive the synchronous ORT export.
-    let export = unsafe { library.get::<ExportOrt>(export_symbol(source_sha)) }
-        .map_err(|e| e.to_string())?;
+    let export =
+        unsafe { library.get::<ExportOrt>(b"SottoExportOrt\0") }.map_err(|e| e.to_string())?;
     if unsafe { export(input.as_ptr(), output.as_ptr(), threads) } != 1 {
         return Err("ORT export failed".into());
     }
@@ -244,54 +219,13 @@ fn packaged_adapter_stays_under_the_executable_prefix() {
 
 #[cfg(test)]
 #[test]
-fn selective_export_only_targets_supported_quantized_graphs() {
-    let v4: &[u8] = b"SottoExportGigaamV4Ort\0";
-    let multilingual: &[u8] = b"SottoExportGigaamMultilingualOrt\0";
-    let tdt: &[u8] = b"SottoExportParakeetTdtOrt\0";
-    let ultra: &[u8] = b"SottoExportParakeetUltraOrt\0";
-    let ordinary: &[u8] = b"SottoExportOrt\0";
-    let runtime = load_library().unwrap();
-    for (model, selected, symbol) in [
-        ("gigaam-v4", ArtifactRole::Model, v4),
-        (
-            "gigaam-multilingual-v2",
-            ArtifactRole::Encoder,
-            multilingual,
-        ),
-        ("gigaam-v3", ArtifactRole::Model, ordinary),
-        ("parakeet-tdt-v2-en", ArtifactRole::Encoder, ordinary),
-        ("parakeet-tdt-v3", ArtifactRole::Encoder, tdt),
-        ("parakeet-ultra", ArtifactRole::Encoder, ultra),
-    ] {
-        let files = crate::model::bundle_manifest_entry(model)
-            .unwrap()
-            .artifacts;
-        assert!(files.iter().any(|file| file.role == selected));
-        for file in files {
-            let expected = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-                && file.role == selected
-            {
-                symbol
-            } else {
-                ordinary
-            };
-            assert_eq!(
-                export_symbol(file.sha256),
-                expected,
-                "{model} {:?}",
-                file.role
-            );
-            unsafe { runtime.get::<ExportOrt>(expected) }.unwrap();
-        }
-    }
-    assert_eq!(export_symbol("unknown"), ordinary);
-}
-
-#[cfg(test)]
-#[test]
 fn built_runtime_exports_the_recognizer_api() {
     let library = load_library().unwrap();
     unsafe {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        library
+            .get::<compact::Export>(b"SottoExportCompact\0")
+            .unwrap();
         library.get::<ExportOrt>(b"SottoExportOrt\0").unwrap();
         library.get::<Create>(b"SottoGigaamCreate\0").unwrap();
         library.get::<Decode>(b"SottoGigaamDecode\0").unwrap();

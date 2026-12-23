@@ -122,17 +122,17 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 ## Optional faster loading
 
-On Windows x64, macOS arm64 and Linux x86_64 (glibc), open **Models**, open the **…** menu on an installed Sherpa model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Caching is off by default and independent for each model.
+On Apple Silicon Macs, Sotto automatically prepares a compact cache after downloading GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra. The optimized graph references weights in the original model and adds about 0.65–2.04 MiB on disk. No extra download is needed. You can use the original model while preparation runs or if preparation fails.
 
-All 17 Sherpa bundles support this option, including GigaAM Multilingual v2, Nemotron and both Zipformer models. Whisper uses a different model format and has no ONNX graph to prepare.
+Already installed models keep their current cache settings. To replace an older full-size cache, choose **Remove cache** and then **Prepare cache**. Removing a cache leaves it off until you prepare it manually or download the model again.
+
+On Windows x64, macOS arm64 and Linux x86_64 (glibc), you can prepare or retry a cache manually for any of the 17 Sherpa bundles. Open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Other models and platforms still require manual preparation. Whisper has no ONNX graph to prepare.
 
 Preparation runs locally in the background, one model at a time. Once the card shows preparation in progress, you can cancel from the same menu until publication begins. A native export or test already in progress finishes before cancellation takes effect. If Sotto closes during preparation, reopening the catalog or retrying preparation clears the interrupted export.
 
 Sotto keeps the downloaded model and tests the optimized graph before publishing it. You can delete another model during preparation. Deleting the model being prepared requires cancelling or finishing preparation first. The cache takes effect on the next load, including the first dictation after idle unloading. It does not change the idle timer or promise faster transcription once the model is loaded.
 
-The cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
-
-On Apple Silicon, preparing the current GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra graph keeps the quantized matrices in the mapped cache and preserves the original convolution settings. An existing compatible cache can still be used. To apply the matrix layout to an older cache, remove it and prepare it again.
+Outside the compact configuration, the cache needs roughly the size of one graph. For example, GigaAM Multilingual v2 caches its encoder and keeps using its original decoder and tokenizer. The disk cache is independent of the state a streaming model keeps between chunks of audio.
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 

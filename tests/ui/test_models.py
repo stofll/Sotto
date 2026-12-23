@@ -247,6 +247,20 @@ def cache_preparation_page(app, page):
     return ui, card, open_confirmation
 
 
+def test_automatic_cache_refreshes_without_changing_selection(app, page):
+    ui, card, _ = cache_preparation_page(app, page)
+    models = ui.state()["models"]
+    model = next(m for m in models if m["id"] == "parakeet-ultra")
+    ui.emit("model-cache-preparing", {"model": model["id"], "preparation_id": 41})
+    expect(card).to_contain_text("Подготовка…")
+    model["load_cache"].update(state="ready", bytes=903428)
+    ui.queue("list_models", {"result": models})
+    ui.emit("model-cache-finished", model["id"])
+    expect(card).to_contain_text("Кэш")
+    assert not cache_actions(ui)
+    assert not ui.calls("set_model")
+
+
 def test_busy_cache_request_preserves_the_active_export_if_refresh_fails(app, page):
     ui, card, open_confirmation = cache_preparation_page(app, page)
     ui.queue("model_cache_action", {"hold": True}, {"error": "CACHE_BUSY"})

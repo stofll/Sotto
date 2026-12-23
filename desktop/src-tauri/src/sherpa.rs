@@ -15,9 +15,9 @@
 #[cfg(sotto_sherpa)]
 mod gigaam;
 #[cfg(sotto_sherpa)]
-pub(crate) use gigaam::export_ort;
-#[cfg(sotto_sherpa)]
 pub use gigaam::runtime_path as gigaam_runtime_path;
+#[cfg(sotto_sherpa)]
+pub(crate) use gigaam::{compact, export_ort};
 mod qwen3;
 mod stitching;
 

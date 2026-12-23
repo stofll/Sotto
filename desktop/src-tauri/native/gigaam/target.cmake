@@ -1,5 +1,5 @@
 # The pinned RNN-T loader requires a literal "cpu" provider and shares its
-# options with the original advance graph. Only the exported encoder is ORT.
+# options with the original advance graph. Only the encoder may use a cache.
 function(sotto_cache_gigaam_encoder)
   get_target_property(dir sherpa-onnx-core SOURCE_DIR)
   get_target_property(sources sherpa-onnx-core SOURCES)
@@ -20,7 +20,10 @@ function(sotto_cache_gigaam_encoder)
     encoder_opts.SetExecutionMode(ORT_PARALLEL);
     opts.DisablePerSessionThreads();
 #endif
-    if (EndsWith(model.encoder, ".ort")) {
+    if (EndsWith(model.encoder, ".sotto-cache.onnx") ||
+        EndsWith(model.encoder, ".sotto-cache.pending.onnx")) {
+      encoder_opts.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    } else if (EndsWith(model.encoder, ".ort")) {
       encoder_opts.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
       encoder_opts.AddConfigEntry("session.use_memory_mapped_ort_model", "1");
       encoder_opts.AddConfigEntry("session.use_ort_model_bytes_for_initializers", "1");
@@ -46,10 +49,7 @@ function(sotto_add_gigaam_runtime bridge_source)
     # Keep the fork's C++ and ONNX Runtime symbols private to this library.
     target_link_options(sotto-gigaam-runtime PRIVATE
       "LINKER:-exported_symbol,_SottoExportOrt"
-      "LINKER:-exported_symbol,_SottoExportGigaamV4Ort"
-      "LINKER:-exported_symbol,_SottoExportGigaamMultilingualOrt"
-      "LINKER:-exported_symbol,_SottoExportParakeetTdtOrt"
-      "LINKER:-exported_symbol,_SottoExportParakeetUltraOrt"
+      "LINKER:-exported_symbol,_SottoExportCompact"
       "LINKER:-exported_symbol,_SottoGigaamCreate"
       "LINKER:-exported_symbol,_SottoGigaamDecode"
       "LINKER:-exported_symbol,_SottoGigaamDestroy")
