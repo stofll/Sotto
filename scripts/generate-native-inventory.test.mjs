@@ -25,6 +25,17 @@ test('Apple Silicon inventory pins a cpuinfo-enabled static ONNX Runtime of the 
   }
 });
 
+test('macOS release selects cpuinfo for both Cargo preparation and Tauri packaging', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  const job = Bun.YAML.parse(yaml).jobs.release;
+  const prepare = job.steps.find(step => step.run?.includes('fetch-sherpa-runtime.sh osx-arm64-static'));
+  const bundle = job.steps.find(step => step.uses?.startsWith('tauri-apps/tauri-action@'));
+  for (const step of [prepare, bundle]) {
+    assert.ok(step);
+    assert.equal(step.env?.SOTTO_MAC_CPUINFO ?? job.env.SOTTO_MAC_CPUINFO, '1', step.name);
+  }
+});
+
 test.skipIf(process.platform !== 'darwin')('Apple Silicon preparation checks both archives and the installed library', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'sotto-apple-test-'));
   const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');

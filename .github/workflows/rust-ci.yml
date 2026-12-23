@@ -183,6 +183,8 @@ jobs:
   # in CI, and Windows-only runtime failures were invisible.
   # ---------------------------------------------------------------
   build-test:
+    env:
+      SOTTO_MAC_CPUINFO: "1"
     name: ${{ github.event_name == 'push' && 'Build shared cache' || 'Build + test' }} (${{ matrix.os }})
     needs: changes
     # Expand the required per-OS check names on every PR. Site-only PRs use
@@ -340,8 +342,6 @@ jobs:
 
       - name: Download and verify the sherpa native runtime (macOS)
         if: needs.changes.outputs.app != 'false' && runner.os == 'macOS'
-        env:
-          SOTTO_MAC_CPUINFO: "1"
         run: sh scripts/fetch-sherpa-runtime.sh osx-arm64-static
 
       - name: Download and verify the Sherpa native runtime (Linux)
