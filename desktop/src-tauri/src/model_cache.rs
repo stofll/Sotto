@@ -63,7 +63,7 @@ pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
 }
 
 #[cfg(sotto_sherpa)]
-pub(crate) use native::{check_open, is_cache_file, open, reserve_delete, CheckedOpen, Deletion};
+pub(crate) use native::{check_open, is_cache_file, reserve_delete, CheckedOpen, Deletion};
 
 #[cfg(sotto_sherpa)]
 mod native {
@@ -86,7 +86,6 @@ mod native {
         Preparing(u32),
         Cancelled(u32),
         Publishing(u32),
-        Opening,
         Removing,
         Deleting,
     }
@@ -102,7 +101,17 @@ mod native {
 
     // Reserve the model before queuing work. Never hold a mutex across a native
     // call or an await, including the engine's reply to an unload request.
-    static ACTIVE: Mutex<BTreeMap<&'static str, Operation>> = Mutex::new(BTreeMap::new());
+    struct Active {
+        jobs: BTreeMap<&'static str, Operation>,
+        // An open may read the original during cache preparation or removal.
+        // Finishing that job must not release the bundle for deletion.
+        opening: BTreeSet<&'static str>,
+    }
+
+    static ACTIVE: Mutex<Active> = Mutex::new(Active {
+        jobs: BTreeMap::new(),
+        opening: BTreeSet::new(),
+    });
     // A readable index can survive a failed unlink. Scope rejections to the
     // profile and model root, just like the index itself.
     static REJECTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -116,24 +125,25 @@ mod native {
     struct Reservation(&'static str);
 
     impl Reservation {
-        fn claim(entry: &Entry, op: Operation) -> Result<Self, Operation> {
+        fn claim(entry: &Entry, op: Operation) -> Result<Self, String> {
             let mut active = crate::mutex_recover::lock(&ACTIVE);
-            if let Some(current) = active.get(entry.public_id) {
-                return Err(*current);
+            if active.opening.contains(entry.public_id) || active.jobs.contains_key(entry.public_id)
+            {
+                return Err("CACHE_BUSY".into());
             }
             // Each export can allocate another model's worth of memory.
             if op.preparation_id().is_some()
-                && active.values().any(|op| op.preparation_id().is_some())
+                && active.jobs.values().any(|op| op.preparation_id().is_some())
             {
-                return Err(op);
+                return Err("CACHE_BUSY".into());
             }
-            active.insert(entry.public_id, op);
+            active.jobs.insert(entry.public_id, op);
             Ok(Self(entry.public_id))
         }
 
         fn check_cancelled(&self) -> Result<(), String> {
             if matches!(
-                crate::mutex_recover::lock(&ACTIVE).get(self.0),
+                crate::mutex_recover::lock(&ACTIVE).jobs.get(self.0),
                 Some(Operation::Cancelled(_))
             ) {
                 return Err("CACHE_CANCELLED".into());
@@ -143,17 +153,17 @@ mod native {
 
         fn begin_publish(&self) -> Result<(), String> {
             let mut active = crate::mutex_recover::lock(&ACTIVE);
-            let Some(Operation::Preparing(id)) = active.get(self.0).copied() else {
+            let Some(Operation::Preparing(id)) = active.jobs.get(self.0).copied() else {
                 return Err("CACHE_CANCELLED".into());
             };
-            active.insert(self.0, Operation::Publishing(id));
+            active.jobs.insert(self.0, Operation::Publishing(id));
             Ok(())
         }
     }
 
     impl Drop for Reservation {
         fn drop(&mut self) {
-            crate::mutex_recover::lock(&ACTIVE).remove(self.0);
+            crate::mutex_recover::lock(&ACTIVE).jobs.remove(self.0);
         }
     }
 
@@ -164,8 +174,7 @@ mod native {
 
     pub(crate) fn reserve_delete(entry: &'static Entry) -> Result<Deletion, String> {
         Ok(Deletion {
-            _reservation: Reservation::claim(entry, Operation::Deleting)
-                .map_err(|_| "CACHE_BUSY")?,
+            _reservation: Reservation::claim(entry, Operation::Deleting)?,
             entry,
         })
     }
@@ -269,6 +278,7 @@ mod native {
         pub(super) fn info(&self) -> Option<CacheInfo> {
             let size = self.source.expected_bytes;
             let preparation_id = crate::mutex_recover::lock(&ACTIVE)
+                .jobs
                 .get(self.entry.public_id)
                 .and_then(Operation::preparation_id);
             if self.has_interrupted_export(preparation_id) {
@@ -412,11 +422,13 @@ mod native {
 
     pub(super) fn cancel(entry: &Entry, id: u32) -> Result<(), String> {
         let mut active = crate::mutex_recover::lock(&ACTIVE);
-        match active.get(entry.public_id) {
+        match active.jobs.get(entry.public_id) {
             Some(Operation::Preparing(current) | Operation::Cancelled(current))
                 if *current == id =>
             {
-                active.insert(entry.public_id, Operation::Cancelled(id));
+                active
+                    .jobs
+                    .insert(entry.public_id, Operation::Cancelled(id));
                 Ok(())
             }
             _ => Err("CACHE_BUSY".into()),
@@ -438,7 +450,7 @@ mod native {
         };
         Ok(Update {
             entry,
-            job: Reservation::claim(entry, op).map_err(|_| "CACHE_BUSY")?,
+            job: Reservation::claim(entry, op)?,
             preparation_id: op.preparation_id(),
         })
     }
@@ -457,13 +469,19 @@ mod native {
     // A check applies to a single queued open. Keep the reservation through
     // route validation and native construction, including cancellation.
     pub(crate) struct CheckedOpen {
-        _access: Option<Reservation>,
         id: &'static str,
         graph: Option<(Cache<'static>, bool)>,
-        reason: crate::whisper::ModelLoadReason,
+        reason: Option<crate::whisper::ModelLoadReason>,
     }
 
-    pub(crate) fn open(
+    impl Drop for CheckedOpen {
+        fn drop(&mut self) {
+            crate::mutex_recover::lock(&ACTIVE).opening.remove(self.id);
+        }
+    }
+
+    #[cfg(test)]
+    fn open(
         name: &str,
         files: &BundleFiles,
         threads: i32,
@@ -479,13 +497,20 @@ mod native {
     ) -> Result<CheckedOpen, String> {
         let check_source = reason.verifies_on_engine();
         let entry = model::bundle_manifest_entry(name)?;
-        let access = match Reservation::claim(entry, Operation::Opening) {
-            Ok(guard) => Some(guard),
-            Err(Operation::Deleting) => return Err("CACHE_BUSY".into()),
-            // Preparing or removing a cache leaves the original bundle usable.
-            Err(_) => None,
+        let id = entry.public_id;
+        let use_cache = {
+            let mut active = crate::mutex_recover::lock(&ACTIVE);
+            if active.jobs.get(id) == Some(&Operation::Deleting) || !active.opening.insert(id) {
+                return Err("CACHE_BUSY".into());
+            }
+            !active.jobs.contains_key(id)
         };
-        let cache = access.as_ref().and_then(|_| {
+        let mut checked = CheckedOpen {
+            id,
+            graph: None,
+            reason: Some(reason),
+        };
+        let cache = use_cache.then_some(entry).and_then(|entry| {
             let cache = Cache::new(entry).ok()?;
             let index = cache.read_index()?;
             Some((cache, index))
@@ -500,28 +525,26 @@ mod native {
             crate::whisper::log_model_timing("verify", reason.label(), started, verified.is_ok());
         }
         let valid = verified?;
-        Ok(CheckedOpen {
-            _access: access,
-            id: entry.public_id,
-            graph: cache.map(|(cache, _)| (cache, valid)),
-            reason,
-        })
+        checked.graph = cache.map(|(cache, _)| (cache, valid));
+        Ok(checked)
     }
 
     impl CheckedOpen {
         pub(crate) fn open(
-            self,
+            &mut self,
             files: &BundleFiles,
             threads: i32,
             can_open: impl FnOnce() -> bool,
         ) -> Result<Option<SherpaRecognizer>, String> {
+            // Consume the verification once, even on cancellation or fallback.
+            let reason = self.reason.take().ok_or("MODEL_CHECK_CONSUMED")?;
             if self.id != files.public_id {
                 return Err("MODEL_BUNDLE_MISMATCH".into());
             }
             if !can_open() {
                 return Err("capture restore not confirmed".into());
             }
-            let Some((cache, valid)) = self.graph else {
+            let Some((cache, valid)) = self.graph.take() else {
                 return Ok(None);
             };
             if valid {
@@ -529,7 +552,7 @@ mod native {
                 if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
                     crate::whisper::log_model_timing(
                         "cached_context",
-                        self.reason.label(),
+                        reason.label(),
                         started,
                         true,
                     );
@@ -608,15 +631,16 @@ mod native {
             }
             assert_eq!(crate::model_cache::info(model).unwrap().state, "absent");
             fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            let id = model.public_id;
+            let model::ModelLoadSpec::Sherpa { files, .. } =
+                model::model_load_spec(id, false).unwrap()
+            else {
+                panic!()
+            };
+            assert_open_lifetime(model, &files);
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
                 use crate::whisper::ModelLoadReason::Startup;
-                let id = model.public_id;
-                let model::ModelLoadSpec::Sherpa { files, .. } =
-                    model::model_load_spec(id, false).unwrap()
-                else {
-                    panic!()
-                };
                 // The sparse bundle has the expected sizes, but contains no valid weights.
                 let rejected = || {
                     let result = open(id, &files, 1, Startup, || panic!("unchecked source"));
@@ -638,6 +662,37 @@ mod native {
             reserve_delete(model).unwrap().invalidate();
             assert!(!cache.index.exists());
             fs::write(root.join("checked"), b"").unwrap();
+        }
+
+        fn assert_open_lifetime(model: &'static Entry, files: &BundleFiles) {
+            use crate::whisper::ModelLoadReason::Requested;
+            let id = model.public_id;
+            for action in [None, Some(Action::Prepare), Some(Action::Remove)] {
+                let job = action.map(|a| begin_update(model, a).unwrap());
+                let mut checked = check_open(id, Requested).unwrap();
+                // A concurrent cache job can finish before the original is opened.
+                drop(job);
+                assert!(reserve_delete(model).is_err());
+                assert!(checked.open(files, 1, || true).unwrap().is_none());
+                assert!(
+                    reserve_delete(model).is_err(),
+                    "bundle deletion admitted before native open"
+                );
+                assert!(
+                    matches!(checked.open(files, 1, || true), Err(e) if e == "MODEL_CHECK_CONSUMED")
+                );
+                drop(checked);
+                let deletion = reserve_delete(model).unwrap();
+                assert!(matches!(check_open(id, Requested), Err(e) if e == "CACHE_BUSY"));
+                drop(deletion);
+            }
+            let mut cancelled = check_open(id, Requested).unwrap();
+            assert!(cancelled.open(files, 1, || false).is_err());
+            assert!(
+                matches!(cancelled.open(files, 1, || true), Err(e) if e == "MODEL_CHECK_CONSUMED")
+            );
+            drop(cancelled);
+            assert!(reserve_delete(model).is_ok());
         }
 
         #[test]

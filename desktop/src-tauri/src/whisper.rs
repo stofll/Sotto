@@ -878,7 +878,7 @@ impl Engine {
         // Queue before hashing so a concurrent restore cannot start a second
         // read. Keep the resident model until the files and route are checked.
         #[cfg(sotto_sherpa)]
-        let startup = if reason == ModelLoadReason::Startup
+        let mut opening = if reason == ModelLoadReason::Startup
             && reason.verifies_on_engine()
             && matches!(spec, crate::model::ModelLoadSpec::Sherpa { .. })
         {
@@ -909,9 +909,12 @@ impl Engine {
             reason,
             can_open,
             #[cfg(sotto_sherpa)]
-            startup,
+            &mut opening,
         );
         self.publish_model(&name);
+        // Only now can deletion see the new slot and queue an unload.
+        #[cfg(sotto_sherpa)]
+        drop(opening);
         match result {
             Ok(()) => {
                 let _ = reply.send(Ok(()));
@@ -952,7 +955,7 @@ impl Engine {
         spec: crate::model::ModelLoadSpec,
         reason: ModelLoadReason,
         can_open: impl FnOnce() -> bool,
-        #[cfg(sotto_sherpa)] startup: Option<crate::model_cache::CheckedOpen>,
+        #[cfg(sotto_sherpa)] opening: &mut Option<crate::model_cache::CheckedOpen>,
     ) -> Result<(), String> {
         self.drop_models("replace");
         let loaded_spec = spec.clone();
@@ -969,10 +972,13 @@ impl Engine {
                 // blocking capture or the UI.
                 let threads = crate::sherpa::inference_threads(name);
                 #[cfg(sotto_sherpa)]
-                let cached = match startup {
-                    Some(checked) => checked.open(&files, threads, can_open),
-                    None => crate::model_cache::open(name, &files, threads, reason, can_open),
-                }?;
+                let cached = {
+                    let checked = match opening {
+                        Some(checked) => checked,
+                        None => opening.insert(crate::model_cache::check_open(name, reason)?),
+                    };
+                    checked.open(&files, threads, can_open)?
+                };
                 #[cfg(not(sotto_sherpa))]
                 let cached = {
                     if reason == ModelLoadReason::Restore {

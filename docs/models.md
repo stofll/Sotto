@@ -136,6 +136,8 @@ On Apple Silicon, preparing the current GigaAM v4, GigaAM Multilingual v2, Parak
 
 Choose **Remove cache** to free that space without deleting the model. Deleting the model also removes its cache. A mapped file may stay allocated until the current recognizer unloads.
 
+While the engine opens a Sherpa model, deleting that model can return a busy error. Retry when loading finishes. This also applies when Sotto opens the original files after rejecting a cache.
+
 Sotto checks the original bundle and the cached graph before use. A missing, incompatible or damaged cache falls back to the original. If the card says **Outdated cache**, remove it and prepare a new one. An app update or moving a portable installation to a different machine can require a new cache. Caching does not bypass a failed verification of the original model.
 
 ## Speed and download availability
