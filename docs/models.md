@@ -124,7 +124,11 @@ A stalled download remains cancellable while waiting for the server or the next 
 
 On Apple Silicon Macs, Sotto automatically prepares a compact cache after downloading GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3 or Parakeet Ultra. The optimized graph references weights in the original model and adds about 0.65–2.04 MiB on disk. No extra download is needed. You can use the original model while preparation runs or if preparation fails.
 
-Already installed models keep their current cache settings. To replace an older full-size cache, choose **Remove cache** and then **Prepare cache**. Removing a cache leaves it off until you prepare it manually or download the model again.
+After the initial model load or startup check, Sotto also checks every installed model in this group, including inactive models. It automatically prepares missing compact caches and replaces full-size or damaged caches in the background. No confirmation is needed. A verified compact cache is reused without rewriting the files.
+
+Sotto verifies the original weights, checks the compact graph and runs a test transcription before switching the cache index. It then removes the old full-size file. If preparation fails before publication, the previous cache remains in place and Sotto tries again on the next launch. An incompatible cache falls back to the original model.
+
+Cancelling preparation or manually removing the cache disables automatic preparation for that installation. You can prepare it again from the model menu or download the model again.
 
 On Windows x64, macOS arm64 and Linux x86_64 (glibc), you can prepare or retry a cache manually for any of the 17 Sherpa bundles. Open **Models**, open the **…** menu on an installed model and choose **Prepare cache**. The confirmation shows the approximate additional disk space. Other models and platforms still require manual preparation. Whisper has no ONNX graph to prepare.
 

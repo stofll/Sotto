@@ -72,19 +72,46 @@ async fn run_update(
 
 #[cfg(sotto_sherpa)]
 pub(crate) fn after_download(app: &tauri::AppHandle, entry: &'static Entry) {
+    if let Some(work) = native::download_update(entry) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            finish_automatic(&app, entry, work).await;
+        });
+    }
+}
+
+#[cfg(sotto_sherpa)]
+async fn finish_automatic(app: &tauri::AppHandle, entry: &'static Entry, work: native::Update) {
     use tauri::Emitter;
-    let Some(work) = native::automatic_update(entry) else {
-        return;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(error) = run_update(&app, entry, work).await {
-            if error != "CACHE_CANCELLED" {
-                log::warn!("automatic model cache unavailable, keeping original bundle");
-            }
+    if let Err(error) = run_update(app, entry, work).await {
+        if error != "CACHE_CANCELLED" {
+            log::warn!("automatic model cache unavailable, keeping original bundle");
         }
-        let _ = app.emit_to("main", "model-cache-finished", entry.public_id);
-    });
+    }
+    let _ = app.emit_to("main", "model-cache-finished", entry.public_id);
+}
+
+#[cfg(all(sotto_sherpa, target_os = "macos", target_arch = "aarch64"))]
+pub(crate) async fn upgrade_installed(app: &tauri::AppHandle) {
+    // The configured model gets the first load. Backfill even when the app
+    // starts in cloud mode or another model is selected.
+    for entry in model::bundle_manifest() {
+        if !entry
+            .artifacts
+            .iter()
+            .any(|a| crate::sherpa::compact::recipe(a).is_some())
+        {
+            continue;
+        }
+        while crate::whisper::app_is_busy(app) {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let work =
+            tauri::async_runtime::spawn_blocking(move || native::automatic_update(entry)).await;
+        if let Ok(Some(work)) = work {
+            finish_automatic(app, entry, work).await;
+        }
+    }
 }
 
 pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
@@ -152,6 +179,7 @@ mod native {
     const GRAPH_NAME: &str = ".sotto-cache.ort";
     const STAGING_NAME: &str = ".sotto-cache.pending.ort";
 
+    const COMPACT_VERSION: &str = "onnx-external-v1";
     const COMPACT_NAME: &str = ".sotto-cache.onnx";
     const COMPACT_STAGING: &str = ".sotto-cache.pending.onnx";
 
@@ -221,6 +249,7 @@ mod native {
         pub(crate) fn invalidate(self) {
             if let Ok(cache) = Cache::new(self.entry) {
                 cache.invalidate();
+                cache.clear_opt_out();
             }
         }
     }
@@ -278,10 +307,15 @@ mod native {
             // Separate model roots (including isolated test and portable
             // profiles) cannot activate or invalidate one another's files.
             let root = Sha256::digest(models.as_os_str().as_encoded_bytes());
-            // Never replace an existing ORT file or reinterpret it as ONNX.
+            let index = data
+                .join("model-cache")
+                .join(format!("{}-{root:x}.json", entry.public_id));
+            // The atomic index replacement commits a migration. If the process
+            // exited between publishing the two files, keep the old graph.
             let compact = sherpa::compact::recipe(source).filter(|_| {
-                dir.join(COMPACT_NAME).symlink_metadata().is_ok()
-                    || dir.join(GRAPH_NAME).symlink_metadata().is_err()
+                dir.join(GRAPH_NAME).symlink_metadata().is_err()
+                    || (dir.join(COMPACT_NAME).symlink_metadata().is_ok()
+                        && Self::stored_index(&index).is_some_and(|i| i.version == COMPACT_VERSION))
             });
             Ok(Self {
                 entry,
@@ -292,29 +326,31 @@ mod native {
                 } else {
                     GRAPH_NAME
                 }),
-                index: data
-                    .join("model-cache")
-                    .join(format!("{}-{root:x}.json", entry.public_id)),
+                index,
             })
         }
 
         fn version(&self) -> &'static str {
             if self.compact.is_some() {
-                "onnx-external-v1"
+                COMPACT_VERSION
             } else {
                 concat!("ort-mmap-v1-", env!("CARGO_PKG_VERSION"))
             }
+        }
+
+        fn stored_index(path: &Path) -> Option<Index> {
+            let meta = path.symlink_metadata().ok()?;
+            if !meta.is_file() || meta.len() > 4096 {
+                return None;
+            }
+            serde_json::from_slice(&fs::read(path).ok()?).ok()
         }
 
         fn read_index(&self) -> Option<Index> {
             if crate::mutex_recover::lock(&REJECTED).contains(&self.index) {
                 return None;
             }
-            let meta = self.index.symlink_metadata().ok()?;
-            if !meta.is_file() || meta.len() > 4096 {
-                return None;
-            }
-            let stored: Index = serde_json::from_slice(&fs::read(&self.index).ok()?).ok()?;
+            let stored = Self::stored_index(&self.index)?;
             let graph = self.graph.symlink_metadata().ok()?;
             (graph.is_file()
                 && graph.len() == stored.bytes
@@ -349,8 +385,33 @@ mod native {
             }
         }
 
+        fn opt_out(&self) -> PathBuf {
+            self.index.with_extension("manual")
+        }
+
+        fn opt_out_of_preparation(&self) -> Result<(), String> {
+            if sherpa::compact::recipe(self.source).is_none() {
+                return Ok(());
+            }
+            fs::create_dir_all(self.index.parent().ok_or("CACHE_IO")?).map_err(|_| "CACHE_IO")?;
+            match fs::File::create_new(self.opt_out()) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(_) => Err("CACHE_IO".into()),
+            }
+        }
+
+        fn clear_opt_out(&self) {
+            if sherpa::compact::recipe(self.source).is_some() {
+                let _ = fs::remove_file(self.opt_out());
+            }
+        }
+
         fn has_interrupted_export(&self, preparation_id: Option<u32>) -> bool {
-            preparation_id.is_none() && self.graph.with_file_name(self.staging_name()).exists()
+            preparation_id.is_none()
+                && [STAGING_NAME, COMPACT_STAGING].iter().any(|name| {
+                    is_cache_file(self.entry, name) && self.graph.with_file_name(name).exists()
+                })
         }
 
         pub(super) fn info(&self) -> Option<CacheInfo> {
@@ -408,17 +469,36 @@ mod native {
         // A direct process exit skips TempPath::drop. Reclaim only our
         // reserved staging path while holding this model's reservation.
         fn reclaim_interrupted(&self) {
-            let path = self.graph.with_file_name(self.staging_name());
-            if path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-                let _ = fs::remove_file(path);
+            for name in [STAGING_NAME, COMPACT_STAGING] {
+                let path = self.graph.with_file_name(name);
+                if is_cache_file(self.entry, name)
+                    && path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+
+        fn remove_legacy(&self) {
+            let legacy = self.graph.with_file_name(GRAPH_NAME);
+            if legacy.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                // A mapped file may remain allocated until the current recognizer unloads.
+                if fs::remove_file(legacy).is_err() {
+                    log::warn!("old model cache cleanup deferred until next launch");
+                }
             }
         }
 
         fn remove(&self) -> Result<(), String> {
-            match fs::remove_file(&self.graph) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(_) => return Err("CACHE_REMOVE_FAILED".into()),
+            for name in [GRAPH_NAME, COMPACT_NAME] {
+                if !is_cache_file(self.entry, name) {
+                    continue;
+                }
+                match fs::remove_file(self.graph.with_file_name(name)) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err("CACHE_REMOVE_FAILED".into()),
+                }
             }
             self.invalidate();
             Ok(())
@@ -434,12 +514,14 @@ mod native {
             SherpaRecognizer::cached(&files, threads, self.entry.engine)
         }
 
-        fn prepare(&self, job: &Reservation) -> Result<(), String> {
+        fn prepare(&self, job: &Reservation, replace: bool) -> Result<(), String> {
             job.check_cancelled()?;
             self.reclaim_interrupted();
             let dir = self.graph.parent().ok_or("CACHE_UNSUPPORTED")?;
-            if self.graph.try_exists().map_err(|_| "CACHE_IO")? {
-                return Err("CACHE_EXISTS".into());
+            match self.graph.symlink_metadata() {
+                Ok(meta) if !replace || !meta.is_file() => return Err("CACHE_EXISTS".into()),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err("CACHE_IO".into()),
+                _ => (),
             }
             crate::model_download::ensure_free_space(dir, self.estimate())
                 .map_err(|_| "CACHE_SPACE")?;
@@ -492,12 +574,21 @@ mod native {
                 .write_all(&serde_json::to_vec(&record).map_err(|_| "CACHE_IO")?)
                 .map_err(|_| "CACHE_IO")?;
             job.begin_publish()?;
-            staged
-                .persist_noclobber(&self.graph)
-                .map_err(|_| "CACHE_IO")?;
+            if replace {
+                // Only an invalid or uncommitted compact graph can be replaced.
+                // The old ORT file remains usable until the index switches.
+                staged.persist(&self.graph).map_err(|_| "CACHE_IO")?;
+            } else {
+                staged
+                    .persist_noclobber(&self.graph)
+                    .map_err(|_| "CACHE_IO")?;
+            }
             if let Err(error) = self.publish_index(index) {
                 let _ = fs::remove_file(&self.graph);
                 return Err(error);
+            }
+            if replace {
+                self.remove_legacy();
             }
             Ok(())
         }
@@ -520,17 +611,48 @@ mod native {
 
     pub(super) struct Update {
         entry: &'static Entry,
+        automatic: bool,
         job: Reservation,
         pub(super) preparation_id: Option<u32>,
     }
 
-    pub(super) fn automatic_update(entry: &'static Entry) -> Option<Update> {
+    pub(super) fn download_update(entry: &'static Entry) -> Option<Update> {
         let cache = Cache::new(entry).ok()?;
         cache.compact?;
         if cache.graph.try_exists().ok()? {
             return None;
         }
-        begin_update(entry, Action::Prepare).ok()
+        let work = begin_update(entry, Action::Prepare).ok()?;
+        cache.clear_opt_out();
+        Some(work)
+    }
+
+    #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+    pub(super) fn automatic_update(entry: &'static Entry) -> Option<Update> {
+        let cache = Cache::new(entry).ok()?;
+        sherpa::compact::recipe(cache.source)?;
+        if !model::is_downloaded(entry.public_id) || cache.opt_out().try_exists().unwrap_or(true) {
+            return None;
+        }
+        if cache.compact.is_some()
+            && cache
+                .read_index()
+                .is_some_and(|i| cache.verify(&i, false).unwrap_or(false))
+        {
+            // Recover an exit after switching the index but before unlinking the old graph.
+            if cache.graph.with_file_name(GRAPH_NAME).exists() {
+                let _guard = Reservation::claim(entry, Operation::Removing).ok()?;
+                cache.remove_legacy();
+            }
+            return None;
+        }
+        let mut work = begin_update(entry, Action::Prepare).ok()?;
+        // Removal or another export could have finished during the digest check.
+        if cache.opt_out().try_exists().unwrap_or(true) {
+            return None;
+        }
+        work.automatic = true;
+        Some(work)
     }
 
     pub(super) fn begin_update(entry: &'static Entry, action: Action) -> Result<Update, String> {
@@ -542,6 +664,7 @@ mod native {
         };
         Ok(Update {
             entry,
+            automatic: false,
             job: Reservation::claim(entry, op)?,
             preparation_id: op.preparation_id(),
         })
@@ -549,12 +672,23 @@ mod native {
 
     impl Update {
         pub(super) fn run(self) -> Result<(), String> {
-            let cache = Cache::new(self.entry)?;
-            if self.preparation_id.is_some() {
-                cache.prepare(&self.job)
-            } else {
-                cache.remove()
+            let mut cache = Cache::new(self.entry)?;
+            if self.preparation_id.is_none() {
+                cache.opt_out_of_preparation()?;
+                return cache.remove();
             }
+            if self.automatic {
+                cache.compact =
+                    Some(sherpa::compact::recipe(cache.source).ok_or("CACHE_UNSUPPORTED")?);
+                cache.graph.set_file_name(COMPACT_NAME);
+            }
+            let result = cache.prepare(&self.job, self.automatic);
+            match &result {
+                Err(error) if error == "CACHE_CANCELLED" => cache.opt_out_of_preparation()?,
+                Ok(()) => cache.clear_opt_out(),
+                _ => (),
+            }
+            result
         }
     }
 
@@ -734,13 +868,32 @@ mod native {
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             {
                 assert!(automatic_update(entry("zipformer-ru")).is_none());
-                let job = automatic_update(model).unwrap();
+                assert!(automatic_update(model).is_some());
+                let legacy = dir.join(GRAPH_NAME);
+                fs::write(&legacy, b"legacy").unwrap();
+                fs::write(&cache.index, b"old-index").unwrap();
+                let update = automatic_update(model).expect("upgrade installed ORT automatically");
+                assert_eq!(update.run().unwrap_err(), "CACHE_ORIGINAL");
+                assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+                assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");
+                let update = automatic_update(model).unwrap();
+                cancel(model, update.preparation_id.unwrap()).unwrap();
+                assert_eq!(update.run().unwrap_err(), "CACHE_CANCELLED");
+                assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
+                assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");
+                begin_update(model, Action::Remove).unwrap().run().unwrap();
+                assert!(!legacy.exists());
+                assert!(automatic_update(model).is_none());
+                let job = download_update(model).unwrap();
+                assert!(!cache.opt_out().exists());
                 assert!(automatic_update(model).is_none());
                 assert_eq!(cache.info().unwrap().state, "preparing");
                 assert!(reserve_delete(model).is_err());
                 cancel(model, job.preparation_id.unwrap()).unwrap();
                 assert_eq!(job.run().unwrap_err(), "CACHE_CANCELLED");
                 assert_eq!(cache.info().unwrap().state, "absent");
+                assert!(automatic_update(model).is_none());
+                cache.clear_opt_out();
                 assert_eq!(
                     automatic_update(model).unwrap().run().unwrap_err(),
                     "CACHE_ORIGINAL"
@@ -769,7 +922,9 @@ mod native {
                 rejected();
             }
             fs::write(&cache.index, b"stale").unwrap();
+            cache.opt_out_of_preparation().unwrap();
             reserve_delete(model).unwrap().invalidate();
+            assert!(!cache.opt_out().exists());
             assert!(!cache.index.exists());
             fs::write(root.join("checked"), b"").unwrap();
         }
@@ -906,6 +1061,48 @@ mod native {
                 assert!(cache.graph.ends_with(".sotto-cache.ort"));
                 assert_eq!(cache.info().unwrap().bytes, cache.source.expected_bytes);
             }
+        }
+
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[test]
+        fn interrupted_migration_follows_the_published_index() {
+            let root = tempfile::tempdir().unwrap();
+            let model = entry("parakeet-ultra");
+            let current = || Cache::at(model, root.path(), root.path()).unwrap();
+            let compact = current();
+            let dir = compact.graph.parent().unwrap();
+            fs::create_dir_all(dir).unwrap();
+            fs::create_dir_all(compact.index.parent().unwrap()).unwrap();
+            let legacy = dir.join(GRAPH_NAME);
+            fs::write(&legacy, b"old").unwrap();
+            let mut index = Index {
+                profile: Profile::new(model.public_id, "cpu"),
+                version: current().version().into(),
+                bytes: 3,
+                sha256: model::file_digest(&legacy).unwrap(),
+            };
+            let write =
+                |idx: &Index| fs::write(&compact.index, serde_json::to_vec(idx).unwrap()).unwrap();
+            write(&index);
+            let pending = dir.join(COMPACT_STAGING);
+            fs::write(&pending, b"partial").unwrap();
+            assert_eq!(current().info().unwrap().state, "ready");
+            assert!(!pending.exists());
+            let recipe = compact.compact.unwrap();
+            fs::File::create(&compact.graph)
+                .unwrap()
+                .set_len(recipe.bytes)
+                .unwrap();
+            assert_eq!(current().graph, legacy);
+            assert!(current().read_index().is_some());
+            index.version = COMPACT_VERSION.into();
+            index.bytes = recipe.bytes;
+            index.sha256 = recipe.digest.into();
+            write(&index);
+            assert_eq!(current().graph, compact.graph);
+            assert!(current().read_index().is_some());
+            assert!(!current().verify(&index, false).unwrap());
+            assert_eq!(fs::read(legacy).unwrap(), b"old");
         }
 
         #[test]
@@ -1144,7 +1341,8 @@ mod native {
             }
             let cache = Cache::new(entry).unwrap();
             if cache.compact.is_some() {
-                automatic_update(entry).unwrap().run().unwrap();
+                download_update(entry).unwrap().run().unwrap();
+                assert!(download_update(entry).is_none());
                 assert!(automatic_update(entry).is_none());
                 assert_eq!(cache.graph.metadata().unwrap().len(), cache.estimate());
             } else {
@@ -1206,6 +1404,45 @@ mod native {
             begin_update(entry, Action::Remove).unwrap().run().unwrap();
             assert_eq!(cache.info().unwrap().state, "absent");
             assert!(model::is_downloaded(&id));
+            if let Some(recipe) = cache.compact {
+                assert!(automatic_update(entry).is_none());
+                // Recreate a pre-upgrade installation and exercise a real replacement.
+                cache.clear_opt_out();
+                let mut legacy = Cache::new(entry).unwrap();
+                legacy.graph.set_file_name(GRAPH_NAME);
+                legacy.compact = None;
+                let export = begin_update(entry, Action::Prepare).unwrap();
+                legacy.prepare(&export.job, false).unwrap();
+                drop(export);
+                assert!(legacy.read_index().is_some());
+                // Simulate exit before the compact index was published.
+                fs::write(&cache.graph, b"partial").unwrap();
+                assert_eq!(Cache::new(entry).unwrap().graph, legacy.graph);
+                automatic_update(entry).unwrap().run().unwrap();
+                assert!(!legacy.graph.exists());
+                assert_eq!(cache.graph.metadata().unwrap().len(), recipe.bytes);
+                assert_eq!(cache.info().unwrap().state, "ready");
+                assert!(automatic_update(entry).is_none());
+                // A same-size corruption must be repaired even for an inactive model.
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&cache.graph)
+                    .unwrap()
+                    .write_all(b"broken")
+                    .unwrap();
+                automatic_update(entry).unwrap().run().unwrap();
+                assert_eq!(model::file_digest(&cache.graph).unwrap(), recipe.digest);
+                assert!(open(
+                    &id,
+                    &files,
+                    threads,
+                    crate::whisper::ModelLoadReason::Restore,
+                    || true
+                )
+                .unwrap()
+                .is_some());
+                begin_update(entry, Action::Remove).unwrap().run().unwrap();
+            }
             drop(normal);
             fs::write(files.path(cache.source.role).unwrap(), b"broken").unwrap();
             assert!(open(

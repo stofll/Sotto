@@ -50,6 +50,23 @@ Each `RESTORE` row contains model ID, threads, pair number, cache enabled, load 
 6. Verify in a clean Windows account or VM with an isolated portable build. Confirm a fresh download, preparation state, activation, restart and `stage=cached_context reason=startup` with `ok=true`. Test idle unloading, first dictation, cancellation, retry and deletion. Check UI labels and keyboard access. A successful first load of original weights while preparation runs is expected. Verify that removing the cache and reselecting the model leaves it absent.
 7. Compare at least the available AMD and Intel hosts, including a lower-core device when possible. Document untested hardware. Keep automatic preparation scoped to validated combinations. Run [pre-PR checks](testing.md) and verify that the Apple Silicon and Linux paths still work.
 
+## Automatic upgrade matrix
+
+Run these checks on Windows before enabling compact caches there. Until then, verify that Windows retains the existing manual ORT controls. Use the same scenarios on macOS as a reference. Use disposable profiles in a VM or independent portable installations. An isolated model directory alone does not isolate settings. Keep the data and model paths unchanged between restarts of each case.
+
+| Initial installation | Action | Evidence to collect |
+|---|---|---|
+| Fresh download | Download through the catalog and separately through onboarding | No migration question. Original usable immediately, compact graph prepared automatically. Restart and confirm a successful cached context. |
+| All five models installed | Mix full-size, absent and ready compact caches. Select one model, then launch without opening the catalog. | Initial model load completes first. Background preparation covers inactive models too, one at a time, without prompts or downloads. Compare original weight hashes before and after. |
+| Valid full-size ORT | Start with the old file mapped by the recognizer | Verify original weights, compact file digest, successful native probe and index switch before cleanup. Test Windows file locks, defer removal until unload if necessary and check cleanup at next launch. |
+| Stale full-size ORT | Upgrade the app and start it twice | First load can use original weights. Reject the old incompatible index. Check the compact graph on restart. |
+| Ready compact caches | Record file identities, timestamps and hashes, then relaunch with each model selected | No export, rewrite or prompt. Confirm cached startup, idle restore and unchanged text. |
+| Damaged compact graph | Change bytes without changing length on an inactive test model | Startup detects invalid content and repairs it. Verify digest and subsequent cache hit. Corrupt source weights must fail verification. |
+| Failed migration | Exhaust disk space, lock publication or interrupt the process in separate runs | Old cache and index survive pre-commit failures. Check recovery on both sides of index publication, continued processing of other models and retry after restart. |
+| User cancellation or removal | Cancel or remove, restart, select again, then reinstall | No new cache after explicit removal or cancellation. Manual preparation and a fresh download can enable caching again. |
+
+Also test an unsupported model, cloud mode, recording during the queue, profiles with non-ASCII paths and portable relocation. Confirm the existing model card shows preparation and completion, with no new windows or dialogs. Run the cache scenarios in `tests/ui/test_models.py` and the real native round trip in addition to the desktop checks. Keep screenshots and logs in the test results directory outside the checkout.
+
 ## Optional historical profile verification
 
 From the repository root, `bun test scripts/onnx-benchmark-profiles.test.mjs` checks the exporter without any archived weights. If an isolated historical benchmark root exists, run `bun scripts/onnx-benchmark-profiles.mjs cpu <root>` with its real path. The [manifest](../scripts/onnx-benchmark-profiles.json) lists the required files and SHA-256 values. The root must contain both `models/` and the referenced `results/` graphs. Missing files mean that the historical worker comparison is unavailable. The application cache tests above remain independent.

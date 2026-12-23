@@ -1490,41 +1490,47 @@ pub fn purge_user_data() -> i32 {
 /// Load the configured model on startup, so the overlay does not show
 /// "Модель не загружена" on the first hotkey press.
 fn spawn_model_autoload(app: AppHandle) {
-    let engine = app.state::<AppState>().engine_cmd_tx.clone();
     tauri::async_runtime::spawn(async move {
-        // Both outcomes are logged: "config unreadable" and "no model
-        // configured" must not look like a healthy first run in the log.
-        match crate::config::config_path(&app) {
-            Ok(path) => log::info!("config: {} (exists: {})", path.display(), path.exists()),
-            Err(error) => log::error!("config path unavailable: {error}"),
-        }
-        let config = match crate::config::Config::load(&app) {
-            Ok(config) => config,
-            Err(error) => {
-                log::error!("config load failed, running with defaults: {error}");
-                return;
-            }
-        };
-        let Some(model) = startup_model(config.as_value()) else {
-            log::info!("local model auto-load is not needed for the current configuration");
-            return;
-        };
-        if !crate::model::is_downloaded(model) {
-            log::info!("config.model={model} not downloaded, skipping auto-load");
-            return;
-        }
-        match load_model_into_engine(
-            &app,
-            &engine,
-            model,
-            crate::whisper::ModelLoadReason::Startup,
-        )
-        .await
-        {
-            Ok(()) => log::info!("startup model request completed for {model}"),
-            Err(e) => log::warn!("auto-load failed: {e}"),
-        }
+        autoload_model(&app).await;
+        #[cfg(all(sotto_sherpa, target_os = "macos", target_arch = "aarch64"))]
+        crate::model_cache::upgrade_installed(&app).await;
     });
+}
+
+async fn autoload_model(app: &AppHandle) {
+    let engine = app.state::<AppState>().engine_cmd_tx.clone();
+    // Both outcomes are logged: "config unreadable" and "no model
+    // configured" must not look like a healthy first run in the log.
+    match crate::config::config_path(app) {
+        Ok(path) => log::info!("config: {} (exists: {})", path.display(), path.exists()),
+        Err(error) => log::error!("config path unavailable: {error}"),
+    }
+    let config = match crate::config::Config::load(app) {
+        Ok(config) => config,
+        Err(error) => {
+            log::error!("config load failed, running with defaults: {error}");
+            return;
+        }
+    };
+    let Some(model) = startup_model(config.as_value()) else {
+        log::info!("local model auto-load is not needed for the current configuration");
+        return;
+    };
+    if !crate::model::is_downloaded(model) {
+        log::info!("config.model={model} not downloaded, skipping auto-load");
+        return;
+    }
+    match load_model_into_engine(
+        app,
+        &engine,
+        model,
+        crate::whisper::ModelLoadReason::Startup,
+    )
+    .await
+    {
+        Ok(()) => log::info!("startup model request completed for {model}"),
+        Err(e) => log::warn!("auto-load failed: {e}"),
+    }
 }
 
 fn startup_model(config: &Value) -> Option<&str> {

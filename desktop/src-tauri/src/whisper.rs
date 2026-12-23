@@ -1272,7 +1272,7 @@ fn decode_sherpa(
 /// engine the same way — long before `Transcribe`, already during decoding. Only
 /// the application state knows about this, which is why this is the one place
 /// where the engine thread looks outward.
-fn app_is_busy(app: &AppHandle) -> bool {
+pub(crate) fn app_is_busy(app: &AppHandle) -> bool {
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         // The engine starts before the state is registered. So there is neither
         // a recording nor a file yet — and no busyness either.
