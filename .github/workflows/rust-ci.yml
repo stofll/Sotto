@@ -314,6 +314,10 @@ jobs:
         if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: bun scripts/test-nsis-bundle.mjs
 
+      - name: Test stock and optional Apple Silicon runtime preparation
+        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        run: bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs
+
       # The release builds its disk image with dmgbuild only on a tag, so
       # exercise the same script headlessly with a signed synthetic bundle.
       - name: macOS disk image layout
