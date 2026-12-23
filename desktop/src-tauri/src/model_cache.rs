@@ -695,7 +695,7 @@ mod native {
                 active
                     .jobs
                     .insert(entry.public_id, Operation::Cancelled(id));
-                Ok(())
+                Cache::new(entry)?.opt_out_of_preparation()
             }
             _ => Err("CACHE_BUSY".into()),
         }
@@ -989,6 +989,18 @@ mod native {
                 assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");
                 let update = automatic_update(model).unwrap();
                 cancel(model, update.preparation_id.unwrap()).unwrap();
+                assert!(cache.opt_out().exists());
+                drop(update);
+                assert!(automatic_update(model).is_none());
+                cache.clear_opt_out();
+                let publishing = automatic_update(model).unwrap();
+                publishing.job.begin_publish().unwrap();
+                assert!(cancel(model, publishing.preparation_id.unwrap()).is_err());
+                assert!(!cache.opt_out().exists());
+                drop(publishing);
+                let update = automatic_update(model).unwrap();
+                cancel(model, update.preparation_id.unwrap()).unwrap();
+                assert!(cache.opt_out().exists());
                 assert_eq!(update.run().unwrap_err(), "CACHE_CANCELLED");
                 assert_eq!(fs::read(&legacy).unwrap(), b"legacy");
                 assert_eq!(fs::read(&cache.index).unwrap(), b"old-index");

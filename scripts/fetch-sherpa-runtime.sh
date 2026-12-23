@@ -82,8 +82,11 @@ if [ "$target" = osx-arm64-static ] && [ "${SOTTO_MAC_CPUINFO:-0}" = 1 ]; then
     mv "$partial" "$ort_zip"
     trap - EXIT INT TERM
   fi
-  [ ! -L "$ort_zip" ] && [ "$(shasum -a 256 "$ort_zip" | cut -d' ' -f1)" = "$ort_sha" ] ||
-    { echo "Checksum mismatch for $ort_file" >&2; exit 1; }
+  if [ -L "$ort_zip" ] || [ "$(shasum -a 256 "$ort_zip" | cut -d' ' -f1)" != "$ort_sha" ]; then
+    rm -f "$ort_zip"
+    echo "Checksum mismatch for $ort_file" >&2
+    exit 1
+  fi
   runtime_name="$runtime_name-cpuinfo-$library_sha"
 fi
 lib_dir="$cache_dir/$runtime_name/lib"

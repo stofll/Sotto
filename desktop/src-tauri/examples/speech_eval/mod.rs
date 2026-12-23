@@ -362,6 +362,14 @@ fn pcm(path: &Path, audio: &Value) -> Result<Vec<f32>, Box<dyn Error>> {
     Ok(samples)
 }
 
+fn evaluation_threads(model_arg: Option<&str>) -> i32 {
+    let model_id = model_arg
+        .and_then(model::catalog_model)
+        .map(|entry| entry.id)
+        .unwrap_or_default();
+    sherpa::inference_threads(model_id)
+}
+
 pub async fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     if cfg!(debug_assertions) {
         return Err("Evaluation timings require --release".into());
@@ -439,8 +447,7 @@ pub async fn run(args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
             }
         }
     }
-    let threads =
-        sherpa::inference_threads(args.get("--model").map(String::as_str).unwrap_or_default());
+    let threads = evaluation_threads(args.get("--model").map(String::as_str));
     let mut system = sysinfo::System::new();
     system.refresh_cpu_all();
     system.refresh_memory();
@@ -773,5 +780,18 @@ mod tests {
         )
         .is_ok());
         assert!(options(base.into_iter().map(str::to_owned)).is_ok());
+    }
+
+    #[test]
+    fn evaluation_threads_normalizes_catalog_model_spelling() {
+        assert_eq!(
+            evaluation_threads(Some(" GIGAAM-V3 ")),
+            sherpa::inference_threads("gigaam-v3")
+        );
+        assert_eq!(evaluation_threads(None), sherpa::inference_threads(""));
+        assert_eq!(
+            evaluation_threads(Some("unknown-model")),
+            sherpa::inference_threads("")
+        );
     }
 }

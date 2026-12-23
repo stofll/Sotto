@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -86,6 +86,7 @@ test.skipIf(process.platform !== 'darwin')('Apple Silicon preparation checks bot
     writeFileSync(join(tmp, 'native-components.json'), JSON.stringify(data));
     writeFileSync(zip, 'damaged');
     assert.match(invoke().stderr, /Checksum mismatch for onnxruntime/);
+    assert.equal(existsSync(zip), false);
     writeFileSync(tar, 'damaged');
     assert.match(invoke().stderr, /Checksum mismatch for sherpa/);
   } finally {
