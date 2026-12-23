@@ -158,6 +158,8 @@ An explicit local load request after the mode switch cancels that deferred relea
 
 The default idle limit is five minutes. Setting it to zero disables idle unloading, while a later switch to cloud still releases unused local weights. The next local dictation restores the model in parallel with capture. A local file job uses its initial configuration for restoration, so changing mode while the file is being decoded does not prevent its local model from being restored.
 
+On Apple Silicon, automatic Sherpa startup queues its verification on the recognition thread. The engine can skip a duplicate load if dictation already brought the same model into memory. For a prepared cache it checks the original files and the graph concurrently, then rechecks the selected model and mode before opening it. Explicit selection and device changes still validate the original bundle before entering the queue.
+
 For an unloaded Sherpa model, Sotto can start verifying the original files and any prepared cache while the microphone opens. The recognizer is created only after capture succeeds. If the device takes too long to open or the engine queue is full, Sotto falls back to the usual restore after capture starts. This can repeat verification on a slow device. Whisper starts restoring after the microphone opens.
 
 All context creation and destruction stays on the engine's owning thread, and bundle verification remains mandatory on load and restore. Model-ready means that the native context is loaded. Whisper allocates its decoding state on the first inference, so model-ready does not include all first-dictation work.

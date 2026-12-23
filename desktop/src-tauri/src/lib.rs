@@ -430,7 +430,7 @@ pub(crate) async fn load_model_into_engine(
         if !crate::model::is_downloaded(&id) {
             return Err(format!("model {id} not downloaded"));
         }
-        if engine.is_sherpa() {
+        if engine.is_sherpa() && !reason.verifies_on_engine() {
             // Mandatory closed-registry validation before crossing the Sherpa C
             // boundary. A malformed ONNX graph can abort the process via a C++
             // exception rather than return a Rust error.

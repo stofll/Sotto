@@ -39,6 +39,16 @@ impl ModelLoadReason {
         }
     }
 
+    pub(crate) fn verifies_on_engine(self) -> bool {
+        self == Self::Restore
+            || (self == Self::Startup
+                && cfg!(all(
+                    sotto_sherpa,
+                    target_os = "macos",
+                    target_arch = "aarch64"
+                )))
+    }
+
     fn shows_status(self) -> bool {
         self != Self::Restore
     }
@@ -853,9 +863,7 @@ impl Engine {
         // is read the original has either succeeded — and this is it — or
         // failed, leaving the slot empty for a genuine retry.
         //
-        // A request for the model as it is already loaded is the same race the
-        // other way round: startup's auto-load hashes the bundle before it
-        // queues, and a first dictation in the meantime restores the model.
+        // Startup and the first dictation can also race for the same slot.
         let loaded = crate::mutex_recover::lock(&self.current_model)
             .as_ref()
             .is_some_and(|m| m.id == name);
@@ -867,13 +875,42 @@ impl Engine {
             }
             return;
         }
+        // Queue before hashing so a concurrent restore cannot start a second
+        // read. Keep the resident model until the files and route are checked.
+        #[cfg(sotto_sherpa)]
+        let startup = if reason == ModelLoadReason::Startup
+            && reason.verifies_on_engine()
+            && matches!(spec, crate::model::ModelLoadSpec::Sherpa { .. })
+        {
+            let result = crate::model_cache::check_open(&name, reason);
+            if !crate::model_load_is_current(&self.app, &name, reason, Some(&spec)) {
+                let _ = reply.send(Ok(()));
+                return;
+            }
+            match result {
+                Ok(checked) => Some(checked),
+                Err(message) => {
+                    let _ = reply.send(Err(message));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if reason.shows_status() {
             let _ = self
                 .events
                 .blocking_send(EngineEvent::ModelLoading { name: name.clone() });
         }
         log::info!("loading model {name} ({spec:?}, {reason:?})");
-        let result = self.load(&name, spec, reason, can_open);
+        let result = self.load(
+            &name,
+            spec,
+            reason,
+            can_open,
+            #[cfg(sotto_sherpa)]
+            startup,
+        );
         self.publish_model(&name);
         match result {
             Ok(()) => {
@@ -915,6 +952,7 @@ impl Engine {
         spec: crate::model::ModelLoadSpec,
         reason: ModelLoadReason,
         can_open: impl FnOnce() -> bool,
+        #[cfg(sotto_sherpa)] startup: Option<crate::model_cache::CheckedOpen>,
     ) -> Result<(), String> {
         self.drop_models("replace");
         let loaded_spec = spec.clone();
@@ -931,7 +969,10 @@ impl Engine {
                 // blocking capture or the UI.
                 let threads = crate::sherpa::inference_threads(name);
                 #[cfg(sotto_sherpa)]
-                let cached = crate::model_cache::open(name, &files, threads, reason, can_open)?;
+                let cached = match startup {
+                    Some(checked) => checked.open(&files, threads, can_open),
+                    None => crate::model_cache::open(name, &files, threads, reason, can_open),
+                }?;
                 #[cfg(not(sotto_sherpa))]
                 let cached = {
                     if reason == ModelLoadReason::Restore {

@@ -63,7 +63,7 @@ pub(crate) fn info(entry: &Entry) -> Option<CacheInfo> {
 }
 
 #[cfg(sotto_sherpa)]
-pub(crate) use native::{is_cache_file, open, reserve_delete, Deletion};
+pub(crate) use native::{check_open, is_cache_file, open, reserve_delete, CheckedOpen, Deletion};
 
 #[cfg(sotto_sherpa)]
 mod native {
@@ -454,8 +454,15 @@ mod native {
         }
     }
 
-    // Explicit loads already verified the original on the blocking pool.
-    // Restores always check it, even with a valid cache.
+    // A check applies to a single queued open. Keep the reservation through
+    // route validation and native construction, including cancellation.
+    pub(crate) struct CheckedOpen {
+        _access: Option<Reservation>,
+        id: &'static str,
+        graph: Option<(Cache<'static>, bool)>,
+        reason: crate::whisper::ModelLoadReason,
+    }
+
     pub(crate) fn open(
         name: &str,
         files: &BundleFiles,
@@ -463,7 +470,14 @@ mod native {
         reason: crate::whisper::ModelLoadReason,
         can_open: impl FnOnce() -> bool,
     ) -> Result<Option<SherpaRecognizer>, String> {
-        let restore = reason == crate::whisper::ModelLoadReason::Restore;
+        check_open(name, reason)?.open(files, threads, can_open)
+    }
+
+    pub(crate) fn check_open(
+        name: &str,
+        reason: crate::whisper::ModelLoadReason,
+    ) -> Result<CheckedOpen, String> {
+        let check_source = reason.verifies_on_engine();
         let entry = model::bundle_manifest_entry(name)?;
         let access = match Reservation::claim(entry, Operation::Opening) {
             Ok(guard) => Some(guard),
@@ -478,36 +492,60 @@ mod native {
         });
         let started = std::time::Instant::now();
         let verified = match cache.as_ref() {
-            Some((cache, index)) => cache.verify(index, restore),
-            None if restore => model::verify_bundle_files(name).map(|_| false),
+            Some((cache, index)) => cache.verify(index, check_source),
+            None if check_source => model::verify_bundle_files(name).map(|_| false),
             None => Ok(false),
         };
-        if restore || cache.is_some() {
+        if check_source || cache.is_some() {
             crate::whisper::log_model_timing("verify", reason.label(), started, verified.is_ok());
         }
         let valid = verified?;
-        if !can_open() {
-            return Err("capture restore not confirmed".into());
-        }
-        let Some((cache, _)) = cache else {
-            return Ok(None);
-        };
-        if valid {
-            let started = std::time::Instant::now();
-            if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
-                crate::whisper::log_model_timing("cached_context", reason.label(), started, true);
-                return Ok(Some(recognizer));
+        Ok(CheckedOpen {
+            _access: access,
+            id: entry.public_id,
+            graph: cache.map(|(cache, _)| (cache, valid)),
+            reason,
+        })
+    }
+
+    impl CheckedOpen {
+        pub(crate) fn open(
+            self,
+            files: &BundleFiles,
+            threads: i32,
+            can_open: impl FnOnce() -> bool,
+        ) -> Result<Option<SherpaRecognizer>, String> {
+            if self.id != files.public_id {
+                return Err("MODEL_BUNDLE_MISMATCH".into());
             }
+            if !can_open() {
+                return Err("capture restore not confirmed".into());
+            }
+            let Some((cache, valid)) = self.graph else {
+                return Ok(None);
+            };
+            if valid {
+                let started = std::time::Instant::now();
+                if let Ok(recognizer) = cache.recognizer(&cache.graph, files, threads) {
+                    crate::whisper::log_model_timing(
+                        "cached_context",
+                        self.reason.label(),
+                        started,
+                        true,
+                    );
+                    return Ok(Some(recognizer));
+                }
+            }
+            cache.invalidate();
+            log::warn!("model cache rejected, using the original bundle");
+            Ok(None)
         }
-        cache.invalidate();
-        log::warn!("model cache rejected, using the original bundle");
-        Ok(None)
     }
 
     impl Cache<'_> {
-        fn verify(&self, index: &Index, restore: bool) -> Result<bool, String> {
+        fn verify(&self, index: &Index, check_source: bool) -> Result<bool, String> {
             std::thread::scope(|s| {
-                let original = restore.then(|| {
+                let original = check_source.then(|| {
                     std::thread::Builder::new()
                         .spawn_scoped(s, || model::verify_bundle_files(self.entry.public_id))
                 });
@@ -570,6 +608,32 @@ mod native {
             }
             assert_eq!(crate::model_cache::info(model).unwrap().state, "absent");
             fs::create_dir_all(cache.index.parent().unwrap()).unwrap();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            {
+                use crate::whisper::ModelLoadReason::Startup;
+                let id = model.public_id;
+                let model::ModelLoadSpec::Sherpa { files, .. } =
+                    model::model_load_spec(id, false).unwrap()
+                else {
+                    panic!()
+                };
+                // The sparse bundle has the expected sizes, but contains no valid weights.
+                let rejected = || {
+                    let result = open(id, &files, 1, Startup, || panic!("unchecked source"));
+                    assert!(matches!(result, Err(s) if s.contains("SHA256_MISMATCH")));
+                };
+                rejected();
+                fs::write(&cache.graph, b"graph").unwrap();
+                let index = Index {
+                    profile: Profile::new(id, "cpu"),
+                    version: Cache::version().into(),
+                    bytes: 5,
+                    sha256: model::file_digest(&cache.graph).unwrap(),
+                };
+                fs::write(&cache.index, serde_json::to_vec(&index).unwrap()).unwrap();
+                assert!(cache.read_index().is_some());
+                rejected();
+            }
             fs::write(&cache.index, b"stale").unwrap();
             reserve_delete(model).unwrap().invalidate();
             assert!(!cache.index.exists());
