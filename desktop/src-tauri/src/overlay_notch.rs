@@ -1,5 +1,5 @@
 //! Window geometry of the notch shell, the one layout whose size depends on
-//! the screen (docs/overlay-customization.md, "Sizes stay named").
+//! the screen (docs/overlay.md, "Sizes and invariants").
 //!
 //! On a Mac with a camera notch the band is as tall as the notch and as wide
 //! as the notch plus an ear on each side. Everywhere else the named size in

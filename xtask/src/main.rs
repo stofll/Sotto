@@ -48,6 +48,7 @@ fn run() -> Result<(), String> {
         }
         "scripts-test" => run_scripts_tests(&root),
         "site-check" => run_site_check(&root),
+        "docs" => run_bun_inherit(&root, &["scripts/check-docs.mjs"]),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -70,7 +71,8 @@ fn print_usage() {
          \x20 i18n [--keys]            Check i18n keys and eager t() calls via Bun\n\
          \x20 check [--all]            Run desktop checks in parallel (--all adds setup, site, scripts)\n\
          \x20 scripts-test             Run scripts/*.test.mjs in parallel via Bun\n\
-         \x20 site-check               Run site typecheck, tests, and Astro build via Bun"
+         \x20 site-check               Run site typecheck, tests, and Astro build via Bun\n\
+         \x20 docs                     Check documentation size budgets, index, and local links"
     );
 }
 
@@ -380,6 +382,15 @@ fn run_all_checks(root: &Path) -> Result<(), String> {
                 let res = run_scripts_tests_quiet(root);
                 TaskResult {
                     name: "scripts tests",
+                    elapsed: t0.elapsed(),
+                    result: res,
+                }
+            }),
+            scope.spawn(|| {
+                let t0 = Instant::now();
+                let res = run_bun_captured(root, &["scripts/check-docs.mjs"]).map(|_| ());
+                TaskResult {
+                    name: "docs gate",
                     elapsed: t0.elapsed(),
                     result: res,
                 }

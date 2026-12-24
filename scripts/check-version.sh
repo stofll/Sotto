@@ -6,7 +6,7 @@
 #
 # The optional tag is checked against the application version.  Keeping this
 # check independent of git state lets CI run it on a detached tag checkout and
-# lets scripts/release.sh use the same source-of-truth checks locally.
+# lets contributors verify version parity locally.
 
 set -eu
 

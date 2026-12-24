@@ -3,10 +3,6 @@ name: UI tests
 on:
   pull_request:
     branches: [main]
-    # This checks the application UI from desktop/. The landing page in site/
-    # is unrelated and is covered by its own build.
-    paths-ignore:
-      - 'site/**'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,14 +13,47 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ui-tests-${{ github.event_name }}-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Filter via a job rather than `paths-ignore` so the required `browser-ui`
+  # check always reports a conclusion on docs-only and site-only pull requests.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo 'Not a pull request — running full UI tests.'
+            echo 'ui=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate \
+            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
+            --jq '.[].filename') || files=''
+          if [ -z "$files" ] || grep -qvE '^(site/|docs/|[^/]+\.md$)' <<< "$files"; then
+            echo 'Application or test files changed — running full UI tests.'
+            echo 'ui=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Docs/site-only changes — skipping Playwright browser matrix.'
+            echo 'ui=false' >> "$GITHUB_OUTPUT"
+          fi
+
   browser-tests:
     name: browser-tests (${{ matrix.mode }}, ${{ matrix.browser }}, ${{ matrix.shard }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ui != 'false' }}
     runs-on: ubuntu-24.04
     # Separate step limits: a slow apt mirror once spent 9.5 minutes installing
     # browser dependencies and left too little of a shared limit for the tests.
@@ -88,11 +117,17 @@ jobs:
   # Preserve the single check name used to gate the PR.
   browser-ui:
     if: always()
-    needs: browser-tests
+    needs: [changes, browser-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
       - name: Require both browsers and build modes to pass
         env:
+          UI_NEEDED: ${{ needs.changes.outputs.ui }}
           BROWSER_RESULT: ${{ needs.browser-tests.result }}
-        run: test "$BROWSER_RESULT" = success
+        run: |
+          if [ "$UI_NEEDED" = 'false' ]; then
+            echo 'Docs/site-only changes — UI tests not needed.'
+            exit 0
+          fi
+          test "$BROWSER_RESULT" = success

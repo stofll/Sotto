@@ -22,6 +22,8 @@ on:
     # page merge has no dependencies to warm.
     paths-ignore:
       - 'site/**'
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -120,11 +122,11 @@ jobs:
           # An empty response means the list could not be fetched. This gate
           # exists to save minutes, not to gate correctness: silence is read as
           # "the app was touched", and the required checks run for real.
-          if printf '%s\n' "$files" | grep -qvE '^site/'; then
-            echo 'Changes outside site/ — checking everything.'
+          if [ -z "$files" ] || grep -qvE '^(site/|docs/|[^/]+\.md$)' <<< "$files"; then
+            echo 'Application or build changes detected — checking everything.'
             echo 'app=true' >> "$GITHUB_OUTPUT"
           else
-            echo 'site/-only changes — skipping the application checks.'
+            echo 'Docs/site-only changes — skipping Rust, frontend, and security build jobs.'
             echo 'app=false' >> "$GITHUB_OUTPUT"
           fi
 
@@ -198,9 +200,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
-      - name: Report the required check for website-only changes
+      - name: Report the required check for docs/site-only changes
         if: needs.changes.outputs.app == 'false'
-        run: echo 'site/-only changes — the application build is not needed.'
+        run: echo 'Docs/site-only changes — the application build is not needed.'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.app != 'false'
@@ -563,7 +565,7 @@ jobs:
   static-gate:
     name: Static gate — no sidecar_invoke / Python runtime
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.app != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -576,23 +578,34 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      - name: Documentation budget, links, and repo hygiene
+        run: |
+          bun test --timeout 30000 ./scripts/check-docs.test.mjs
+          bun scripts/check-docs.mjs
+
       - name: Release version regression tests
+        if: needs.changes.outputs.app != 'false'
         run: bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs
 
       - name: CPU baseline regression tests
+        if: needs.changes.outputs.app != 'false'
         run: bun test --timeout 30000 ./scripts/check-ggml-baseline.test.mjs ./scripts/native-cache-key.test.mjs
 
       - name: Native dependency inventory regressions
+        if: needs.changes.outputs.app != 'false'
         run: bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs
 
       - name: Speech evaluation tool regressions
+        if: needs.changes.outputs.app != 'false'
         run: python3 -m unittest discover -s scripts -p '*speech_eval*.py'
 
       - name: Application version consistency
+        if: needs.changes.outputs.app != 'false'
         run: sh scripts/check-version.sh
 
       # Pin actions to immutable commits so tag moves cannot change CI code.
       - name: Every GitHub Action is pinned to a commit SHA
+        if: needs.changes.outputs.app != 'false'
         run: |
           # Pinned means either a full SHA or a workflow from this same
           # repository (`./…`), which has no third-party owner who could swap
@@ -602,11 +615,12 @@ jobs:
           if [ -n "$floating" ]; then
             echo "::error::These actions are not pinned to a full commit SHA:"
             echo "$floating"
-            echo "See docs/development.md → Pinned GitHub Actions"
+            echo "See docs/development.md → Pinned GitHub Actions and dependency audits"
             exit 1
           fi
 
       - name: No sidecar_invoke in frontend
+        if: needs.changes.outputs.app != 'false'
         run: |
           if grep -rn "sidecar_invoke" desktop/src/; then
             echo "::error::sidecar_invoke must not appear in the frontend"
@@ -614,6 +628,7 @@ jobs:
           fi
 
       - name: No Python runtime files
+        if: needs.changes.outputs.app != 'false'
         run: |
           # Use `git ls-files` (not `find`) for path-aware gating.
           # `find -path` syntax for excluding dirs is brittle across

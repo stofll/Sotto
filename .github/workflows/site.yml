@@ -104,6 +104,9 @@ jobs:
       - run: bun run typecheck
       - run: bun run build
       - run: bun run test
+      - name: Check documentation budget and links
+        working-directory: .
+        run: bun scripts/check-docs.mjs
       - name: Install Python test environment
         working-directory: .
         run: |
