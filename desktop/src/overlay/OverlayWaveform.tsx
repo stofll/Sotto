@@ -55,6 +55,7 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
   const waveRef = useRef<HTMLDivElement>(null);
   const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
   const levelsRef = useRef<number[]>([]);
+  const shownRef = useRef<number[]>([]);
   const ring: Ring | null = circular ? compact ? "compact" : "full" : null;
   const [count, setCount] = useState(ring ? RINGS[ring].count : MIN_BARS);
 
@@ -81,7 +82,14 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     const levels = levelsRef.current;
     levels.splice(0, Math.max(0, levels.length - count));
     while (levels.length < count) levels.unshift(IDLE_LEVEL);
-    for (let index = 0; index < count; index++) paintBar(barsRef.current[index], reading(levels, index), ring, variant === "pixel");
+    // Resizing shifts the history. The next frame must compare against what
+    // was painted at each new index, even if the animation was asleep.
+    const shown = shownRef.current;
+    shown.length = count;
+    for (let index = 0; index < count; index++) {
+      shown[index] = reading(levels, index);
+      paintBar(barsRef.current[index], shown[index], ring, variant === "pixel");
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `reading` only depends on these
   }, [count, ring, variant]);
 
@@ -94,7 +102,7 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     const pixel = variant === "pixel";
     // Readings arrive about 30 times a second. Smooth bars glide to each one on
     // the shared ~60 fps clock; pixel bars snap by design, so they paint per reading.
-    const shown: number[] = [];
+    const shown = shownRef.current;
     const runner = frameRunner((_now, seconds) => {
       const levels = levelsRef.current, step = easeStep(seconds, 0.035);
       for (let index = 0; index < barsRef.current.length; index++) {

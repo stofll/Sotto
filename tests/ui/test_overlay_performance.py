@@ -226,6 +226,36 @@ def test_settled_waveform_sleeps_during_silence_and_wakes_on_speech(app, page, f
     expect(bars.last).to_have_attribute("data-active", "true")
 
 
+def test_pill_clears_peak_after_limit_timer_shrinks_waveform(app, page):
+    observe_preview_work(page)
+    page.set_viewport_size({"width": 310, "height": 56})
+    page.emulate_media(reduced_motion="reduce")
+    ui = app("overlay", config={"overlay": {"form": "pill", "show_timer": False}})
+    ui.emit("recording-started", 42)
+    bars = page.locator(".overlay-waveform > span")
+    expect(bars.last).to_be_visible()
+    silence = """bars => {
+        for (const _ of bars) window.__sottoTest.emit('audio-level', {level: 0});
+    }"""
+    bars.evaluate_all(silence)
+    expect_idle_preview(page)
+    ui.emit("audio-level", {"level": 1})
+    expect(bars.last).to_have_css("height", "26px")
+    # Let the animation stop so the resize paints the peak before the next sample.
+    expect_idle_preview(page)
+    count = bars.count()
+    ui.emit("recording-limit", {"session_id": 42, "remaining_seconds": 15})
+    page.wait_for_function(
+        "n => document.querySelectorAll('.overlay-waveform > span').length < n",
+        arg=count,
+    )
+    expect(bars.last).to_have_attribute("data-active", "true")
+    bars.evaluate_all(silence)
+    active = page.locator('.overlay-waveform > span[data-active="true"]')
+    expect(active).to_have_count(0)
+    expect(bars.last).to_have_css("height", "5px")
+
+
 def test_reduced_motion_glow_responds_without_animating_distortion(app, page):
     page.emulate_media(reduced_motion="reduce")
     ui = app("overlay", config={"overlay": {"form": "glow"}})
@@ -304,15 +334,15 @@ def test_glow_batches_blurred_strokes(app, page):
     })()""")
     ui = app("overlay", config={"overlay": {"form": "glow"}})
     ui.emit("recording-started", 42)
-    expect(page.locator("[data-voice-beam]")).to_be_visible()
+    beam = page.locator("[data-voice-beam]")
+    expect(beam).to_be_visible()
     ui.emit("audio-level", {"level": 0.8})
-    page.wait_for_function("window.bandFrames.length >= 5")
+    warp = beam.locator('[data-voice-beam-warp="inner"]')
+    # Silent frames can accumulate before the first audio event.
+    expect(warp).to_have_css("clip-path", re.compile(r"^path\("))
+    clip = warp.evaluate("el => getComputedStyle(el).clipPath")
     gradients = page.evaluate("window.bandGradients")
     assert 0 < gradients <= 4
-    beam = page.locator("[data-voice-beam]")
-    warp = beam.locator('[data-voice-beam-warp="inner"]')
-    clip = warp.evaluate("el => getComputedStyle(el).clipPath")
-    assert clip.startswith("path(")
     ui.emit("audio-level", {"level": 0.3})
     frames = page.evaluate("window.bandFrames.length")
     page.wait_for_function("start => window.bandFrames.length >= start + 5", arg=frames)
