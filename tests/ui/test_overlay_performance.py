@@ -174,3 +174,183 @@ def test_unfocused_real_overlay_keeps_animating_and_stops_after_reset(
     ui.emit("overlay-reset")
     expect(page.locator("[data-voice-beam]")).to_have_count(0)
     expect_idle_preview(page)
+
+
+@pytest.mark.parametrize("form", ["pill", "bead"])
+def test_active_bars_keep_their_glow_without_per_bar_blur(app, page, form):
+    ui = app("overlay", config={"overlay": {"form": form}})
+    ui.emit("recording-started", 42)
+    ui.emit("audio-level", {"level": 1})
+    bar = page.locator(".overlay-waveform > span").last
+    expect(bar).to_have_attribute("data-active", "true")
+    layers = bar.evaluate("""bar => [null, '::before', '::after'].map(pseudo => {
+        const style = getComputedStyle(bar, pseudo);
+        return [style.boxShadow, style.filter, style.backgroundImage];
+    })""")
+    assert all(shadow == "none" and "blur(" not in fx for shadow, fx, _ in layers)
+    assert any("radial-gradient" in background for _, _, background in layers)
+    halo = """bar => {
+        const style = getComputedStyle(bar, '::before');
+        return [style.backgroundImage, style.backgroundSize];
+    }"""
+    image, loud = bar.evaluate(halo)
+    ui.emit("audio-level", {"level": 0.25})
+    expect(bar).to_have_css("height", "16px" if form == "pill" else "7.5px")
+    same_image, quiet = bar.evaluate(halo)
+    assert same_image == image
+    assert quiet != loud
+    ui.emit("audio-level", {"level": 0})
+    expect(bar).to_have_attribute("data-active", "false")
+
+
+@pytest.mark.parametrize("form", ["pill", "bead"])
+def test_settled_waveform_sleeps_during_silence_and_wakes_on_speech(app, page, form):
+    observe_preview_work(page)
+    ui = app("overlay", config={"overlay": {"form": form, "show_timer": False}})
+    ui.emit("recording-started", 42)
+    bars = page.locator(".overlay-waveform > span")
+    expect(bars.last).to_be_visible()
+    ui.emit("audio-level", {"level": 1})
+    expect(bars.last).to_have_attribute("data-active", "true")
+    page.evaluate("""() => {
+        const count = document.querySelectorAll('.overlay-waveform > span').length;
+        for (let i = 0; i < count; i++) window.__sottoTest.emit('audio-level', {level: 0});
+    }""")
+    expect(bars.last).to_have_attribute("data-active", "false")
+    expect_idle_preview(page)
+    before = page.evaluate("window.__previewWork.frames")
+    ui.emit("audio-level", {"level": 0})
+    page.wait_for_timeout(150)
+    assert page.evaluate("window.__previewWork.frames") == before
+    ui.emit("audio-level", {"level": 1})
+    expect(bars.last).to_have_attribute("data-active", "true")
+
+
+def test_reduced_motion_glow_responds_without_animating_distortion(app, page):
+    page.emulate_media(reduced_motion="reduce")
+    ui = app("overlay", config={"overlay": {"form": "glow"}})
+    ui.emit("recording-started", 42)
+    beam = page.locator("[data-voice-beam]")
+    expect(beam).to_be_visible()
+    ui.emit("audio-level", {"level": 0.8})
+    page.wait_for_function("""() => {
+        const el = document.querySelector('[data-voice-beam]');
+        return parseFloat(el.style.getPropertyValue('--vb-bh-' + el.dataset.voiceBeam)) > 1;
+    }""")
+    expect(beam.locator("[data-voice-beam-warp]:visible")).to_have_count(0)
+
+
+def test_glow_keeps_the_rim_separate_and_groups_bloom_on_chromium(
+    app, page, browser_name
+):
+    ui = app("overlay", config={"overlay": {"form": "glow"}})
+    ui.emit("recording-started", 42)
+    beam = page.locator("[data-voice-beam]")
+    expect(beam).to_be_visible()
+    ui.emit("audio-level", {"level": 1})
+    expect(beam.locator("[data-voice-beam-warp]:visible")).to_have_count(2)
+    layers = beam.evaluate("""el => [
+        getComputedStyle(el, '::after'), getComputedStyle(el, '::before'),
+        getComputedStyle(el.querySelector('[data-voice-beam-warp="inner"]')),
+        getComputedStyle(el.querySelector('[data-voice-beam-bloom]')),
+        getComputedStyle(el.querySelector('[data-voice-beam-warp="bloom"]'))
+    ].map(style => style.willChange)""")
+    assert layers[:3] == ["transform"] * 3
+    assert layers[3:] == ["transform" if browser_name == "webkit" else "auto"] * 2
+
+
+def test_glow_only_paints_distortion_when_the_band_reaches_the_card(app, page):
+    ui = app("overlay", config={"overlay": {"form": "glow"}})
+    ui.emit("recording-started", 42)
+    beam = page.locator("[data-voice-beam]")
+    expect(beam).to_be_visible()
+    layers = beam.locator("[data-voice-beam-warp]:visible")
+    expect(layers).to_have_count(0)
+    ui.emit("audio-level", {"level": 1})
+    expect(layers).to_have_count(2)
+    ui.emit("audio-level", {"level": 0})
+    expect(layers).to_have_count(0)
+    ui.emit("audio-level", {"level": 1})
+    expect(layers).to_have_count(2)
+
+
+def test_glow_batches_blurred_strokes(app, page):
+    page.add_init_script("""(() => {
+        const ctx = CanvasRenderingContext2D.prototype;
+        const gradient = ctx.createLinearGradient;
+        window.bandGradients = 0;
+        ctx.createLinearGradient = function(...args) {
+            if (this.canvas.hasAttribute('data-voice-beam-band')) window.bandGradients++;
+            return gradient.apply(this, args);
+        };
+        const clear = ctx.clearRect;
+        ctx.clearRect = function(...args) {
+            if (this.canvas.hasAttribute('data-voice-beam-band')) {
+                window.bandFrames.push(0);
+            }
+            return clear.apply(this, args);
+        };
+        window.bandFrames = [];
+        for (const name of ['stroke', 'drawImage']) {
+            const draw = ctx[name];
+            ctx[name] = function(...args) {
+                if (this.canvas.hasAttribute('data-voice-beam-band') &&
+                    this.filter?.includes('blur(')) {
+                    window.bandFrames[window.bandFrames.length - 1]++;
+                }
+                return draw.apply(this, args);
+            };
+        }
+    })()""")
+    ui = app("overlay", config={"overlay": {"form": "glow"}})
+    ui.emit("recording-started", 42)
+    expect(page.locator("[data-voice-beam]")).to_be_visible()
+    ui.emit("audio-level", {"level": 0.8})
+    page.wait_for_function("window.bandFrames.length >= 5")
+    gradients = page.evaluate("window.bandGradients")
+    assert 0 < gradients <= 4
+    beam = page.locator("[data-voice-beam]")
+    warp = beam.locator('[data-voice-beam-warp="inner"]')
+    clip = warp.evaluate("el => getComputedStyle(el).clipPath")
+    assert clip.startswith("path(")
+    ui.emit("audio-level", {"level": 0.3})
+    frames = page.evaluate("window.bandFrames.length")
+    page.wait_for_function("start => window.bandFrames.length >= start + 5", arg=frames)
+    assert page.evaluate("window.bandGradients") == gradients
+    assert warp.evaluate("el => getComputedStyle(el).clipPath") != clip
+    beam.evaluate("el => el.style.width = '280px'")
+    page.wait_for_function("count => window.bandGradients > count", arg=gradients)
+    if page.evaluate("'filter' in CanvasRenderingContext2D.prototype"):
+        assert 0 < page.evaluate("Math.max(...window.bandFrames)") <= 5
+    else:
+        expect(page.locator("[data-voice-beam-band-halo]")).to_be_visible()
+
+
+def test_glow_recovers_full_cadence_after_slow_start(app, page):
+    ui = app("overlay", config={"overlay": {"form": "glow"}})
+    page.evaluate("""() => {
+        const queue = new Map();
+        let id = 0, now = 100;
+        window.requestAnimationFrame = cb => { queue.set(++id, cb); return id; };
+        window.cancelAnimationFrame = key => queue.delete(key);
+        window.advanceFrames = (count, ms) => {
+            const beam = document.querySelector('[data-voice-beam]');
+            let changes = 0;
+            for (let i = 0; i < count; i++) {
+                const previous = beam.getAttribute('style');
+                const pending = Array.from(queue.values());
+                queue.clear();
+                now += ms;
+                pending.forEach(cb => cb(now));
+                if (beam.getAttribute('style') !== previous) changes++;
+            }
+            return changes;
+        };
+    }""")
+    ui.emit("recording-started", 42)
+    expect(page.locator("[data-voice-beam]")).to_be_visible()
+    ui.emit("audio-level", {"level": 0.8})
+    page.evaluate("advanceFrames(25, 30)")
+    assert 4 <= page.evaluate("advanceFrames(10, 30)") <= 6
+    page.evaluate("advanceFrames(30, 1000 / 60)")
+    assert page.evaluate("advanceFrames(30, 1000 / 60)") >= 29

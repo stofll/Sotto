@@ -158,7 +158,6 @@
 .ovs-level .overlay-waveform { width: 100%; height: 100%; }
 .ovs[data-radius="sharp"] .overlay-waveform > span, .overlay-waveform--pixel > span { border-radius: 0; transition: none; }
 .overlay-waveform--pixel > span[data-active="true"] { background: var(--overlay-wave-mid); }
-.overlay-waveform--pixel > span[data-active="true"]::after { content: none; }
 .ovs-ring { position: absolute; inset: 0; }
 .ovs-ring--small { position: relative; inset: auto; width: 30px; height: 30px; }
 .ovs-px { display: block; flex: 0 0 auto; }

@@ -7,7 +7,7 @@
  * events instead of opening a Web Audio graph.
  */
 
-import { voiceLobes, LOBE_SPAN } from './styles';
+import { isWebKit, voiceLobes, LOBE_SPAN } from './styles';
 
 /**
  * Shared driver for the voice reaction.
@@ -125,6 +125,9 @@ interface VoiceInstance {
   /** The halo's own canvas where the context cannot blur (WebKit); the CSS blur differs per canvas. */
   haloCanvas: HTMLCanvasElement | null;
   haloCtx: CanvasRenderingContext2D | null;
+  /** Reuse one padded surface for all the ridge strokes with the same blur. */
+  ridgeCtx?: CanvasRenderingContext2D | null;
+  gradients?: { start: number; end: number; colors: Map<string, CanvasGradient> };
   /** The distortion filter's displacement and noise-offset primitives. */
   displace: SVGFEDisplacementMapElement | null;
   noiseShift: SVGFEOffsetElement | null;
@@ -162,15 +165,17 @@ const FRAME_INTERVAL = 1000 / 60 - 2;
 // attack, a 5 s breath, a 1 s sweep) are far slower than 30 Hz, so a
 // steady half rate reads better than a ragged full one. When the frame
 // gap stays above PACE_SLOW_GAP for PACE_SLOW_FOR, the driver runs every
-// other frame; every PACE_PROBE_EVERY it tries full rate again and stays
-// there if the gaps have closed. Capable devices never leave full rate.
+// other frame. A cold WebView may stall only during startup. Resume as
+// soon as callbacks stay smooth, with a periodic probe on slower displays.
 const PACE_SLOW_GAP = 22;
 const PACE_SLOW_FOR = 500;
+const PACE_RECOVERY_MS = 200;
 const PACE_PROBE_EVERY = 4000;
 let lastRaf = 0;
 let paceHalf = false;
 let paceSkip = false;
 let slowSince = 0;
+let smoothSince = 0;
 let probeAt = 0;
 const TWO_PI = Math.PI * 2;
 
@@ -232,11 +237,6 @@ const WARP_OFF_BELOW = 0.03;
 // which the region test shows WebKit handles), and pays the full cost.
 // (Every iOS browser is WebKit, whatever its name; only desktop Blink
 // carries "Chrome/".)
-const FILTER_REGION_OK = !(
-  typeof navigator !== 'undefined' &&
-  /AppleWebKit/.test(navigator.userAgent) &&
-  !/Chrome\/|Chromium\/|Edg\/|OPR\//.test(navigator.userAgent)
-);
 const FILTER_TOP_STEP = 0.05;
 const FILTER_TOP_MARGIN = 6;
 const FILTER_BOTTOM_MARGIN = 12;
@@ -358,20 +358,21 @@ function bandPoints(config: VoiceDriverConfig, f: BandFrame, cw: number, ch: num
   return pts;
 }
 
-/** The regions above and below the band line as clip-path polygons, so
+/** The regions above and below the band line as clip paths, so
  *  the distortion can be confined to the glow under the line. */
 function writeClips(el: HTMLElement, id: string, pts: Array<[number, number]>, cw: number, ch: number): void {
-  // Full scale for the layers that raster at the host's size, and half
-  // scale for the layers that raster at half size and are scaled back
-  // (see the stylesheet's resolution block).
-  for (const [suffix, k] of [['', 1], ['-z', 0.5]] as const) {
-    const px = (v: number) => (v * k).toFixed(1) + 'px';
-    const line = pts.map(([x, y]) => `${px(x)} ${px(y)}`);
-    const below = `polygon(0 ${px(ch)}, ${line.join(', ')}, ${px(cw)} ${px(ch)})`;
-    const above = `polygon(0 0, ${px(cw)} 0, ${px(cw)} ${px(ch)}, ${line.slice().reverse().join(', ')}, 0 ${px(ch)})`;
-    el.style.setProperty(`--vb-clip-below${suffix}-${id}`, below);
-    el.style.setProperty(`--vb-clip-above${suffix}-${id}`, above);
-  }
+  // Only the soft layers use the split. Match their raster scale.
+  const half = el.hasAttribute('data-voice-halfres');
+  const suffix = half ? '-z' : '';
+  // Both clips share the same edge. A single path string avoids parsing a
+  // pair of CSS lengths for each sample on every layer.
+  const px = (v: number) => (half ? v / 2 : v).toFixed(1);
+  const line = pts.map(([x, y]) => `${px(x)} ${px(y)}`).join(' ');
+  const region = `M0 ${px(ch)} L${line} ${px(cw)} ${px(ch)}`;
+  const below = `path("${region} Z")`;
+  const above = `path("${region} V0 H0 Z")`;
+  el.style.setProperty(`--vb-clip-below${suffix}-${id}`, below);
+  el.style.setProperty(`--vb-clip-above${suffix}-${id}`, above);
 }
 
 /** Keep the distortion filter's region to the strip under the band line
@@ -393,12 +394,9 @@ function fitFilterRegion(inst: VoiceInstance, pts: Array<[number, number]>, ch: 
 
 /** Draw the band: an organic bell traced by a core light with a red fringe
  *  above and a blue one below, split further and thickened by the voice. */
-function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]>): void {
+function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]>, cw: number, ch: number): void {
   const { canvas, ctx, el, config } = inst;
   if (!canvas || !ctx) return;
-  const cw = el.clientWidth;
-  const ch = el.clientHeight;
-  if (!cw || !ch) return;
 
   // The band is blurred, so its backing store never needs more than 2x:
   // a 3x phone draws 2.25x fewer pixels and looks the same.
@@ -430,12 +428,6 @@ function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]
   const dy = (4 + 12 * split) * config.scale;
   const dx = 4 * split * config.scale;
 
-  const trace = (ox: number, oy: number) => {
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0] + ox, pts[0][1] + oy);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0] + ox, pts[i][1] + oy);
-  };
-
   // The band as the gradient rim used to paint it: a thin ridge with a
   // linear ramp across its thickness (stacked strokes of shrinking width,
   // no blur), the red fringe riding above and the blue below, a faint
@@ -444,8 +436,7 @@ function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]
   const colours = { r: config.bandColors.above, g: config.bandColors.mid, c: config.bandColors.core, b: config.bandColors.below };
   const base = 0.42 * alpha;
   const thickness = 14 * bw;
-  // The old rim was a gradient in a blurred layer: soften every pass with
-  // a canvas blur where the browser has one. WebKit's 2D context has no
+  // The old rim was a gradient in a blurred layer. WebKit's 2D context has no
   // filter, and stacking hard strokes under shadow blur reads as bands
   // of solid colour — so there the strokes are drawn crisp and blurred by
   // CSS instead, at the same two radii: the ridge on this canvas
@@ -485,16 +476,23 @@ function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]
   ctx.globalCompositeOperation = 'source-over';
   const x0 = pts[0][0];
   const x1 = pts[pts.length - 1][0];
-  const endsFaded = (rgb: string, a: number) => {
-    // Fade the ends into the edge so the band never terminates in a stub.
+  // Only the opacity pulses. Keep the four ramps until their endpoints move.
+  if (inst.gradients?.start !== x0 || inst.gradients.end !== x1) {
+    inst.gradients = { start: x0, end: x1, colors: new Map() };
+  }
+  const { colors } = inst.gradients;
+  const endsFaded = (rgb: string) => {
+    const cached = colors.get(rgb);
+    if (cached) return cached;
     const grad = ctx.createLinearGradient(x0, 0, x1, 0);
     // A short fade when the line reaches the corners (the tail should be
     // seen there), the old long one when it ends inside the element.
     const fade = config.bandTail > 0 ? 0.015 : 0.18;
     grad.addColorStop(0, `rgba(${rgb}, 0)`);
-    grad.addColorStop(fade, `rgba(${rgb}, ${a.toFixed(3)})`);
-    grad.addColorStop(1 - fade, `rgba(${rgb}, ${a.toFixed(3)})`);
+    grad.addColorStop(fade, `rgb(${rgb})`);
+    grad.addColorStop(1 - fade, `rgb(${rgb})`);
     grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    colors.set(rgb, grad);
     return grad;
   };
 
@@ -505,21 +503,49 @@ function drawBand(inst: VoiceInstance, f: BandFrame, pts: Array<[number, number]
   if (canBlur) ctx.filter = `blur(${(blurPx * 3).toFixed(1)}px)`;
   hc.lineCap = 'round';
   hc.lineJoin = 'round';
-  hc.strokeStyle = endsFaded(colours.c, base * 0.3);
+  hc.strokeStyle = endsFaded(colours.c);
+  // Keep the original three-decimal alpha precision (halo strength × 0.3).
+  hc.globalAlpha = Math.round(base * 300) / 1000;
   hc.lineWidth = thickness * 2.2;
   hc.beginPath();
   hc.moveTo(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) hc.lineTo(pts[i][0], pts[i][1]);
   hc.stroke();
+  hc.globalAlpha = 1;
 
+  // Keep the part of the curve just outside the card: the blur spills back
+  // in from there, particularly at the corners and on quiet syllables.
+  if (canBlur && inst.ridgeCtx === undefined) {
+    inst.ridgeCtx = document.createElement('canvas').getContext('2d');
+  }
+  const layer = inst.ridgeCtx;
+  const pad = Math.ceil(3 * blurPx);
+  if (layer) {
+    const surface = layer.canvas;
+    if (surface.width !== pw + 2 * pad) surface.width = pw + 2 * pad;
+    if (surface.height !== ph + 2 * pad) surface.height = ph + 2 * pad;
+    layer.resetTransform();
+    layer.clearRect(0, 0, surface.width, surface.height);
+    layer.setTransform(dpr, 0, 0, dpr, pad, pad);
+    layer.lineCap = layer.lineJoin = 'round';
+  }
+  const band = layer ?? ctx;
   if (canBlur) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
   for (const ridge of ridges) {
+    band.strokeStyle = endsFaded(ridge.rgb);
+    band.beginPath();
+    band.moveTo(pts[0][0] + ridge.ox, pts[0][1] + ridge.oy);
+    for (let i = 1; i < pts.length; i++) band.lineTo(pts[i][0] + ridge.ox, pts[i][1] + ridge.oy);
     for (const [widthMul, alphaMul] of ramp) {
-      ctx.strokeStyle = endsFaded(ridge.rgb, base * ridge.a * alphaMul);
-      ctx.lineWidth = Math.max(0.6, thickness * widthMul);
-      trace(ridge.ox, ridge.oy);
-      ctx.stroke();
+      band.globalAlpha = Math.round(base * ridge.a * alphaMul * 1000) / 1000;
+      band.lineWidth = Math.max(0.6, thickness * widthMul);
+      band.stroke();
     }
+  }
+  band.globalAlpha = 1;
+  if (layer) {
+    ctx.resetTransform();
+    ctx.drawImage(layer.canvas, -pad, -pad);
   }
   if (canBlur) ctx.filter = 'none';
   ctx.globalCompositeOperation = 'source-over';
@@ -548,17 +574,21 @@ function frame(ts: number): void {
   const gap = lastRaf ? ts - lastRaf : 0;
   lastRaf = ts;
   if (paceHalf) {
-    paceSkip = !paceSkip;
-    if (paceSkip) return;
-    if (ts >= probeAt) {
+    if (gap > PACE_SLOW_GAP) smoothSince = 0;
+    else if (!smoothSince) smoothSince = ts;
+    if (ts >= probeAt || (smoothSince && ts - smoothSince >= PACE_RECOVERY_MS)) {
       paceHalf = false;
       slowSince = 0;
+    } else {
+      paceSkip = !paceSkip;
+      if (paceSkip) return;
     }
   } else if (gap > PACE_SLOW_GAP) {
     if (!slowSince) slowSince = ts;
     else if (ts - slowSince > PACE_SLOW_FOR) {
       paceHalf = true;
       paceSkip = false;
+      smoothSince = 0;
       probeAt = ts + PACE_PROBE_EVERY;
     }
   } else {
@@ -687,20 +717,24 @@ function paintInstance(inst: VoiceInstance, ts: number): void {
   // effect. It eases back the same way as processing ends.
   s.warp = follow(s.warp, config.processing ? 0 : 1, dt, WARP_IN_TAU, WARP_OUT_TAU);
   const warp = s.warp;
-  const warpOff = inst.displace != null && warp < WARP_OFF_BELOW;
+  const pts = cw && ch && (inst.ctx || inst.displace) ? bandPoints(config, frame, cw, ch) : null;
+  // The displaced layers are clipped below the polyline. Leave room for
+  // rounding the half-size clip coordinates to tenths of a pixel.
+  const warpOff = inst.displace != null && (
+    config.reducedMotion || warp < WARP_OFF_BELOW || !pts || pts.every(([, y]) => y >= ch + 0.2)
+  );
   if (warpOff !== inst.warpOff) {
     inst.warpOff = warpOff;
     if (warpOff) el.setAttribute('data-voice-warp', 'off');
     else el.removeAttribute('data-voice-warp');
   }
-  if (cw && ch && (inst.ctx || inst.displace)) {
-    const pts = bandPoints(config, frame, cw, ch);
+  if (pts) {
     if (inst.displace && !warpOff) writeClips(el, config.id, pts, cw, ch);
-    if (inst.filter && !warpOff && FILTER_REGION_OK) fitFilterRegion(inst, pts, ch);
-    if (inst.ctx) drawBand(inst, frame, pts);
+    if (inst.filter && !warpOff && !isWebKit) fitFilterRegion(inst, pts, ch);
+    if (inst.ctx) drawBand(inst, frame, pts, cw, ch);
   }
   if (inst.displace && !warpOff) {
-    const amount = config.reducedMotion ? 0 : config.distortion * 120 * config.scale * (0.15 + 0.85 * eff) * warp;
+    const amount = config.distortion * 120 * config.scale * (0.15 + 0.85 * eff) * warp;
     inst.displace.scale.baseVal = amount;
     if (inst.noiseShift) {
       inst.noiseShift.dx.baseVal = 8 * config.scale * Math.sin(tSec * 0.9);
@@ -737,6 +771,7 @@ function startLoop(): void {
     lastFrame = 0;
     lastRaf = 0;
     slowSince = 0;
+    paceHalf = false;
     rafId = requestAnimationFrame(frame);
   }
 }

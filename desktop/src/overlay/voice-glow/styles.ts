@@ -34,6 +34,11 @@ export interface VoiceLobe {
   band: 0 | 1 | 2;
 }
 
+export const isWebKit =
+  typeof navigator !== 'undefined' &&
+  /AppleWebKit/.test(navigator.userAgent) &&
+  !/Chrome\/|Chromium\/|Edg\/|OPR\//.test(navigator.userAgent);
+
 export const voiceLobes: readonly VoiceLobe[] = [
   { x: 0, w: 74, h: 46, band: 0 },
   { x: -36, w: 54, h: 40, band: 1 },
@@ -265,9 +270,6 @@ export function generateVoiceBeamCSS(options: GenerateVoiceStylesOptions): strin
     linear-gradient(to right, white, transparent ${zpx(cornerFade)}, transparent calc(100% - ${cornerFade}px * ${Z}), white);
   mask-composite: intersect, add;
   pointer-events: none;
-  /* Its own compositing layer: WebKit otherwise re-rasterizes the
-     filtered layer into the parent every frame on the CPU (a phone-sized
-     host runs at a sixth of the frame rate without this). */
   will-change: transform;
   z-index: 1;
   ${clip}
@@ -332,9 +334,7 @@ ${voiceLobes.map((lobe, i) => `  --vb-x${i}-${id}: ${lobe.x}px;
     linear-gradient(#fff 0 0);
   mask-composite: intersect, exclude;
   pointer-events: none;
-  /* Its own compositing layer: WebKit otherwise re-rasterizes the
-     filtered layer into the parent every frame on the CPU (a phone-sized
-     host runs at a sixth of the frame rate without this). */
+  /* Keep the hairline separate so the corners retain their antialiasing. */
   will-change: transform;
   z-index: 2;
   ${opacity('stroke', sStroke)}
@@ -356,10 +356,9 @@ ${distortion ? innerRule(`[data-voice-beam="${id}"][data-active] [data-voice-bea
   inset: 0;
   border-radius: ${zpx(innerRadius)};
   pointer-events: none;
-  /* Its own compositing layer: WebKit otherwise re-rasterizes the
-     filtered layer into the parent every frame on the CPU (a phone-sized
-     host runs at a sixth of the frame rate without this). */
-  will-change: transform;
+  /* WebKit needs separate bloom layers to avoid CPU repainting. Chromium
+     can combine them while the inner glow keeps the rounded clip stable. */
+  ${isWebKit ? 'will-change: transform;' : ''}
   opacity: 0;
 }
 
@@ -435,18 +434,9 @@ ${distortion ? `
   filter: blur(var(--vb-band-halo-blur-${id}, 0px)) ${hue} brightness(${b}) saturate(${s});
 }
 
-/* Resolution. The soft layers — inner light and its warp mirror, bloom and
-   its mirror — are rastered at half size and scaled back
-   up by the compositor: the box is halved, every length inside rides the
-   layer's factor \`--vb-z\` at 0.5 (the driver also writes the band-line
-   clips at half scale), and the will-change transform is rastered
-   pre-scale where the engine does that (Chromium, Safari 18). For blurred
-   gradients that is the same picture at a quarter of the raster and
-   filter work, which is what a phone at 3x runs out of. The 1px stroke
-   stays full-res on every screen: at half size it is half a CSS pixel,
-   which a 3x phone rasters into a faint smear instead of the hairline,
-   and the layer is cheap (no blur). The component sets
-   \`data-voice-halfres\`. */
+/* Halve the soft layers and their clip coordinates together. Engines
+   that raster before scaling only need to filter a quarter of the pixels.
+   The 1px stroke stays at full resolution. */
 [data-voice-beam="${id}"][data-voice-halfres]::before,
 [data-voice-beam="${id}"][data-voice-halfres] [data-voice-beam-warp],
 [data-voice-beam="${id}"][data-voice-halfres] [data-voice-beam-bloom] {
@@ -459,6 +449,10 @@ ${distortion ? `
   transform: translateZ(0) scale(2);
   transform-origin: 0 0;
 }
+${isWebKit ? '' : `[data-voice-beam="${id}"][data-voice-halfres] [data-voice-beam-bloom],
+[data-voice-beam="${id}"][data-voice-halfres] [data-voice-beam-warp="bloom"] {
+  transform: scale(2);
+}`}
 ${distortion ? `[data-voice-beam="${id}"][data-voice-halfres][data-active]::before,
 [data-voice-beam="${id}"][data-voice-halfres][data-fading]::before,
 [data-voice-beam="${id}"][data-voice-halfres][data-active] [data-voice-beam-bloom],

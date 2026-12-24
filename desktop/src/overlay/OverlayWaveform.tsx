@@ -28,8 +28,9 @@ function paintBar(bar: HTMLSpanElement | null, level: number, ring: Ring | null,
   // Pixel bars hold four heights, so a reading snaps instead of sliding.
   const visualLevel = pixel ? Math.round(Math.sqrt(level) * 3) / 3 : Math.sqrt(level);
   bar.style.height = `${ring ? RINGS[ring].base + visualLevel * RINGS[ring].span : Math.max(5, Math.round(5 + visualLevel * 21))}px`;
-  bar.style.setProperty("--bar-glow", `${6 + visualLevel * 8}px`);
-  bar.style.setProperty("--bar-glow-opacity", String(0.35 + visualLevel * 0.35));
+  // Bound distinct gradient sizes in the webview. Rounding moves the largest
+  // radius by at most 0.036 CSS px and never changes the height or easing.
+  if (!pixel && level > IDLE_LEVEL) bar.style.setProperty("--bar-level", String(Math.round(visualLevel * 256) / 256));
   const active = level > IDLE_LEVEL ? "true" : "false";
   if (bar.dataset.active !== active) bar.dataset.active = active;
 }
@@ -98,6 +99,7 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
       const levels = levelsRef.current, step = easeStep(seconds, 0.035);
       for (let index = 0; index < barsRef.current.length; index++) {
         const target = readingRef.current(levels, index);
+        if (shown[index] === target) continue;
         const eased = (shown[index] ?? target) + (target - (shown[index] ?? target)) * step;
         // An exponential ease never lands; settle on the reading once it is too close to see.
         shown[index] = Math.abs(target - eased) < 0.001 ? target : eased;
@@ -106,10 +108,12 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     });
     const stop = source((sample) => {
       const levels = levelsRef.current;
-      levels.push(sample);
-      levels.splice(0, Math.max(0, levels.length - barsRef.current.length));
       energy = energy * 0.78 + Math.sqrt(sample) * 0.22;
       surface?.style.setProperty("--overlay-energy", String(Math.max(0.08, energy)));
+      // Repeated samples still move the trace until the entire history is flat.
+      if (levels.every((value) => value === sample)) return;
+      levels.push(sample);
+      levels.splice(0, Math.max(0, levels.length - barsRef.current.length));
       if (!pixel) { runner.wake(); return; }
       for (let index = 0; index < barsRef.current.length; index++) paintBar(barsRef.current[index], readingRef.current(levels, index), ring, true);
     });
