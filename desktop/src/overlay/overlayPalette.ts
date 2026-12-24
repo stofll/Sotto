@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import type { OverlayPreferences } from "./overlayPreferences";
 
 const PALETTES = {
@@ -7,7 +6,7 @@ const PALETTES = {
 
 // Fixed lightness separates the dark surface, shell and waveform at every hue.
 // CSS retains OKLCH so the webview handles its display's color gamut.
-export function paletteVariables(hue: number, chroma: number): CSSProperties {
+export function paletteVariables(hue: number, chroma: number): Record<`--overlay-${string}`, string | number> {
   const color = (lightness: number, saturation = 1, alpha = 1) =>
     `oklch(${lightness} ${chroma * saturation} ${hue} / ${alpha})`;
   return {
@@ -21,7 +20,7 @@ export function paletteVariables(hue: number, chroma: number): CSSProperties {
     "--overlay-wave-top": color(0.9, 0.6),
     "--overlay-wave-mid": color(0.76),
     "--overlay-wave-bottom": color(0.62),
-  } as CSSProperties;
+  };
 }
 
 /** The hue and chroma the overlay is drawn with: a preset's own, or the custom palette's. */
@@ -31,7 +30,7 @@ export function paletteTone(preferences: Pick<OverlayPreferences, "palette" | "p
   return { palette_hue: hue, palette_chroma: chroma };
 }
 
-export function overlayPalette(preferences: OverlayPreferences): CSSProperties {
+export function overlayPalette(preferences: OverlayPreferences) {
   const { palette_hue, palette_chroma } = paletteTone(preferences);
   return paletteVariables(palette_hue, palette_chroma);
 }

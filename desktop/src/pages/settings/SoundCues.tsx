@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { rustInvoke as tauriInvoke } from "../../bridge/rustInvoke";
 import { CustomSelect } from "../../components/CustomSelect";
 import { Icon } from "../../components/Icon";
 import { Hint } from "../../components/Hint";

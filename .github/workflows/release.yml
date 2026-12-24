@@ -85,6 +85,9 @@ jobs:
   browser-ui:
     needs: resolve
     if: needs.resolve.outputs.prepared != 'true'
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ui-tests.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}
@@ -390,7 +393,7 @@ jobs:
       # out the Finder window through AppleScript, which a headless runner
       # cannot drive and current macOS does not persist. The bundler still
       # produces the signed Sotto.app and the updater archive; scripts/build-dmg.sh
-      # signs the image with the same identity. See docs/installer-design.md.
+      # signs the image with the same identity. See docs/installers.md.
       - name: Build and upload the macOS disk image
         if: runner.os == 'macOS'
         shell: bash

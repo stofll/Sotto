@@ -94,6 +94,9 @@ jobs:
     name: Release source UI tests
     needs: plan
     if: needs.plan.outputs.changed == 'true' && needs.plan.outputs.reused != 'true'
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ui-tests.yml
     with:
       ref: ${{ github.sha }}

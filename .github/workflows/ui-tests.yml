@@ -3,10 +3,6 @@ name: UI tests
 on:
   pull_request:
     branches: [main]
-    # This checks the application UI from desktop/. The landing page in site/
-    # is unrelated and is covered by its own build.
-    paths-ignore:
-      - 'site/**'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -23,8 +19,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Filter via a job rather than `paths-ignore` so the required `browser-ui`
+  # check always reports a conclusion on docs-only and site-only pull requests.
+  changes:
+    name: UI changed paths
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ui: ${{ steps.filter.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .bun-version
+            scripts/check-pr-paths.mjs
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event_name == 'pull_request'
+        with:
+          bun-version-file: .bun-version
+      - id: filter
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/check-pr-paths.mjs
+
   browser-tests:
     name: browser-tests (${{ matrix.mode }}, ${{ matrix.browser }}, ${{ matrix.shard }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.ui != 'false' }}
     runs-on: ubuntu-24.04
     # Separate step limits: a slow apt mirror once spent 9.5 minutes installing
     # browser dependencies and left too little of a shared limit for the tests.
@@ -88,11 +116,17 @@ jobs:
   # Preserve the single check name used to gate the PR.
   browser-ui:
     if: always()
-    needs: browser-tests
+    needs: [changes, browser-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 1
     steps:
       - name: Require both browsers and build modes to pass
         env:
+          UI_NEEDED: ${{ needs.changes.outputs.ui }}
           BROWSER_RESULT: ${{ needs.browser-tests.result }}
-        run: test "$BROWSER_RESULT" = success
+        run: |
+          if [ "$UI_NEEDED" = 'false' ]; then
+            echo 'Docs/site-only changes — UI tests not needed.'
+            exit 0
+          fi
+          test "$BROWSER_RESULT" = success

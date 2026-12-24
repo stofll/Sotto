@@ -30,16 +30,15 @@ desktop/setup/src-tauri/gen/
 desktop/src-tauri/.tauri-native/
 /scripts/dependency-audit/target/
 
-# --- Local data and uploads ---
-TTS2/uploads/
-
 # --- User diagnostic recordings (not test fixtures) ---
 desktop/src-tauri/logs/recordings/
 desktop/src-tauri/recordings/
 
 # --- Local agent / IDE settings ---
-.claude/settings.local.json
+.claude/
+.cursor/
 .kilo/
+.superpowers/
 
 # --- Local secrets and environment ---
 .env
@@ -80,11 +79,6 @@ tools/
 # --- Git worktrees (feature isolation) ---
 .worktrees/
 worktrees/
-
-# --- Agent scratch (per-task briefs/reports/diffs/ledgers) ---
-.superpowers/
-# --- Local Windows toolchain scripts (not for commit) ---
-/scripts/*.bat
 
 # cargo-mutants output: the run working directory, not a project artefact.
 mutants.out/

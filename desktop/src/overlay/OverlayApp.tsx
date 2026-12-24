@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { rustInvoke as tauriInvoke } from "../bridge/rustInvoke";
 import { Hint } from "../components/Hint";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
