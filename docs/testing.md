@@ -1,16 +1,15 @@
 # Testing
 
-Run `bun install --frozen-lockfile` in `desktop/`, then `cargo xtask check` from the repository root to run the frontend checks in parallel (`cargo xtask check --all` adds Windows setup, `site/`, and `scripts/` tests after `bun install --frozen-lockfile` in `site/`).
+Run `bun install --frozen-lockfile` in `desktop/`. For `--all`, install the dependencies in `site/` the same way and make sure `sh` is on `PATH` (Git Bash on Windows).
 
 ## Frontend and documentation checks
 
-```bash
-# First-time setup (in desktop/, plus site/ when using --all)
-bun install --frozen-lockfile
+From the repository root, choose the checks you need.
 
-# From repo root: runs tsgo, oxlint, vitest, i18n:check, vite build, bundle:check, and check-docs.mjs in parallel
-cargo xtask check
-cargo xtask check --all
+```bash
+cargo xtask check       # Desktop typecheck, lint, Vitest, i18n, build and bundle budgets
+cargo xtask docs        # Documentation and repository hygiene only
+cargo xtask check --all # Desktop checks plus setup, site, scripts and docs
 ```
 
 Command definitions live in `xtask/src/main.rs`; bundle size budgets live in `desktop/check-bundle-size.mjs`; documentation and repo-hygiene checks live in `scripts/check-docs.mjs`. Never raise budgets merely to silence a failure.
@@ -31,7 +30,7 @@ The [`sotto` CLI](cli.md) builds under Cargo package `sottoctl` (`cargo test --l
 ## Browser UI and script tests
 
 - **Browser UI:** run the Python/Playwright suite in [Browser UI testing](ui-testing.md) for UI changes (`.github/workflows/ui-tests.yml` runs Chromium and WebKit in both dev and production modes).
-- **Release & cache scripts (repo root):** `bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs ./scripts/native-cache-key.test.mjs ./scripts/check-ggml-baseline.test.mjs ./scripts/generate-native-inventory.test.mjs ./scripts/check-docs.test.mjs` plus `sh scripts/check-version.sh` (use Git Bash on Windows) and `actionlint` for workflow edits.
+- **Release & cache scripts (repo root):** `bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs ./scripts/native-cache-key.test.mjs ./scripts/check-ggml-baseline.test.mjs ./scripts/generate-native-inventory.test.mjs ./scripts/check-docs.test.mjs ./scripts/check-pr-paths.test.mjs` plus `sh scripts/check-version.sh` (use Git Bash on Windows) and `actionlint` for workflow edits.
 - **Windows packaging:** `bun test --timeout 30000 ./scripts/build-portable.test.mjs ./scripts/build-windows-installer.test.mjs ./scripts/build-setup.test.mjs ./scripts/finalize-windows-updater.test.mjs` and `bun scripts/test-nsis-bundle.mjs`.
 - **macOS DMG:** `uv run --locked --project scripts/macos-dmg python scripts/macos-dmg/test_dmg.py`.
 

@@ -77,8 +77,17 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      app: ${{ steps.filter.outputs.app }}
+      app: ${{ steps.preparation.outputs.prepared == 'true' && 'false' || steps.filter.outputs.app }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .bun-version
+            scripts/check-pr-paths.mjs
+          sparse-checkout-cone-mode: false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
         with:
@@ -86,7 +95,7 @@ jobs:
           fetch-depth: 2
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         with:
           bun-version-file: .bun-version
 
@@ -98,37 +107,11 @@ jobs:
           RELEASE_BASE: ${{ github.event.before }}
         run: bun scripts/check-prepared-release.mjs
 
-      # PR filtering needs only the API; release pushes need their committed
-      # diff to prove the entire push contains only a version bump.
       - id: filter
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          PREPARED_RELEASE: ${{ steps.preparation.outputs.prepared }}
-        run: |
-          set -uo pipefail
-          if [ "$PREPARED_RELEASE" = 'true' ]; then
-            echo 'Verified release version push — source CI already warmed the cache.'
-            echo 'app=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo 'Not a pull request — enabling application jobs for this event.'
-            echo 'app=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          files=$(gh api --paginate \
-            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
-            --jq '.[].filename') || files=''
-          # An empty response means the list could not be fetched. This gate
-          # exists to save minutes, not to gate correctness: silence is read as
-          # "the app was touched", and the required checks run for real.
-          if [ -z "$files" ] || grep -qvE '^(site/|docs/|[^/]+\.md$)' <<< "$files"; then
-            echo 'Application or build changes detected — checking everything.'
-            echo 'app=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Docs/site-only changes — skipping Rust, frontend, and security build jobs.'
-            echo 'app=false' >> "$GITHUB_OUTPUT"
-          fi
+        run: bun scripts/check-pr-paths.mjs
 
   security-audit:
     name: Dependency security audit
@@ -580,7 +563,7 @@ jobs:
 
       - name: Documentation budget, links, and repo hygiene
         run: |
-          bun test --timeout 30000 ./scripts/check-docs.test.mjs
+          bun test --timeout 30000 ./scripts/check-docs.test.mjs ./scripts/check-pr-paths.test.mjs
           bun scripts/check-docs.mjs
 
       - name: Release version regression tests
@@ -627,23 +610,9 @@ jobs:
             exit 1
           fi
 
-      - name: No Python runtime files
+      - name: No tracked virtual environment
         if: needs.changes.outputs.app != 'false'
         run: |
-          # Use `git ls-files` (not `find`) for path-aware gating.
-          # `find -path` syntax for excluding dirs is brittle across
-          # GNU find versions. We only flag Python files that the
-          # repo ACTUALLY tracks within three path segments (`a/b/c.py`).
-          # Allow Python helpers in `scripts/` and browser tests in
-          # `tests/ui/`; neither is part of the application runtime.
-          leaked=$(git ls-files -z -- '*.py' \
-              | tr '\0' '\n' \
-              | awk -F/ 'NF<=3 && $1!="scripts" && !($1=="tests" && $2=="ui")' )
-          if [ -n "$leaked" ]; then
-            echo "::error::Python runtime files leaked into the repo root:"
-            echo "$leaked"
-            exit 1
-          fi
           if [ -d venv ]; then
             echo "::error::venv/ leaked into the repo root"
             exit 1

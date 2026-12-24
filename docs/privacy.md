@@ -4,7 +4,11 @@ Sotto transcribes locally by default. Cloud speech-to-text and LLM formatting ar
 
 ## Product telemetry
 
-Telemetry is **enabled by default (opt-out)** and can be turned off at any time in **Settings → Advanced → Telemetry** (a one-time notice also appears after the first successful dictation). Turning it off stops new ordinary events immediately and makes at most one non-retried final opt-out report to PostHog Cloud EU.
+Telemetry is **enabled by default (opt-out)**. After the first successful dictation, the main window shows a notice if you have not made a choice. You can turn telemetry off at any time in **Settings → Advanced → Telemetry**.
+
+Turning it off stops collection of ordinary events and new delivery attempts. An in-flight request may finish. Pending events remain in the local queue and can be sent if you turn telemetry back on.
+
+Sotto makes at most one final attempt to report the opt-out to PostHog Cloud EU using the same installation ID. It never queues or retries that report. Disabling telemetry does not retract delivered events.
 
 Events are sent directly from Rust using a random UUIDv4 installation ID (not derived from any account, hostname, path, or hardware ID). They include app version, release channel, OS/arch, language resolution, and low-cardinality feature/usage buckets — never transcripts, prompts, clipboard contents, audio, filenames, paths, usernames, hostnames, API keys, provider responses, microphone names, focused-window details, or raw errors.
 
@@ -17,7 +21,7 @@ Sotto contacts only:
 - your configured cloud STT or LLM provider, when enabled (Gemini STT requests opt out of Google interaction storage; OpenCode Go sends a fresh random session ID per operation);
 - the model hosting endpoint when you download a model (all catalog files are SHA-256 verified);
 - GitHub Releases for update checks (every 6 hours while Settings is active; stable by default, or opt-in betas via **Help → Updates → Receive beta builds**), release notes, and user-approved update downloads (signature and signed version verified before install; disabled in debug and portable builds);
-- PostHog Cloud EU for telemetry while enabled (if the build includes an ingest token).
+- PostHog Cloud EU for telemetry while enabled and the final opt-out report (if the build includes an ingest token).
 
 The UI uses system fonts and loads no third-party CDN assets.
 
@@ -25,11 +29,15 @@ The UI uses system fonts and loads no third-party CDN assets.
 
 The **System prompt** on the AI page is the exact prompt sent to your LLM profile (saved custom prompts survive updates; **Restore the built-in** resets to the preset; supports `{{language}}`, `{{app}}`, `{{datetime}}`). Dictated text is sent in a separate `<dictation>` message (chunked with `<preceding_text>` read-only context for long texts).
 
-Built-in safety checks strip reasoning blocks and fall back to the local transcript on empty responses, meta-commentary, excessive word loss, dropped negations/numbers, or altered Latin terms in mostly Russian text. Rejected responses stay local under **History → LLM variant** for manual inspection or replacement.
+Sotto strips reasoning blocks and falls back to the local transcript for empty answers or comments about the text. Neither becomes an LLM variant.
+
+When an answer drops too many words or changes meaning (for example, by losing a negation, changing a number, or altering a Latin term in mostly Russian text), Sotto keeps the local transcript. For saved dictations, you can inspect the rejected answer under **History → LLM variant** and choose whether to use it.
 
 ## Local data, clipboard, and permissions
 
-- **Recordings & sounds:** saving audio recordings (**Settings → Advanced → Save audio recordings**) is off by default (keeps the newest 50 WAVs in a `recordings` folder separate from `logs`, deleted together with History entries or cancelled sessions). Custom sound cues are copied into `sounds` without storing their original path.
+- **Recordings** are off by default. Enable **Settings → Advanced → Save audio recordings** to keep WAV files in `recordings`, separate from `logs`. Sotto keeps the newest 50 by default. You can change the limit or choose unlimited storage.
+- **Deleting recordings.** Cancelling a dictation or deleting its History entry removes its recording. If recognition fails or returns no text, the WAV can remain without a History entry. Clearing History leaves those files in place until the recording limit removes them or you delete them from the folder.
+- **Custom sound cues** are copied into `sounds` without storing their original path.
 - **CLI & focused window:** [`sotto`](cli.md) reads local config/history on demand with no network or telemetry. The overlay `target` element holds the focused app name in memory during the recording only — never written to disk, logs, or telemetry.
 - **Linux input permissions:** on X11, standalone right-modifier/mouse shortcuts grab only their bound key/button via XInput2 (never typed text). On Wayland, global shortcuts and **Auto-paste** use the desktop portals (keyboard-only, no screen capture or persistent token; revoke anytime via **Settings → Advanced → Revoke access**).
 - **Clipboard preservation:** pasting uses the system clipboard. With **Keep clipboard unchanged** (`preserve_clipboard`), Sotto snapshots supported formats before auto-paste, marks dictated text as transient (excluded from Win+V / cloud clipboard / `org.nspasteboard.TransientType`), and restores the previous clipboard ~0.5 s later unless a new copy arrived (Windows: memory formats except GDI/OLE internals, guarded via `Sotto.ClipboardOwner`; macOS: all pasteboard items via change count; Linux: plain text or one PNG up to 64 MiB / 16 MP, skipping Wayland KDE password hints). If a supported format cannot be read, Sotto skips pasting and keeps the text in History; if both history and delivery fail, Settings shows an in-memory **Unsaved dictation** recovery box.

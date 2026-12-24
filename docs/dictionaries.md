@@ -44,7 +44,9 @@ All rules (including disabled ones) are validated with Rust's regex compiler bef
 
 ## Local spelling, punctuation, and paragraphs
 
-All steps below except comma/space cleanup require **Cleanup** to be on (dictionaries and explicit replacements still run even when **Cleanup** is off). If incidental cleanup empties the entire transcript, dictation and file delivery keep the raw text; explicit deletion rules, silence hallucinations, and ellipsis-only / punctuation-only inputs deliberately produce an empty result.
+Comma and space cleanup run whenever **Cleanup** is on. Turning **Cleanup** off disables both steps. Dictionaries and explicit replacements remain active.
+
+If incidental cleanup empties the entire transcript, dictation and file delivery keep the raw text; explicit deletion rules, silence hallucinations, and ellipsis-only / punctuation-only inputs deliberately produce an empty result.
 
 - **Sentence style (`Aa` / `aa`):** `aa` lowercases an ordinary sentence-initial capital (preserving acronyms, mixed-case terms, and code). Both `Aa` and `aa` trim a trailing period (preserving `?`, `!`, ellipses, abbreviations, and code).
 - **Correct spelling (Russian, on by default):** offline Hunspell dictionary (`desktop/src-tauri/resources/spelling/SOURCES.md`), active only when dictation language is explicitly **Russian** (skipped on **Auto**). Repairs only unambiguous single-edit mechanical typos (repeated letters, ≥7-letter transpositions, trailing «э», missing hyphens in «кое-»/«-то»/«-либо»/«-нибудь», and a small reviewed exception list), bounded to 4–24 letter words and 128 unknown words per pass.

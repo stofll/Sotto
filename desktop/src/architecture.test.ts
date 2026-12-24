@@ -1,7 +1,9 @@
 // Architectural, design-token, and cross-language timing invariants enforced
 // mechanically so they do not depend on prose reminders in AGENTS.md or docs/.
 
-import { describe, expect, it } from "vitest";
+import ts from "typescript";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { CardStyle } from "./components/Shell";
 import overlayRs from "../src-tauri/src/overlay.rs?raw";
 import { DISSOLVE_MS } from "./overlay/shellDissolve";
 
@@ -88,16 +90,48 @@ function cssDurationToMs(raw: string): number {
   return match![2] === "s" ? value * 1000 : value;
 }
 
+// Named event imports such as emit are allowed. Namespace and dynamic imports
+// also expose listen, so keep those inside the bridge.
+function importsTauriIpc(file: string, text: string): boolean {
+  if (!text.includes("@tauri-apps/api/")) return false;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function visit(node: ts.Node): boolean {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier;
+      if (!specifier || !ts.isStringLiteral(specifier)) return false;
+      if (specifier.text === "@tauri-apps/api/core") return true;
+      if (specifier.text !== "@tauri-apps/api/event") return false;
+      const bindings = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+      return !bindings || !("elements" in bindings) ||
+        bindings.elements.some(item => (item.propertyName ?? item.name).text === "listen");
+    }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const specifier = node.arguments[0];
+      return !!specifier && ts.isStringLiteralLike(specifier) &&
+        (specifier.text === "@tauri-apps/api/core" || specifier.text === "@tauri-apps/api/event");
+    }
+    return ts.forEachChild(node, visit) ?? false;
+  }
+  return visit(source);
+}
+
 describe("frontend architectural boundaries", () => {
+  it("detects direct Tauri IPC even through aliases, namespaces and lazy imports", () => {
+    for (const code of [
+      'import { listen as on } from "@tauri-apps/api/event"',
+      'import * as events from "@tauri-apps/api/event"; events.listen("ready", handler)',
+      '(await import("@tauri-apps/api/core")).invoke("app_version")',
+      'const { listen } = await import("@tauri-apps/api/event")',
+    ]) expect(importsTauriIpc("probe.ts", code), code).toBe(true);
+    expect(importsTauriIpc("probe.ts", 'import { emit } from "@tauri-apps/api/event"')).toBe(false);
+  });
+
   it("routes all Tauri invoke and listen calls through desktop/src/bridge/", () => {
     const violations: string[] = [];
     for (const [file, text] of nonTestSources) {
       if (file.startsWith("bridge/")) continue;
-      if (/from\s+["']@tauri-apps\/api\/core["']/.test(text)) {
-        violations.push(`${file}: imports directly from @tauri-apps/api/core (use bridge/invoke or bridge/rustInvoke)`);
-      }
-      if (/import\s*\{[^}]*\blisten\b[^}]*\}\s*from\s+["']@tauri-apps\/api\/event["']/.test(text)) {
-        violations.push(`${file}: imports listen directly from @tauri-apps/api/event (use bridge/events)`);
+      if (importsTauriIpc(file, text)) {
+        violations.push(`${file}: use bridge/invoke, bridge/rustInvoke or bridge/events for Tauri IPC`);
       }
     }
     expect(violations).toEqual([]);
@@ -133,6 +167,10 @@ describe("frontend architectural boundaries", () => {
   });
 
   it("never applies inline padding styles to Card or .card elements", () => {
+    const style = { opacity: 0.8, padding: 24 };
+    expectTypeOf(style).not.toExtend<CardStyle>();
+    expectTypeOf({ ...style, paddingBlockStart: 8 }).not.toExtend<CardStyle>();
+    expectTypeOf({ opacity: 0.8 }).toExtend<CardStyle>();
     const violations: string[] = [];
     for (const [file, text] of nonTestSources) {
       for (const match of text.matchAll(/<(?:Card\b[^>]*|section\b[^>]*className="[^"]*\bcard\b[^"]*"[^>]*)style=\{\{([^}]*)\}\}/g)) {

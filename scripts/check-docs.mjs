@@ -62,16 +62,25 @@ export function headingSlug(raw) {
     .replace(/ /g, '-');
 }
 
+// Preserve line numbers and paragraph breaks while hiding fenced examples.
+function proseLines(markdown) {
+  let fence;
+  return markdown.split(/\r?\n/).map(line => {
+    const marker = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+      return '';
+    }
+    if (!marker) return line;
+    fence = marker[1];
+    return '';
+  });
+}
+
 export function extractAnchors(markdown) {
   const anchors = new Set();
   const counts = new Map();
-  let inFence = false;
-  for (const line of markdown.split(/\r?\n/)) {
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
+  for (const line of proseLines(markdown)) {
     const match = line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
     if (!match) continue;
     const base = headingSlug(match[1]);
@@ -85,22 +94,26 @@ export function extractAnchors(markdown) {
 
 export function extractLinks(markdown) {
   const links = [];
-  const lines = markdown.split(/\r?\n/);
-  let inFence = false;
+  const lines = proseLines(markdown);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
     // Strip inline code spans so example markdown syntax is ignored.
     const clean = line.replace(/`[^`]*`/g, '');
+    const add = target => {
+      if (target && !/^(?:https?:|mailto:|tel:|data:|\/\/)/i.test(target)) {
+        links.push({ target, line: i + 1 });
+      }
+    };
     const re = /!?\[[^\]]*\]\(([^)]+)\)/g;
     for (const match of clean.matchAll(re)) {
       const rawTarget = match[1].trim().replace(/^<|>$/g, '').split(/\s+/)[0];
-      if (!rawTarget || /^(https?:|mailto:|tel:|data:)/i.test(rawTarget)) continue;
-      links.push({ target: rawTarget, line: i + 1 });
+      add(rawTarget);
+    }
+    for (const [tag] of clean.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
+      for (const [, attr, , value] of tag.matchAll(/\s(src|srcset)\s*=\s*(["'])(.*?)\2/gi)) {
+        if (attr.toLowerCase() === 'src') add(value.trim());
+        else for (const candidate of value.split(',')) add(candidate.trim().split(/\s+/)[0]);
+      }
     }
   }
   return links;
@@ -153,9 +166,8 @@ const PINNED_ACTION_RE =
   /^ *-? *uses:\s*(\.\/|[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+@[0-9a-f]{40}\s+#\s*\S)/;
 
 function findHardWrappedProse(markdown) {
-  const lines = markdown.split(/\r?\n/);
+  const lines = proseLines(markdown);
   const hits = [];
-  let inFence = false;
   let inFrontmatter = false;
   const isProse = (line) => {
     const trimmed = line.trim();
@@ -176,11 +188,6 @@ function findHardWrappedProse(markdown) {
       if (line.trim() === '---') inFrontmatter = false;
       continue;
     }
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
     if (i > 0 && isProse(lines[i - 1]) && isProse(line) && !/(\\|  )$/.test(lines[i - 1])) {
       hits.push(i + 1);
     }
@@ -235,8 +242,7 @@ export function checkDocs(root, budgets = BUDGETS) {
     (p) => p.endsWith('.py'),
   );
   for (const py of trackedPy) {
-    const parts = py.split('/');
-    if (parts.length <= 3 && parts[0] !== 'scripts' && !(parts[0] === 'tests' && parts[1] === 'ui')) {
+    if (!py.startsWith('scripts/') && !py.startsWith('tests/ui/')) {
       errors.push(`${py}: Python runtime files are not allowed outside scripts/ and tests/ui/`);
     }
   }
@@ -307,7 +313,9 @@ export function checkDocs(root, budgets = BUDGETS) {
   }
 
   // 2. Every docs/*.md file must be indexed in docs/README.md.
-  if (mdFiles.includes('docs/README.md')) {
+  if (docsFiles.length && !docsFiles.includes('docs/README.md')) {
+    errors.push('docs/README.md: missing documentation index');
+  } else if (docsFiles.length) {
     const indexed = new Set();
     for (const { target } of extractLinks(readMd('docs/README.md'))) {
       const pathPart = target.split('#')[0].split('?')[0];

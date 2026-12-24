@@ -42,7 +42,7 @@ export const privacyEn: PrivacyPage = {
       paragraphs: [
         'Telemetry is enabled by default (opt-out) and can be turned off at any time in Settings → Advanced → Telemetry. After your first successful dictation, the main window also shows a one-time notice explaining what is sent, with buttons to keep it on or disable it. It sends a small, fixed list of de-identified usage events to PostHog Cloud EU, keyed by a random installation identifier that is not derived from your account, username, hostname, MAC address, file paths, or any hardware fingerprint.',
         'It never sends transcripts, formatted output, prompts, clipboard contents, audio, filenames, filesystem paths, usernames, hostnames, API keys, provider responses, microphone names, details of the focused window, or raw error text.',
-        'Switching it off stops further capture and delivery immediately (with at most one final opt-out report). It does not retract events already delivered.',
+        'Turning telemetry off stops new usage events and delivery attempts. A request already in progress may finish. Sotto may send one final opt-out report with the same installation ID. Pending events can be sent if you turn telemetry back on. Events already delivered cannot be recalled by switching it off.',
       ],
     },
     {
@@ -99,7 +99,7 @@ export const privacyRu: PrivacyPage = {
       paragraphs: [
         'Телеметрия включена по умолчанию (opt-out) и в любой момент отключается в «Настройки → Дополнительно → Телеметрия». После первой успешной диктовки главное окно также показывает одноразовое уведомление со списком отправляемых данных и кнопками, чтобы оставить её включённой или выключить. Она отправляет небольшой фиксированный набор обезличенных событий в PostHog Cloud EU. В качестве ключа используется случайный идентификатор установки. Он не выводится из аккаунта, имени пользователя, имени компьютера, MAC-адреса, путей к файлам или характеристик железа.',
         'В неё никогда не попадают расшифровки, отформатированный текст, промпты, содержимое буфера обмена, аудио, имена файлов, пути, имена пользователя и компьютера, ключи API, ответы провайдеров, названия микрофонов, сведения об активном окне и текст ошибок.',
-        'Отключение немедленно останавливает сбор и отправку (с максимум одним финальным уведомлением об отказе). Уже доставленные события оно не отзывает.',
+        'После отключения Sotto перестаёт собирать и отправлять обычные события. Начатый запрос может завершиться. Sotto может один раз сообщить об отключении с тем же идентификатором установки. Если снова включить телеметрию, события из очереди могут отправиться. Отключение не отзывает уже доставленные события.',
       ],
     },
     {

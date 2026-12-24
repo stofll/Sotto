@@ -35,7 +35,7 @@ Verify provider, Base URL (press Enter / blur until **Saved** appears), model, a
 - **Gemini STT limit:** inline audio requests are capped at 20 MB (~7 min 49 s of 16 kHz mono WAV); split longer recordings or use local models.
 - **Timeouts, chunking, and late answers:** the LLM timeout is the total budget for one dictation (scaled up to 5 min for long texts; file transcription allows up to 30 min). Long inputs split into sentence/paragraph chunks (3 in parallel) with read-only context from the previous chunk. By default, a timed-out dictation pastes local text immediately and updates the History entry if the LLM answers within 5 minutes (**LLM processing → Advanced → Late LLM answer**).
 - **Reasoning models & answer limits:** Sotto strips reasoning blocks and defaults to **Reasoning: Minimal** and **Answer limit: Auto** per profile (under **LLM processing → Advanced**), falling back automatically if an API rejects a parameter. If a reasoning model returns empty output, check stop reason/tokens in History, raise the answer limit, or pick a non-reasoning model.
-- **Rejected LLM output:** safety fallbacks keep the local text and save the rejected output under **History → Details → LLM → LLM variant** (with **Replace text**).
+- **Rejected LLM output.** Open **History → Details → LLM → LLM variant** to review answers rejected for excessive word loss or changes in meaning. Choose **Replace text** to use that answer. Empty answers and comments about the text have no saved variant.
 
 ## The application does not build
 

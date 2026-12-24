@@ -33,9 +33,10 @@ bun run setup:native  # Native preview (stop setup:dev first; or pass --preview 
 To wrap a freshly built NSIS package from [Release process](RELEASE.md#build-commands):
 
 ```powershell
-$payload = (Resolve-Path 'D:/sotto-build/release/bundle/nsis/Sotto_0.1.3_x64-setup.exe').Path
+$version = (Get-Content -Raw -LiteralPath ./package.json | ConvertFrom-Json).version
+$payload = (Resolve-Path -LiteralPath "D:/sotto-build/release/bundle/nsis/Sotto_${version}_x64-setup.exe" -ErrorAction Stop).Path
 $digest = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
-bun run setup:package --payload $payload --sha256 $digest --output 'D:/sotto-build/Sotto_0.1.3_x64-setup-ui.exe'
+bun run setup:package --payload $payload --sha256 $digest --output "D:/sotto-build/Sotto_${version}_x64-setup-ui.exe"
 ```
 
 The packager verifies filename, SHA-256, executable header, and the `SottoSetupOptionsV1` capability marker; setup version comes from `desktop/package.json`.

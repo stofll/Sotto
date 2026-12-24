@@ -85,6 +85,9 @@ jobs:
   browser-ui:
     needs: resolve
     if: needs.resolve.outputs.prepared != 'true'
+    permissions:
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/ui-tests.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}

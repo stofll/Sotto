@@ -35,7 +35,7 @@ Playwright injects `tests/ui/harness/runtime.ts` using Tauri's `mockIPC` and `mo
 
 - Unknown IPC commands, uncaught page errors, failed asset loads, external HTTP requests, and CSP violations fail the test automatically (failure-path tests opt in via `ui.allow_asset_failure(...)`).
 - Production mode serves the CSP from `desktop/src-tauri/tauri.conf.json` with fresh `<style>` nonces, matching Tauri's packaged style policy. Lazy chunks intentionally omit `modulepreload` so WebKit can recover on reload after a chunk failure.
-- Call `app()` (settings) or `app("overlay")` at most once per test (`conftest.py` rejects a second call because Playwright accumulates init scripts). Seed state via `config`, `models`, `history`, `keys`, `runtime`, `stats`, `queue`, `settle`, and `emit`.
+- Call `app()` (settings) or `app("overlay")` at most once per test (`conftest.py` rejects a second call because Playwright accumulates init scripts). Seed state with `config`, `models`, `history`, `keys`, `runtime`, and `stats`. Use `responses` for initial IPC answers. Call `queue()`, `settle()`, and `emit()` on the returned `App` to control replies and events during the test.
 - Failure traces and layout review screenshots are saved under `test-results/` (never commit them); open traces with `uv run --locked --project tests/ui playwright show-trace <trace.zip>`. Use distinct `--output` dirs for concurrent local runs.
 
 ## Refresh README screenshots and overlay demos
@@ -46,15 +46,18 @@ Both capture modules run only when explicitly invoked and use synthetic data:
 # 12 Settings / Models / History PNGs (reads native catalog metadata via readme_models.py)
 $env:SOTTO_README_SHOTS_DIR = Join-Path $env:TEMP "sotto-readme-shots"
 uv run --locked --project tests/ui pytest tests/ui/test_readme_screenshots.py --browser chromium
+if ($LASTEXITCODE -ne 0) { throw "Screenshot capture failed" }
 Remove-Item Env:SOTTO_README_SHOTS_DIR
 
 # RU/EN overlay constructor GIFs (requires FFmpeg on PATH)
 $env:SOTTO_OVERLAY_DEMO_DIR = Join-Path $env:TEMP "sotto-overlay-readme"
 uv run --locked --project tests/ui pytest tests/ui/test_readme_overlay_demo.py --browser chromium
+if ($LASTEXITCODE -ne 0) { throw "Overlay capture failed" }
 foreach ($locale in @("ru", "en")) {
     $video = Get-Content (Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "overlay-$locale-video.txt")
     $gif = Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "overlay-constructor-$locale.gif"
     ffmpeg -y -ss 1 -i $video -vf "fps=8,scale=1000:-1:flags=lanczos,hqdn3d=3:3:4:4,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" -loop 0 $gif
+    if ($LASTEXITCODE -ne 0) { throw "GIF conversion failed for $locale" }
 }
 Remove-Item Env:SOTTO_OVERLAY_DEMO_DIR
 ```

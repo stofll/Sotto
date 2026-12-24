@@ -282,7 +282,10 @@ export function PageHeader({ title, sub, actions }: { title: string; sub?: strin
   );
 }
 
-/** Small uppercase mono section label used inside redesigned pages. */
+// Explicitly forbid padding even when styles come from variables or spreads.
+type PaddingKey = Extract<keyof CSSProperties, `padding${string}`>;
+export type CardStyle = Omit<CSSProperties, PaddingKey> & Partial<Record<PaddingKey, never>>;
+
 /** The one section card.
  *
  *  `pad` is a name, not a number, on purpose: the padding of a card is a
@@ -290,21 +293,6 @@ export function PageHeader({ title, sub, actions }: { title: string; sub?: strin
  *  same `.card` came out at 18, 14, 20, `12px 16px`, `10px 14px` and
  *  `4px 22px` on neighbouring pages. See `.card` in styles.css for what each
  *  name means. */
-/** Inline styles allowed on `Card`: padding is controlled exclusively by `pad`. */
-export type CardStyle = Omit<
-  CSSProperties,
-  | "padding"
-  | "paddingTop"
-  | "paddingRight"
-  | "paddingBottom"
-  | "paddingLeft"
-  | "paddingBlock"
-  | "paddingBlockStart"
-  | "paddingBlockEnd"
-  | "paddingInline"
-  | "paddingInlineStart"
-  | "paddingInlineEnd"
->;
 
 export function Card({ pad = "default", accent, className, style, children }: {
   pad?: "default" | "rows";
@@ -341,6 +329,7 @@ export function CardHead({ title, sub, hint, icon, actions }: {
   );
 }
 
+/** Small uppercase mono section label used inside redesigned pages. */
 export function SectionLabel({ children }: { children: ReactNode }) {
   return <div className="section-label">{children}</div>;
 }

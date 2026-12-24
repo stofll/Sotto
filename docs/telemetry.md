@@ -6,7 +6,7 @@ Sotto sends privacy-minimized usage events directly from Rust to PostHog Cloud E
 
 ## Policy and lifecycle
 
-- **Opt-out default:** missing `telemetry_enabled` in `config.json` means enabled; explicit `false` disables capture and delivery immediately. If `config.json` exists but cannot be parsed, telemetry fails closed (`false`) for that run.
+- **Opt-out default.** Missing `telemetry_enabled` in `config.json` means enabled. Explicit `false` stops ordinary capture and new delivery attempts. In-flight requests can finish and queued events can resume on re-enable. If the config exists but cannot be parsed, telemetry stays disabled for that run.
 - **One-time notice:** an installation without a stored `telemetry_enabled` boolean shows a one-time notice after the first successful dictation. Choosing to disable stops ordinary events immediately and sends at most one direct, non-queued, non-retried `telemetry.disabled` request (5 s timeout).
 - **Config & storage:** `telemetry_enabled` and `telemetry_session_timeout_minutes` (clamped to `5..=120`, default `30`) are saved through `save_config` without restarting. Installation identity is a random UUIDv4 stored in SQLite `telemetry_meta` (`distinct_id`). Pending events sit in `telemetry_outbox` (max 1,000 rows / 7 days TTL, 15 s HTTP timeout, bounded exponential retry on network/429/5xx, drop 4xx).
 - **Non-blocking:** telemetry errors never block recording, transcription, paste, or startup.

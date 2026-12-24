@@ -60,6 +60,52 @@ test('ignores links inside fenced code blocks and inline code', () => {
   assert.equal(res.ok, true, res.errors.join('\n'));
 });
 
+test('requires an index even when no document links back to it', () => {
+  const root = makeRepo({ 'docs/alone.md': '# Guide\n' });
+  assert.ok(checkDocs(root).errors.some(e => e.includes('docs/README.md')));
+});
+
+test('keeps shorter and mismatched fences inside examples and resumes after a valid close', () => {
+  const root = makeRepo({
+    'README.md': [
+      '````md', '```', '[example](missing.md)', '# Example', '~~~', 'wrapped', 'example',
+      '````still-code', '[fake](also-missing.md)', '`````', '[bad](#example)', '[real](missing.md)',
+    ].join('\n'),
+  });
+  const { errors } = checkDocs(root);
+  assert.equal(errors.length, 2, errors.join('\n'));
+  assert.ok(errors[0].includes(':11: missing heading anchor'));
+  assert.ok(errors[1].includes(':12: broken link'));
+});
+
+test('checks local picture sources, including all srcset candidates', () => {
+  const root = makeRepo({
+    'README.md': [
+      '<picture>', '  <source srcset="good.png 1x, missing-dark.png 2x">',
+      "  <img src='missing-light.png'>", '</picture>', '<img src="https://example.org/logo.png">',
+      '`<img src="example.png">`',
+    ].join('\n'),
+    'good.png': '',
+  });
+  const { errors } = checkDocs(root);
+  assert.equal(errors.length, 2, errors.join('\n'));
+  assert.ok(errors[0].includes(":2: broken link target 'missing-dark.png'"));
+  assert.ok(errors[1].includes(":3: broken link target 'missing-light.png'"));
+});
+
+test('rejects tracked Python at any depth outside scripts and UI tests', () => {
+  const root = makeRepo({
+    'desktop/src-tauri/src/decoder.py': '', 'desktop/src/runtime/main.py': '',
+    'tests/ui/nested/test_app.py': '', 'scripts/nested/tool.py': '',
+  });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync('git', ['add', '.'], { cwd: root });
+  const { errors } = checkDocs(root);
+  assert.equal(errors.length, 2, errors.join('\n'));
+  assert.ok(errors.some(e => e.includes('desktop/src-tauri/src/decoder.py')));
+  assert.ok(errors.some(e => e.includes('desktop/src/runtime/main.py')));
+});
+
 test('enforces budgets and rejects stray markdown files outside allowed locations', () => {
   const root = makeRepo({
     'AGENTS.md': 'a'.repeat(6100),

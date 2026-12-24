@@ -12,7 +12,7 @@ Open **Settings → Overlay** to pick a template, palette, size (`S`, `M`, `L`),
 
 ## Color, size, and position
 
-- **Overlay color:** defaults to `graphite` (presets: graphite, copper, lagoon, violet, or custom hue/saturation; retired `app-accent`/`coal`/`amber` migrate to `copper`). Independent of **Settings → Advanced → Interface color**. Success, warning, and error colors keep fixed semantic meaning.
+- **Overlay color:** defaults to `graphite` (presets: graphite, copper, lagoon, violet, or custom hue/saturation; retired `accent`/`coal`/`amber` migrate to `copper`). Independent of **Settings → Advanced → Interface color**. Success, warning, and error colors keep fixed semantic meaning.
 - **Position:** picked on a 9-zone schematic monitor with an edge offset of `0–512` logical px (default `25`, constrained within monitor bounds). On Windows, the overlay opens on the target window's monitor using its work area (clear of the taskbar); on macOS, it uses the primary monitor. The `notch` shell ignores anchor and offset and always sits centered at the top edge.
 - **Recording limit:** defaults to 15 minutes (**Settings → Advanced → Recording limit**); the countdown switches to warning color 5 minutes (or one-third of a shorter limit) before auto-stop.
 

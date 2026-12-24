@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: ui-tests-${{ github.event_name }}-${{ inputs.ref || github.ref }}
@@ -23,32 +22,32 @@ jobs:
   # Filter via a job rather than `paths-ignore` so the required `browser-ui`
   # check always reports a conclusion on docs-only and site-only pull requests.
   changes:
-    name: Changed paths
+    name: UI changed paths
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      ui: ${{ steps.filter.outputs.ui }}
+      ui: ${{ steps.filter.outputs.app }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .bun-version
+            scripts/check-pr-paths.mjs
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event_name == 'pull_request'
+        with:
+          bun-version-file: .bun-version
       - id: filter
+        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -uo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo 'Not a pull request — running full UI tests.'
-            echo 'ui=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          files=$(gh api --paginate \
-            "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
-            --jq '.[].filename') || files=''
-          if [ -z "$files" ] || grep -qvE '^(site/|docs/|[^/]+\.md$)' <<< "$files"; then
-            echo 'Application or test files changed — running full UI tests.'
-            echo 'ui=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Docs/site-only changes — skipping Playwright browser matrix.'
-            echo 'ui=false' >> "$GITHUB_OUTPUT"
-          fi
+        run: bun scripts/check-pr-paths.mjs
 
   browser-tests:
     name: browser-tests (${{ matrix.mode }}, ${{ matrix.browser }}, ${{ matrix.shard }})

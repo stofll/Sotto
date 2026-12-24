@@ -7,7 +7,7 @@
 Windows x64 and macOS arm64 builds bundle `sotto`. Open a fresh terminal after setup (Windows) or first launch (macOS) and run `sotto --help`.
 
 - **Windows:** installed at `<install-dir>\bin\sotto.exe` and added to the user `PATH` (removed on move/uninstall only if Setup added it). Verify with `(Get-Command sotto).Source`. In [portable mode](portable.md), run `.\bin\sotto.exe --help` from the extracted folder (`PATH` is untouched).
-- **macOS:** on first launch from `/Applications` or `~/Applications`, Sotto symlinks `Sotto.app/Contents/Helpers/sotto` into `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin` without overwriting existing commands or modifying shell profiles. Check with `command -v sotto` (remove any dangling link manually if you trash the app).
+- **macOS:** on first launch from `/Applications` or `~/Applications`, Sotto symlinks `Sotto.app/Contents/Helpers/sotto` into `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin` without overwriting existing commands or modifying shell profiles. Check with `command -v sotto`. If `~/.local/bin/sotto` exists but the shell cannot find it, run `export PATH="$HOME/.local/bin:$PATH"` in that terminal. You can also run `/Applications/Sotto.app/Contents/Helpers/sotto --help` directly. Remove any dangling link manually if you trash the app.
 
 ## Build from source
 
