@@ -15,7 +15,7 @@
 // provider no longer lists them.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { rustInvoke as tauriInvoke } from "../bridge/rustInvoke";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
 import { ModelCombobox } from "../components/ModelCombobox";

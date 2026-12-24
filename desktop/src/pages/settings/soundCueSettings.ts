@@ -1,4 +1,4 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { rustInvoke as tauriInvoke } from "../../bridge/rustInvoke";
 import type { ConfigResult, SoundCue, SoundCueSetting, SoundTheme } from "../../bridge/types";
 
 // The defaults are duplicated in src-tauri/src/sounds.rs.

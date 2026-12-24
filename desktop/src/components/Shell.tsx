@@ -290,11 +290,27 @@ export function PageHeader({ title, sub, actions }: { title: string; sub?: strin
  *  same `.card` came out at 18, 14, 20, `12px 16px`, `10px 14px` and
  *  `4px 22px` on neighbouring pages. See `.card` in styles.css for what each
  *  name means. */
+/** Inline styles allowed on `Card`: padding is controlled exclusively by `pad`. */
+export type CardStyle = Omit<
+  CSSProperties,
+  | "padding"
+  | "paddingTop"
+  | "paddingRight"
+  | "paddingBottom"
+  | "paddingLeft"
+  | "paddingBlock"
+  | "paddingBlockStart"
+  | "paddingBlockEnd"
+  | "paddingInline"
+  | "paddingInlineStart"
+  | "paddingInlineEnd"
+>;
+
 export function Card({ pad = "default", accent, className, style, children }: {
   pad?: "default" | "rows";
   accent?: boolean;
   className?: string;
-  style?: CSSProperties;
+  style?: CardStyle;
   children: ReactNode;
 }) {
   const classes = ["card", pad === "default" ? "" : `card--${pad}`, accent ? "accent" : "", className ?? ""];

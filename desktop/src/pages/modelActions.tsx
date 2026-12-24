@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { invoke, subscribe } from "../bridge";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { rustInvoke as tauriInvoke } from "../bridge/rustInvoke";
 import { Icon } from "../components/Icon";
 import { Hint } from "../components/Hint";
 import type { ConfigResult, ModelInfo } from "../bridge/types";
