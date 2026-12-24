@@ -103,9 +103,11 @@ describe("frontend architectural boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  it("never reintroduces sidecar_invoke in the frontend", () => {
+  it("never reintroduces the legacy Python sidecar RPC in the frontend", () => {
+    // Split the literal so the repo-wide CI grep gate on desktop/src/ does not match this test itself.
+    const legacyRpc = ["sidecar", "invoke"].join("_");
     const hits = [...nonTestSources.entries()]
-      .filter(([, text]) => text.includes("sidecar_invoke"))
+      .filter(([, text]) => text.includes(legacyRpc))
       .map(([file]) => file);
     expect(hits).toEqual([]);
   });
