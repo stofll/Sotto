@@ -101,10 +101,36 @@
    Height carries no transition: readings arrive every ~33 ms, so an eased
    bar never reached one before the next replaced it and the wave smeared
    instead of holding its shape as it travelled. */
-.overlay-waveform { display: flex; align-items: center; justify-content: center; gap: 3px; height: 28px; }
+/* The bars use their own levels. Keep the shell's animated energy out of their inherited styles. */
+.overlay-waveform { display: flex; align-items: center; justify-content: center; gap: 3px; height: 28px; isolation: isolate; --overlay-energy: initial; }
 .overlay-waveform > span { position: relative; width: 3px; height: 5px; border-radius: 4px; background: rgba(255,255,255,0.13); opacity: 0.66; transition: background 120ms ease, opacity 120ms ease; }
-.overlay-waveform > span[data-active="true"] { background: linear-gradient(180deg, var(--overlay-wave-top), var(--overlay-wave-mid) 55%, var(--overlay-wave-bottom)); opacity: 1; }
-.overlay-waveform > span[data-active="true"]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: 0 0 var(--bar-glow) var(--overlay-wave-mid); opacity: var(--bar-glow-opacity); }
+.overlay-waveform > span[data-active="true"] {
+  background: linear-gradient(180deg, var(--overlay-wave-top), var(--overlay-wave-mid) 55%, var(--overlay-wave-bottom));
+  opacity: 1;
+}
+/* Approximate the soft falloff of a blurred 3px bar with one gradient.
+   The halo follows the same eased level without a blur pass per bar. */
+.overlay-waveform > span[data-active="true"]::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: -22px;
+  opacity: 0.1;
+  /* The color stops are shared across levels. Resize the same image instead
+     of retaining a new gradient for every combination of height and level. */
+  background: radial-gradient(ellipse closest-side,
+    var(--overlay-wave-mid), color-mix(in srgb, var(--overlay-wave-mid) 85%, transparent) 20%,
+    color-mix(in srgb, var(--overlay-wave-mid) 47%, transparent) 42%,
+    color-mix(in srgb, var(--overlay-wave-mid) 13%, transparent) 68%, transparent) center no-repeat;
+  background-size: calc(20px + 24px * var(--bar-level)) calc(20px + var(--halo-stretch, 36px) * var(--bar-level));
+}
+.overlay-waveform--circular > span[data-active="true"]::before {
+  --halo-stretch: 24px;
+
+  opacity: calc(0.022 + 0.018 * var(--bar-level));
+}
+.overlay-waveform--pixel > span[data-active="true"]::before { content: none; }
 .overlay-progress { display: flex; align-items: center; gap: 10px; }
 .overlay-progress > span { font: 500 11px/1 var(--font-sans); color: var(--ink-dim); white-space: nowrap; }
 .overlay[data-layout="streaming"] .overlay-shell { max-width: 592px; height: 142px; }

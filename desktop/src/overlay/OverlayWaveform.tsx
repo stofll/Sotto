@@ -28,8 +28,9 @@ function paintBar(bar: HTMLSpanElement | null, level: number, ring: Ring | null,
   // Pixel bars hold four heights, so a reading snaps instead of sliding.
   const visualLevel = pixel ? Math.round(Math.sqrt(level) * 3) / 3 : Math.sqrt(level);
   bar.style.height = `${ring ? RINGS[ring].base + visualLevel * RINGS[ring].span : Math.max(5, Math.round(5 + visualLevel * 21))}px`;
-  bar.style.setProperty("--bar-glow", `${6 + visualLevel * 8}px`);
-  bar.style.setProperty("--bar-glow-opacity", String(0.35 + visualLevel * 0.35));
+  // Bound distinct gradient sizes in the webview. Rounding moves the largest
+  // radius by at most 0.036 CSS px and never changes the height or easing.
+  if (!pixel && level > IDLE_LEVEL) bar.style.setProperty("--bar-level", String(Math.round(visualLevel * 256) / 256));
   const active = level > IDLE_LEVEL ? "true" : "false";
   if (bar.dataset.active !== active) bar.dataset.active = active;
 }
@@ -54,6 +55,7 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
   const waveRef = useRef<HTMLDivElement>(null);
   const barsRef = useRef<(HTMLSpanElement | null)[]>([]);
   const levelsRef = useRef<number[]>([]);
+  const shownRef = useRef<number[]>([]);
   const ring: Ring | null = circular ? compact ? "compact" : "full" : null;
   const [count, setCount] = useState(ring ? RINGS[ring].count : MIN_BARS);
 
@@ -80,7 +82,14 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     const levels = levelsRef.current;
     levels.splice(0, Math.max(0, levels.length - count));
     while (levels.length < count) levels.unshift(IDLE_LEVEL);
-    for (let index = 0; index < count; index++) paintBar(barsRef.current[index], reading(levels, index), ring, variant === "pixel");
+    // Resizing shifts the history. The next frame must compare against what
+    // was painted at each new index, even if the animation was asleep.
+    const shown = shownRef.current;
+    shown.length = count;
+    for (let index = 0; index < count; index++) {
+      shown[index] = reading(levels, index);
+      paintBar(barsRef.current[index], shown[index], ring, variant === "pixel");
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `reading` only depends on these
   }, [count, ring, variant]);
 
@@ -93,11 +102,12 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     const pixel = variant === "pixel";
     // Readings arrive about 30 times a second. Smooth bars glide to each one on
     // the shared ~60 fps clock; pixel bars snap by design, so they paint per reading.
-    const shown: number[] = [];
+    const shown = shownRef.current;
     const runner = frameRunner((_now, seconds) => {
       const levels = levelsRef.current, step = easeStep(seconds, 0.035);
       for (let index = 0; index < barsRef.current.length; index++) {
         const target = readingRef.current(levels, index);
+        if (shown[index] === target) continue;
         const eased = (shown[index] ?? target) + (target - (shown[index] ?? target)) * step;
         // An exponential ease never lands; settle on the reading once it is too close to see.
         shown[index] = Math.abs(target - eased) < 0.001 ? target : eased;
@@ -106,10 +116,12 @@ export function OverlayWaveform({ surfaceRef, circular = false, compact = false,
     });
     const stop = source((sample) => {
       const levels = levelsRef.current;
-      levels.push(sample);
-      levels.splice(0, Math.max(0, levels.length - barsRef.current.length));
       energy = energy * 0.78 + Math.sqrt(sample) * 0.22;
       surface?.style.setProperty("--overlay-energy", String(Math.max(0.08, energy)));
+      // Repeated samples still move the trace until the entire history is flat.
+      if (levels.every((value) => value === sample)) return;
+      levels.push(sample);
+      levels.splice(0, Math.max(0, levels.length - barsRef.current.length));
       if (!pixel) { runner.wake(); return; }
       for (let index = 0; index < barsRef.current.length; index++) paintBar(barsRef.current[index], readingRef.current(levels, index), ring, true);
     });
