@@ -183,6 +183,7 @@ def test_active_bars_keep_their_glow_without_per_bar_blur(app, page, form):
     ui.emit("audio-level", {"level": 1})
     bar = page.locator(".overlay-waveform > span").last
     expect(bar).to_have_attribute("data-active", "true")
+    expect(bar).to_have_css("height", "26px" if form == "pill" else "12px")
     layers = bar.evaluate("""bar => [null, '::before', '::after'].map(pseudo => {
         const style = getComputedStyle(bar, pseudo);
         return [style.boxShadow, style.filter, style.backgroundImage];

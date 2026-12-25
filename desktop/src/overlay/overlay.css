@@ -127,6 +127,7 @@
 }
 .overlay-waveform--circular > span[data-active="true"]::before {
   --halo-stretch: 24px;
+
   opacity: calc(0.022 + 0.018 * var(--bar-level));
 }
 .overlay-waveform--pixel > span[data-active="true"]::before { content: none; }
