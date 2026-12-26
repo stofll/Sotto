@@ -1,3 +1,10 @@
+export interface PasteFailure {
+  session_id: number;
+  message: string;
+  emergency_copy?: boolean;
+  history_id?: number | null;
+}
+
 export interface UnsavedDictation {
   session_id: number;
   text: string;

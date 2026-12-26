@@ -132,10 +132,30 @@ enum Restore {
 /// Why a preserving paste did not go ahead.
 #[derive(Debug)]
 struct BeginError {
-    error: String,
+    message: String,
     /// Set when the clipboard was left changed and could not be put back in
     /// the same session: the restore of this generation is due.
     retry: Option<u64>,
+}
+
+impl BeginError {
+    fn read(_: String) -> Self {
+        // Native errors may identify private pasteboard types. No write has run yet.
+        Self {
+            message: crate::ui_text::t(
+                "Sotto не смог прочитать буфер обмена и оставил его без изменений.",
+            ),
+            retry: None,
+        }
+    }
+
+    fn write(error: String, retry: Option<u64>) -> Self {
+        log::warn!("clipboard preparation failed: {error}");
+        Self {
+            message: crate::ui_text::t("Не удалось вставить текст в активное окно."),
+            retry,
+        }
+    }
 }
 
 /// The capture waiting for its restore, at most one at a time.
@@ -169,9 +189,7 @@ impl<S, T: PartialEq> Preserver<S, T> {
         B: Store,
         B::Session: Session<Snapshot = S, Stamp = T>,
     {
-        let mut session = store
-            .open()
-            .map_err(|error| BeginError { error, retry: None })?;
+        let mut session = store.open().map_err(BeginError::read)?;
         let current = session.stamp();
         // Still the previous dictation: its capture is the user's data. It
         // stays pending, with its own restore due, until this write has
@@ -183,10 +201,7 @@ impl<S, T: PartialEq> Preserver<S, T> {
         let fresh = if reuse {
             None
         } else {
-            match session.capture() {
-                Ok(snapshot) => Some(snapshot),
-                Err(error) => return Err(BeginError { error, retry: None }),
-            }
+            Some(session.capture().map_err(BeginError::read)?)
         };
         match session.replace_with_text(text, &current) {
             Ok(stamp) => {
@@ -196,10 +211,10 @@ impl<S, T: PartialEq> Preserver<S, T> {
             // Someone copied after the capture: that copy is the user's data
             // now, and nothing was written over it.
             Err(WriteError::Changed) => Err(BeginError {
-                error: "the clipboard changed while the paste was prepared".into(),
+                message: crate::ui_text::t("Буфер обмена изменился. Вставка отменена."),
                 retry: None,
             }),
-            Err(WriteError::Failed { error, left: None }) => Err(BeginError { error, retry: None }),
+            Err(WriteError::Failed { error, left: None }) => Err(BeginError::write(error, None)),
             // The write changed the clipboard. Put the contents back while it
             // is still held; only if that fails too is the capture left for a
             // later restore.
@@ -209,14 +224,14 @@ impl<S, T: PartialEq> Preserver<S, T> {
             }) => {
                 let snapshot = self.original(fresh);
                 match session.replace_with(&snapshot, &left) {
-                    Ok(_) | Err(WriteError::Changed) => Err(BeginError { error, retry: None }),
+                    Ok(_) | Err(WriteError::Changed) => Err(BeginError::write(error, None)),
                     Err(WriteError::Failed {
                         error: restore,
                         left: after,
-                    }) => Err(BeginError {
-                        error: format!("{error}; restoring the clipboard failed: {restore}"),
-                        retry: Some(self.park(snapshot, after.unwrap_or(left))),
-                    }),
+                    }) => Err(BeginError::write(
+                        format!("{error}; restoring the clipboard failed: {restore}"),
+                        Some(self.park(snapshot, after.unwrap_or(left))),
+                    )),
                 }
             }
         }
@@ -298,13 +313,11 @@ pub fn paste_preserving(
     let begun = crate::mutex_recover::lock(&STATE).begin(&store, text);
     let generation = match begun {
         Ok(generation) => generation,
-        Err(BeginError { error, retry }) => {
+        Err(BeginError { message, retry }) => {
             if let Some(generation) = retry {
                 schedule_restore(app, generation, 1);
             }
-            return Err(format!(
-                "could not prepare the clipboard, nothing pasted: {error}"
-            ));
+            return Err(message);
         }
     };
     // Dropped on every way out of `paste`, a panic included.
@@ -454,7 +467,7 @@ mod tests {
         fn capture(&self) -> Result<Option<String>, String> {
             let mut state = self.0.borrow_mut();
             if state.fail_capture {
-                return Err("unreadable format".into());
+                return Err("pasteboard type dyn.example could not be read".into());
             }
             let contents = state.contents.clone();
             if let Some(text) = state.copied_after_capture.take() {
@@ -655,6 +668,11 @@ mod tests {
         let mut state = FakePreserver::new();
         let changes = clipboard.0.borrow().changes;
         let error = state.begin(&clipboard, "диктовка").unwrap_err();
+        assert_eq!(
+            error.message,
+            crate::ui_text::t("Sotto не смог прочитать буфер обмена и оставил его без изменений.")
+        );
+        assert!(!error.message.contains("dyn.example"));
         assert!(error.retry.is_none());
         assert_eq!(clipboard.contents().as_deref(), Some("мой текст"));
         assert_eq!(clipboard.0.borrow().changes, changes);

@@ -18,9 +18,9 @@ Sotto sends privacy-minimized usage events directly from Rust to PostHog Cloud E
 - **No token:** no events are queued and neither the delivery worker nor session watcher starts.
 - **PostHog project settings:** every event sets `$process_person_profile: false` and `$geoip_disable: true`. Also disable IP capture, autocapture, session replay, exception capture, and person profiles in the PostHog project, enforce MFA, and set a billing guard.
 
-## Event contract (schema version 3)
+## Event contract (schema version 4)
 
-Every event carries `schema_version` (`3`), `app_version`, `release_channel` (`dev` / `beta` / `stable`), `os`, `os_major`, and `arch`.
+Every event carries `schema_version` (`4`), `app_version`, `release_channel` (`dev` / `beta` / `stable`), `os`, `os_major`, and `arch`.
 
 | Event family | Purpose |
 | --- | --- |
@@ -46,5 +46,8 @@ Local models outside the catalog become `custom_local` with no display name. Clo
 
 ## Analytics interpretation notes
 
+- From v4, `transcription.failed` counts technical failures. For recorder startup, `reason=recorder_start` and `reason_detail` identifies input selection, configuration, stream build, play or an unspecified start failure. Older `permission_denied` events covered all startup failures.
+- Sum sparse `usage_session.finished` counters for refusals (`busy_count`, `missing_model_count`, `cloud_setup_count`) and empty output (`empty_silent_count` for digital silence, `empty_with_speech_count` for detected speech, `empty_unknown_count` for inconclusive input, `empty_after_processing_count` for formatting). Missing counters mean zero in v4. These attempts contribute to `transcription_count` only once, without individual events or increments to `failure_count`. Counts belong to the session end date and can be lost on abrupt exit or opt-out.
+- Split trends by schema version. For comparable v3 technical failures exclude `reason_detail` values `engine_busy`, `no_transcription_route`, `cloud_configuration`, `empty_transcript` and `empty_after_processing`. V3 cannot distinguish silence from speech.
 - All Sotto dimensions are **event properties** (person profiles are disabled). Optional properties are omitted rather than sent as `"None"`; do not backfill missing `llm_provider` from settings, and keep unfiltered `transcription.completed` as the denominator for LLM adoption.
 - Compute DAU/WAU/MAU from unique `distinct_id` on `transcription.completed` over the whole window (never sum daily uniques). Failure rate = `failed / (completed + failed)`; cancellation rate = `cancelled / (completed + failed + cancelled)`. Group models by `stt_model` (not display name) for stability across renames, and treat reported opt-outs as a lower bound.

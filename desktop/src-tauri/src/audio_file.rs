@@ -738,7 +738,7 @@ async fn transcribe_file_inner(
     if inference.text.trim().is_empty() {
         return Err(FileFailure::new(
             crate::telemetry::FailureStage::Stt,
-            crate::telemetry::FailureReason::EmptyTranscript,
+            crate::telemetry::FailureReason::empty(&inference),
             crate::ui_text::t("В файле не распознана речь."),
         ));
     }

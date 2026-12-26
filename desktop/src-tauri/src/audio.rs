@@ -113,6 +113,15 @@ impl std::ops::DerefMut for SendStream {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StartStage {
+    Start,
+    Selection,
+    Config,
+    Build,
+    Play,
+}
+
 pub struct AudioRecorder {
     state: Mutex<RecorderState>,
     /// Shared by capture, stream-error callbacks and stop, so teardown makes
@@ -187,10 +196,19 @@ impl AudioRecorder {
     }
 
     pub fn start_selected(&self, selection: Option<&str>) -> Result<(), String> {
+        self.start_tracked(selection, &mut StartStage::Start)
+    }
+
+    pub(crate) fn start_tracked(
+        &self,
+        selection: Option<&str>,
+        stage: &mut StartStage,
+    ) -> Result<(), String> {
         if self.is_recording.load(Ordering::Acquire) {
             return Err("already recording".into());
         }
 
+        *stage = StartStage::Selection;
         let host = cpal::default_host();
         let device = match selection {
             Some(value) => {
@@ -227,6 +245,7 @@ impl AudioRecorder {
                     .to_string()
             })?,
         };
+        *stage = StartStage::Config;
         let supported = device.default_input_config();
         #[cfg(target_os = "linux")]
         let (device, supported) = match supported {
@@ -325,6 +344,7 @@ impl AudioRecorder {
             }};
         }
 
+        *stage = StartStage::Build;
         let build_result: Result<Stream, cpal::BuildStreamError> = match sample_format {
             SampleFormat::F32 => {
                 let cb_is_recording = Arc::clone(&is_recording_cb);
@@ -372,6 +392,7 @@ impl AudioRecorder {
             // a stream-error callback's false flag after play returns.
             self.is_recording.store(true, Ordering::Release);
         }
+        *stage = StartStage::Play;
         if let Err(error) = stream.play() {
             self.is_recording.store(false, Ordering::Release);
             return Err(format!("stream.play: {error}"));

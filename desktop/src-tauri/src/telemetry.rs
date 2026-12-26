@@ -35,7 +35,7 @@ const MAX_OUTBOX_ROWS: i64 = 1_000;
 const OUTBOX_TTL_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const MAX_ATTEMPTS: i64 = 8;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const SCHEMA_VERSION: u64 = 3;
+const SCHEMA_VERSION: u64 = 4;
 
 /// The only authority on the usage-session inactivity range. Every writer
 /// clamps to it: a hand-edited config must not make the app refuse unrelated
@@ -144,6 +144,10 @@ pub enum FailureReason {
     EngineBusy,
     NoTranscriptionRoute,
     RecorderStart,
+    InputSelection,
+    InputConfig,
+    StreamBuild,
+    StreamPlay,
     NoAudio,
     RecorderStop,
     CloudConfiguration,
@@ -151,21 +155,67 @@ pub enum FailureReason {
     EngineError,
     Decode,
     EmptyTranscript,
+    EmptySilent,
+    EmptyWithSpeech,
     EmptyAfterProcessing,
     UserCancelled,
 }
 
 impl FailureReason {
+    pub(crate) fn empty(inference: &crate::whisper::InferenceResult) -> Self {
+        if inference.silent_pcm {
+            Self::EmptySilent
+        } else if inference
+            .speech_seconds
+            .is_some_and(|seconds| seconds > 0.0)
+        {
+            Self::EmptyWithSpeech
+        } else {
+            // Missing VAD timing does not establish silence.
+            Self::EmptyTranscript
+        }
+    }
+
+    fn terminal(self) -> TerminalKind {
+        TerminalKind::Summary(match self {
+            Self::EngineBusy => SessionCounter::Busy,
+            Self::NoTranscriptionRoute => SessionCounter::MissingModel,
+            Self::CloudConfiguration => SessionCounter::CloudSetup,
+            Self::EmptySilent => SessionCounter::EmptySilent,
+            Self::EmptyWithSpeech => SessionCounter::EmptyWithSpeech,
+            Self::EmptyTranscript => SessionCounter::EmptyUnknown,
+            Self::EmptyAfterProcessing => SessionCounter::EmptyAfterProcessing,
+            Self::UserCancelled => return TerminalKind::Cancelled,
+            Self::RecorderStart
+            | Self::InputSelection
+            | Self::InputConfig
+            | Self::StreamBuild
+            | Self::StreamPlay => return TerminalKind::StartFailed,
+            Self::NoAudio
+            | Self::RecorderStop
+            | Self::EngineQueue
+            | Self::EngineError
+            | Self::Decode => return TerminalKind::Failed,
+        })
+    }
+
     fn wire(self) -> &'static str {
         match self {
             Self::NoAudio => "no_audio",
-            Self::RecorderStart => "permission_denied",
+            Self::RecorderStart
+            | Self::InputSelection
+            | Self::InputConfig
+            | Self::StreamBuild
+            | Self::StreamPlay => "recorder_start",
             Self::NoTranscriptionRoute | Self::CloudConfiguration => "model_unavailable",
             Self::UserCancelled => "cancelled",
             Self::EngineBusy => "other",
             Self::RecorderStop | Self::Decode => "other",
             Self::EngineQueue | Self::EngineError => "provider_unavailable",
-            Self::EmptyTranscript | Self::EmptyAfterProcessing => "empty",
+            Self::EmptySilent
+            | Self::EmptyWithSpeech
+            | Self::EmptyTranscript
+            | Self::EmptyAfterProcessing => "empty",
         }
     }
 }
@@ -269,8 +319,32 @@ impl Source {
 enum TerminalKind {
     Completed,
     Failed,
+    StartFailed,
     Cancelled,
+    Summary(SessionCounter),
 }
+
+// Flatten only these fixed keys into the session event. Zero counts are absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SessionCounter {
+    #[serde(rename = "busy_count")]
+    Busy,
+    #[serde(rename = "missing_model_count")]
+    MissingModel,
+    #[serde(rename = "cloud_setup_count")]
+    CloudSetup,
+    #[serde(rename = "empty_silent_count")]
+    EmptySilent,
+    #[serde(rename = "empty_with_speech_count")]
+    EmptyWithSpeech,
+    #[serde(rename = "empty_unknown_count")]
+    EmptyUnknown,
+    #[serde(rename = "empty_after_processing_count")]
+    EmptyAfterProcessing,
+}
+
+type SessionCounts = std::collections::BTreeMap<SessionCounter, u64>;
 
 pub use crate::whisper::Compute;
 
@@ -433,6 +507,8 @@ struct UsageFinishedPayload {
     success_count: u64,
     failure_count: u64,
     cancel_count: u64,
+    #[serde(flatten)]
+    counts: SessionCounts,
     audio_seconds: u64,
     time_saved_seconds: u64,
     dominant_pipeline_mode: &'static str,
@@ -647,6 +723,7 @@ struct UsageAccumulator {
     success_count: u64,
     failure_count: u64,
     cancel_count: u64,
+    counts: SessionCounts,
     audio_seconds: f64,
     time_saved_seconds: f64,
     mode_counts: [u64; MODES.len()],
@@ -657,6 +734,38 @@ struct UsageAccumulator {
 }
 
 impl UsageAccumulator {
+    fn record(
+        &mut self,
+        now: Instant,
+        mode: &'static str,
+        kind: TerminalKind,
+        outcome: &Outcome<'_>,
+    ) {
+        self.last_activity = now;
+        self.transcription_count += 1;
+        match kind {
+            TerminalKind::Completed => self.success_count += 1,
+            TerminalKind::Failed | TerminalKind::StartFailed => self.failure_count += 1,
+            TerminalKind::Cancelled => self.cancel_count += 1,
+            TerminalKind::Summary(counter) => *self.counts.entry(counter).or_default() += 1,
+        }
+        self.audio_seconds += finite_nonnegative(outcome.audio_seconds);
+        self.time_saved_seconds += estimated_time_saved(outcome.chars);
+        // Microphone refusals precede begin_usage_session. File jobs begin before claiming the engine.
+        if !(outcome.source == Source::Microphone
+            && matches!(
+                kind,
+                TerminalKind::StartFailed
+                    | TerminalKind::Summary(SessionCounter::Busy | SessionCounter::MissingModel)
+            ))
+        {
+            self.active_transcriptions = self.active_transcriptions.saturating_sub(1);
+        }
+        if let Some(index) = mode_index(mode) {
+            self.mode_counts[index] += 1;
+        }
+    }
+
     fn started(now: Instant) -> Self {
         Self {
             id: random_id(),
@@ -665,6 +774,7 @@ impl UsageAccumulator {
             transcription_count: 0,
             success_count: 0,
             failure_count: 0,
+            counts: SessionCounts::new(),
             cancel_count: 0,
             audio_seconds: 0.0,
             time_saved_seconds: 0.0,
@@ -871,8 +981,7 @@ impl Telemetry {
         )));
     }
 
-    /// A user-visible failure. Reliability metrics are the point, so a
-    /// deliberate cancellation goes to [`Telemetry::record_cancelled_with_context`].
+    /// Refusals and empty results only contribute to the session summary.
     pub fn record_failed_with_context(
         &self,
         source: Source,
@@ -881,14 +990,7 @@ impl Telemetry {
         reason: FailureReason,
         ctx: FailureContext<'_>,
     ) {
-        self.record_terminal(
-            source,
-            pipeline_mode,
-            TerminalKind::Failed,
-            Some(stage),
-            Some(reason),
-            ctx,
-        );
+        self.record_terminal(source, pipeline_mode, stage, reason, ctx);
     }
 
     pub fn record_cancelled_with_context(
@@ -900,9 +1002,8 @@ impl Telemetry {
         self.record_terminal(
             source,
             pipeline_mode,
-            TerminalKind::Cancelled,
-            Some(FailureStage::Stt),
-            Some(FailureReason::UserCancelled),
+            FailureStage::Stt,
+            FailureReason::UserCancelled,
             ctx,
         );
     }
@@ -911,15 +1012,18 @@ impl Telemetry {
         &self,
         source: Source,
         pipeline_mode: &str,
-        kind: TerminalKind,
-        stage: Option<FailureStage>,
-        reason: Option<FailureReason>,
+        stage: FailureStage,
+        reason: FailureReason,
         ctx: FailureContext<'_>,
     ) {
         let mode = mode_wire(pipeline_mode);
+        let kind = reason.terminal();
         let outcome = Outcome::bare(source, pipeline_mode, ctx);
         self.touch_terminal(mode, kind, &outcome);
-        let payload = outcome_payload(mode, &outcome, stage, reason);
+        if matches!(kind, TerminalKind::Summary(_)) {
+            return;
+        }
+        let payload = outcome_payload(mode, &outcome, Some(stage), Some(reason));
         self.enqueue(match kind {
             TerminalKind::Cancelled => TelemetryEvent::TranscriptionCancelled(payload),
             _ => TelemetryEvent::TranscriptionFailed(payload),
@@ -1054,19 +1158,7 @@ impl Telemetry {
         let current = usage
             .current
             .get_or_insert_with(|| UsageAccumulator::started(now));
-        current.last_activity = now;
-        current.transcription_count += 1;
-        match kind {
-            TerminalKind::Completed => current.success_count += 1,
-            TerminalKind::Failed => current.failure_count += 1,
-            TerminalKind::Cancelled => current.cancel_count += 1,
-        }
-        current.audio_seconds += finite_nonnegative(outcome.audio_seconds);
-        current.time_saved_seconds += estimated_time_saved(outcome.chars);
-        current.active_transcriptions = current.active_transcriptions.saturating_sub(1);
-        if let Some(index) = mode_index(mode) {
-            current.mode_counts[index] += 1;
-        }
+        current.record(now, mode, kind, outcome);
     }
 
     fn current_session_id(&self) -> Option<String> {
@@ -1676,6 +1768,7 @@ fn usage_payload(session: &UsageAccumulator, timeout_minutes: u64) -> UsageFinis
         transcription_count: session.transcription_count,
         success_count: session.success_count,
         failure_count: session.failure_count,
+        counts: session.counts.clone(),
         cancel_count: session.cancel_count,
         audio_seconds: round_audio_seconds(session.audio_seconds),
         time_saved_seconds: session.time_saved_seconds.min(86_400.0).round() as u64,
@@ -2538,6 +2631,67 @@ mod tests {
     fn time_saved_uses_the_statistics_fallback_rate() {
         let chars = crate::stats::TIME_SAVED_CPM_FALLBACK as usize;
         assert_eq!(round_time_saved(chars), 60);
+    }
+
+    #[test]
+    fn session_separates_repeated_refusals_empty_results_and_faults() {
+        use FailureReason::*;
+        let now = Instant::now();
+        let mut session = UsageAccumulator::started(now);
+        session.active_transcriptions = 1;
+        let mic = Outcome::bare(Source::Microphone, "local", FailureContext::default());
+        for reason in [
+            EngineBusy,
+            NoTranscriptionRoute,
+            NoTranscriptionRoute,
+            InputSelection,
+        ] {
+            session.record(now, "local", reason.terminal(), &mic);
+        }
+        assert_eq!(session.active_transcriptions, 1);
+        for reason in [
+            EmptySilent,
+            EmptyWithSpeech,
+            EmptyTranscript,
+            EmptyAfterProcessing,
+            CloudConfiguration,
+            EngineError,
+            UserCancelled,
+        ] {
+            session.record(now, "local", reason.terminal(), &mic);
+        }
+        assert_eq!(session.active_transcriptions, 0);
+        let props = TelemetryEvent::UsageSessionFinished(usage_payload(&session, 30))
+            .properties()
+            .unwrap();
+        assert_eq!(props["transcription_count"], 11);
+        assert_eq!(props["failure_count"], 2);
+        assert_eq!(props["cancel_count"], 1);
+        assert_eq!(props["missing_model_count"], 2);
+        for key in [
+            "busy_count",
+            "empty_silent_count",
+            "empty_with_speech_count",
+            "empty_unknown_count",
+            "empty_after_processing_count",
+            "cloud_setup_count",
+        ] {
+            assert_eq!(props[key], 1);
+        }
+    }
+
+    #[test]
+    fn file_busy_closes_its_own_attempt_and_omits_unused_counters() {
+        let now = Instant::now();
+        let mut session = UsageAccumulator::started(now);
+        session.active_transcriptions = 2;
+        let file = Outcome::bare(Source::File, "local", FailureContext::default());
+        session.record(now, "local", FailureReason::EngineBusy.terminal(), &file);
+        assert_eq!(session.active_transcriptions, 1);
+        let props = serde_json::to_value(usage_payload(&session, 30)).unwrap();
+        assert_eq!(props["busy_count"], 1);
+        assert_eq!(props["failure_count"], 0);
+        assert!(props.get("missing_model_count").is_none());
     }
 
     #[test]

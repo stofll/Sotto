@@ -1111,14 +1111,23 @@ pub(crate) fn refuse_dictation_start(
 /// Not [`abandon_dictation`]: nothing was recording, so there is no FSM to
 /// reset and no stop cue to play. Shared only so the two callers cannot label
 /// the same failure differently.
-pub(crate) fn record_recorder_start_failure(app: &AppHandle) {
+pub(crate) fn record_recorder_start_failure(app: &AppHandle, stage: audio::StartStage) {
+    use audio::StartStage;
+    use telemetry::FailureReason;
+    let reason = match stage {
+        StartStage::Start => FailureReason::RecorderStart,
+        StartStage::Selection => FailureReason::InputSelection,
+        StartStage::Config => FailureReason::InputConfig,
+        StartStage::Build => FailureReason::StreamBuild,
+        StartStage::Play => FailureReason::StreamPlay,
+    };
     let config = crate::config::Config::load(app).ok();
     app.state::<telemetry::Telemetry>()
         .record_failed_with_context(
             telemetry::Source::Microphone,
             &telemetry_pipeline_mode(config.as_ref()),
             telemetry::FailureStage::Capture,
-            telemetry::FailureReason::RecorderStart,
+            reason,
             telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
 }
@@ -2038,7 +2047,7 @@ pub(crate) enum Completion {
     /// The engine returned nothing — silence or too short a recording. It
     /// differs from `Failed` only in wording: both branches end the cycle
     /// without text.
-    Empty,
+    Empty(telemetry::FailureReason),
     /// There is text; post-processing comes next.
     Transcribed(crate::whisper::InferenceResult),
 }
@@ -2058,7 +2067,9 @@ pub(crate) fn classify_completion(
         // `trim` rather than `is_empty`: on silence whisper returns a space or a
         // newline, and treating such an answer as "non-empty" led to inserting
         // nothing with a cheerful «Текст готов».
-        Ok(inference) if inference.text.trim().is_empty() => Completion::Empty,
+        Ok(inference) if inference.text.trim().is_empty() => {
+            Completion::Empty(telemetry::FailureReason::empty(&inference))
+        }
         Ok(inference) => Completion::Transcribed(inference),
     }
 }
@@ -2078,7 +2089,7 @@ pub(crate) enum DictationDelivery {
     /// The user cancelled a live dictation. Nothing is inserted.
     Cancelled,
     /// Silence. The overlay shows an empty result, not a paste.
-    Empty,
+    Empty(telemetry::FailureReason),
     /// The engine failed. The message goes to the overlay as is.
     Failed(String),
     /// There is text. Post-processing still re-checks cancellation before paste.
@@ -2133,10 +2144,10 @@ pub(crate) fn dictation_delivery(
     }
     match classify_completion(cancelled, result) {
         Completion::Cancelled => DictationDelivery::Cancelled,
-        Completion::Empty => DictationDelivery::Empty,
+        Completion::Empty(reason) => DictationDelivery::Empty(reason),
         Completion::Failed(message) => DictationDelivery::Failed(message),
         Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
-            DictationDelivery::Empty
+            DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
         }
         Completion::Transcribed(inference) => DictationDelivery::Ready(inference),
     }
@@ -2711,7 +2722,7 @@ mod completion_tests {
             assert!(
                 matches!(
                     classify_completion(false, Ok(inference(blank))),
-                    Completion::Empty
+                    Completion::Empty(_)
                 ),
                 "not classified as empty: {blank:?}"
             );
@@ -2771,7 +2782,13 @@ mod completion_tests {
             let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
             // Without the Sherpa catalogue this ID can name a local Whisper file.
             if cfg!(sotto_sherpa) {
-                assert!(matches!(delivery, DictationDelivery::Empty), "{noise:?}");
+                assert!(
+                    matches!(
+                        delivery,
+                        DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
+                    ),
+                    "{noise:?}"
+                );
             } else {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
@@ -2857,10 +2874,20 @@ mod completion_tests {
     }
 
     #[test]
+    fn empty_result_with_detected_speech_is_distinct_from_unknown_silence() {
+        let mut result = inference("");
+        result.speech_seconds = Some(0.7);
+        assert!(matches!(
+            dictation_delivery(false, true, false, Ok(result)),
+            DictationDelivery::Empty(telemetry::FailureReason::EmptyWithSpeech)
+        ));
+    }
+
+    #[test]
     fn silence_on_a_live_dictation_stays_empty() {
         assert!(matches!(
             dictation_delivery(false, true, false, Ok(inference(" \n"))),
-            DictationDelivery::Empty
+            DictationDelivery::Empty(telemetry::FailureReason::EmptyTranscript)
         ));
     }
 

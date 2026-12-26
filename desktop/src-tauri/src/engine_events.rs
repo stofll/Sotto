@@ -116,15 +116,12 @@ impl Dispatcher {
                 log::info!("session {session_id} cancelled, skipping paste");
                 self.report_cancelled(session_id);
             }
-            DictationDelivery::Empty => {
+            DictationDelivery::Empty(reason) => {
                 log::info!("session {session_id} empty transcription");
                 let _ = self.app.emit("whisper-empty", session_id);
                 dictation::finish(&self.state, session_id);
                 crate::sounds::play(&self.app, crate::sounds::Cue::Error);
-                self.record_failed(
-                    telemetry::FailureStage::Stt,
-                    telemetry::FailureReason::EmptyTranscript,
-                );
+                self.record_failed(telemetry::FailureStage::Stt, reason);
             }
             DictationDelivery::Failed(message) => {
                 crate::sounds::play(&self.app, crate::sounds::Cue::Error);
@@ -283,11 +280,7 @@ impl Dispatcher {
             let entry_id = self
                 .record(session_id, &inference, processed, recording_file)
                 .await;
-            let history = if entry_id.is_some() {
-                History::Saved
-            } else {
-                History::Unsaved
-            };
+            let history = entry_id.map_or(History::Unsaved, History::Saved);
             self.paste(paste, delivery, history, None);
             entry_id
         } else {
@@ -394,7 +387,7 @@ impl Dispatcher {
         let history_only_unsaved = delivery.history_only() && history_unsaved;
         // Scheduling may fail before the job can use the transcript it owns.
         let unsaved_if_rejected = history_unsaved.then(|| paste.text.clone());
-        let history_saved = history == History::Saved;
+        let history_id = history.saved_id();
         let delivery = delivery.after_history_write(history != History::Unsaved);
         let (destination, success) = delivery_result(delivery);
         let session_id = paste.session_id;
@@ -412,11 +405,15 @@ impl Dispatcher {
                     app.clone(),
                     &paste.text,
                     delivery,
-                    history_saved,
+                    history_id.is_some(),
                     &mut replaced,
                 )
             }))
-            .unwrap_or_else(|_| Err("clipboard delivery interrupted".into()));
+            .unwrap_or_else(|_| {
+                Err(crate::ui_text::t(
+                    "Не удалось вставить текст в активное окно.",
+                ))
+            });
             let delivered_at = Instant::now();
             if let Some(stop) = state.stop_requested(session_id) {
                 let mode = if delivery.auto_paste {
@@ -469,31 +466,30 @@ impl Dispatcher {
                 Err(e) => {
                     log::error!("paste failed: {e}");
                     crate::sounds::play(&app, crate::sounds::Cue::Error);
-                    let cause = if history_unsaved {
-                        crate::dictation_recovery::keep(&app, session_id, paste.text)
-                    } else {
-                        crate::ui_text::t("Не удалось вставить текст в активное окно.")
-                    };
-                    #[cfg(not(target_os = "linux"))]
-                    let message = format!("{cause} {e}");
-                    #[cfg(target_os = "linux")]
-                    let message = if history_unsaved {
+                    let recovery = history_unsaved
+                        .then(|| crate::dictation_recovery::keep(&app, session_id, paste.text));
+                    let emergency_copy = history_unsaved && replaced;
+                    let message = if emergency_copy {
+                        crate::ui_text::t("Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.")
+                    } else if delivery.preserve_clipboard && !replaced {
+                        // Before dispatch, clipboard preparation and permission errors are localized.
+                        let action = recovery.unwrap_or_else(|| {
+                            crate::ui_text::t("Скопируйте диктовку из истории.")
+                        });
+                        format!("{e} {action}")
+                    } else if let Some(recovery) = recovery {
                         format!(
-                            "{} {cause}",
+                            "{} {recovery}",
                             crate::ui_text::t(
                                 "Проверьте текст в активном окне перед повторной вставкой."
                             )
                         )
-                    } else if history_saved {
+                    } else if history_id.is_some() {
                         crate::ui_text::t("Проверьте текст в активном окне. При необходимости скопируйте диктовку из истории.")
-                    } else {
+                    } else if cfg!(target_os = "linux") {
                         crate::ui_text::t("Не удалось подтвердить доставку. Проверьте активное окно и откройте Sotto для восстановления текста.")
-                    };
-                    let emergency_copy = history_unsaved && replaced;
-                    let message = if emergency_copy {
-                        crate::ui_text::t("Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.")
                     } else {
-                        message
+                        e
                     };
                     let _ = app.emit(
                         "app-error",
@@ -504,7 +500,7 @@ impl Dispatcher {
                     // stuck-overlay timeout — three minutes of pretending to work.
                     let _ = app.emit(
                         "paste-failed",
-                        serde_json::json!({ "session_id": session_id, "message": message,"emergency_copy":emergency_copy }),
+                        serde_json::json!({ "session_id": session_id, "message": message, "emergency_copy": emergency_copy, "history_id": history_id }),
                     );
                     paste
                         .telemetry
@@ -532,7 +528,7 @@ impl Dispatcher {
             };
             let _ = self.app.emit(
                 "paste-failed",
-                serde_json::json!({ "session_id": session_id, "message": message }),
+                serde_json::json!({ "session_id": session_id, "message": message, "history_id": history_id }),
             );
             dictation::finish(&self.state, session_id);
         }
@@ -568,8 +564,17 @@ fn delivery_result(
 enum History {
     /// Written after the delivery: the delivery does not depend on it.
     NotAwaited,
-    Saved,
+    Saved(u64),
     Unsaved,
+}
+
+impl History {
+    fn saved_id(self) -> Option<u64> {
+        match self {
+            Self::Saved(id) => Some(id),
+            Self::Unsaved | Self::NotAwaited => None,
+        }
+    }
 }
 
 /// The completed-dictation telemetry, captured before the paste so the

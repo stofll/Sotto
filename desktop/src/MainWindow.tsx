@@ -3,7 +3,7 @@ import { emit } from "@tauri-apps/api/event";
 import { invoke, on, subscribe, onRecordingStateChange, type RecordingState } from "./bridge";
 import { saveConfig, STALE_REPLACEMENT_RULES, type SaveConfigChange } from "./bridge/config";
 import { getStats } from "./bridge/stats";
-import type { ApiKeyStatus, AppVersionResult, ConfigResult, MicrophoneResult, ModelInfo, RuntimeStatusResult, StatsResult, UnsavedDictation } from "./bridge/types";
+import type { ApiKeyStatus, AppVersionResult, ConfigResult, MicrophoneResult, ModelInfo, PasteFailure, RuntimeStatusResult, StatsResult, UnsavedDictation } from "./bridge/types";
 import { Card, Sidebar, TitleBar, type TabId, type DownloadProgress } from "./components/Shell";
 import { Icon } from "./components/Icon";
 import { WhatsNewDialog } from "./components/WhatsNewDialog";
@@ -186,6 +186,10 @@ export function MainWindow() {
   const [updateInstallRequested, setUpdateInstallRequested] = useState(false);
   useEffect(() => { if (tab !== "info") setUpdateInstallRequested(false); }, [tab]);
   const [historyFocus, setHistoryFocus] = useState<HistoryFocus | null>(null);
+  const openHistory = useCallback((id: number) => {
+    setHistoryFocus((current) => ({ id, seq: (current?.seq ?? 0) + 1 }));
+    setTab("history");
+  }, []);
   // A request to show an entry is spent once the user leaves the page:
   // coming back later must not jump to it again.
   useEffect(() => { if (tab !== "history") setHistoryFocus(null); }, [tab]);
@@ -214,7 +218,7 @@ export function MainWindow() {
   const [telemetryQuestionHidden, setTelemetryQuestionHidden] = useState(false);
   // Release notes wait for the next launch once the introduction was shown.
   const [introductionShown, setIntroductionShown] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<{ message: string; history_id?: number | null } | null>(null);
   const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsavedDictations, setUnsavedDictations] = useState<UnsavedDictation[]>([]);
@@ -376,14 +380,14 @@ export function MainWindow() {
   useEffect(() => {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
-    unlisteners.push(subscribe<{ emergency_copy?: boolean; message?: string }>("paste-failed", (event) => {
+    unlisteners.push(subscribe<PasteFailure>("paste-failed", (event) => {
       if (mounted && event?.emergency_copy && event.message) setDeliveryNotice(event.message);
-      else if (mounted && event?.message) setSessionError(event.message);
+      else if (mounted && event?.message) setSessionError(event);
     }));
     unlisteners.push(subscribe<{ start_failed?: boolean; message?: string }>("whisper-failed", (event) => {
-      if (mounted && event?.start_failed && event.message) setSessionError(event.message);
+      if (mounted && event?.start_failed && event.message) setSessionError({ message: event.message });
     }));
-    unlisteners.push(subscribe<string>("submit-warning", (message) => { if (mounted) setSessionError(message); }));
+    unlisteners.push(subscribe<string>("submit-warning", (message) => { if (mounted) setSessionError({ message }); }));
     unlisteners.push(subscribe("recording-started", () => { if (mounted) setSessionError(null); }));
     unlisteners.push(subscribe<string>("app-crash", (msg) => { if (mounted) setError(msg); }));
     // Native `app-error` events with `kind === "permission"` carry
@@ -409,8 +413,7 @@ export function MainWindow() {
     // «Открыть в истории» on the overlay's late-answer note.
     unlisteners.push(subscribe<number>("open-history-entry", (id) => {
       if (!mounted || typeof id !== "number") return;
-      setHistoryFocus((current) => ({ id, seq: (current?.seq ?? 0) + 1 }));
-      setTab("history");
+      openHistory(id);
     }));
     // `history-updated`, not `whisper-done` or `paste-done`: stats and the
     // history row are written after the LLM pass and the paste, so refreshing
@@ -591,7 +594,7 @@ export function MainWindow() {
       startupLoaders.current = {};
       unlisteners.forEach((stop) => stop());
     };
-  }, [refreshModelList]);
+  }, [refreshModelList, openHistory]);
 
   // A mirror of the Rust gate `transcription_route_available`: while there is
   // nothing to transcribe with, the hotkey silently does nothing — an overlay
@@ -655,9 +658,17 @@ export function MainWindow() {
                 </button>
               </Card>
             ))}
-            {([["delivery", deliveryNotice, setDeliveryNotice], ["session", sessionError, setSessionError]] as const).map(([key, notice, dismiss]) => notice && (
+            {([["delivery", deliveryNotice, setDeliveryNotice], ["session", sessionError?.message, setSessionError]] as const).map(([key, notice, dismiss]) => notice && (
               <Card key={key} pad="rows" className="window-banner window-banner--stacked">
                 <div role="alert" className="window-banner__copy">{notice}</div>
+                {key === "session" && sessionError?.history_id != null && (
+                  <div className="window-banner__actions">
+                    <button className="btn btn--primary" type="button" onClick={() => {
+                      if (sessionError.history_id != null) openHistory(sessionError.history_id);
+                      setSessionError(null);
+                    }}>{t("Открыть в истории")}</button>
+                  </div>
+                )}
                 <button className="btn btn--ghost btn--icon window-banner__close" type="button" aria-label={t("Закрыть уведомление")} onClick={() => dismiss(null)}>×</button>
               </Card>
             ))}

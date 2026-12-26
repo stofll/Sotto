@@ -204,6 +204,10 @@ fn en(key: &str) -> Option<&'static str> {
             "This model does not support the selected language."
         }
         "Эта модель уже скачивается." => "This model is already downloading.",
+        "Sotto не смог прочитать буфер обмена и оставил его без изменений." => "Sotto couldn’t read the clipboard and left it unchanged.",
+        "Скопируйте диктовку из истории." => "Copy the dictation from History.",
+        "Не удалось скопировать текст в буфер обмена." => "Couldn’t copy the text to the clipboard.",
+        "Текст скопирован. Проверьте активное окно перед ручной вставкой." => "Text copied. Check the active window before pasting manually.",
         "Не удалось вставить текст в активное окно." => {
             "Could not paste into the active window."
         }
