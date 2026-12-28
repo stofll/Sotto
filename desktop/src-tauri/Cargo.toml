@@ -124,7 +124,7 @@ gio = "0.18.4"
 wl-clipboard-rs = "0.9.3"
 gtk-layer-shell = { version = "0.8.2", features = ["v0_6"] }
 x11rb = { version = "0.13.2", features = ["xinput", "xtest", "xkb"] }
-zbus = "5.19.0"
+zbus = "5.19.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
