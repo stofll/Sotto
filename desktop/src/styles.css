@@ -307,6 +307,16 @@ button, input, textarea, select { font: inherit; }
 .model-card2__foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; min-height: 38px; margin-top: auto; padding-top: 10px; }
 .model-card2__meta { font: 500 9.5px/1.3 var(--font-mono); letter-spacing: 0.03em; color: var(--ink-mute); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-card2__actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.model-packs { grid-column: 1 / -1; max-width: 700px; cursor: default; gap: 10px; }
+.model-packs__head, .model-packs__row, .model-packs__active { display: flex; align-items: center; gap: 9px; }
+.model-packs__count { padding: 2px 6px; border-radius: var(--radius-sm); color: var(--ink-dim); background: var(--bg-4); font: 500 11px/1.2 var(--font-mono); }
+.model-packs__row .btn { flex: 0 0 auto; height: 42px; }
+.model-packs__row .custom-select__button { min-height: 42px; }
+.model-packs__row .custom-select__button .custom-select__meta { display: none; }
+.model-packs__row .custom-select__label, .custom-select__menu[data-wrap] .custom-select__label { white-space: normal; line-height: 1.35; }
+.model-packs__row .custom-select, .custom-select__menu[data-wrap] { max-width: min(520px, calc(100vw - 32px)); }
+.model-packs__active { white-space: nowrap; color: var(--ok); font: 500 13px/1.25 var(--font-sans); }
+.model-packs .model-card2__meta { align-self: flex-start; }
 .field { background: var(--bg-2); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); height: 34px; padding: 0 10px; color: var(--ink); font: 400 13px/1 var(--font-sans); outline: none; width: 100%; }
 .field:focus { border-color: var(--ring-color); box-shadow: var(--ring); }
 /* WebView2 draws its own reveal eye inside password inputs; key fields carry

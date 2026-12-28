@@ -263,6 +263,14 @@ async fn open_model(
                 Ok(text)
             }))
         }
+        model::ModelLoadSpec::TinyAsr { files } => {
+            let recognizer = sotto_lib::tinyasr::Recognizer::open(&files)?;
+            Ok(Box::new(move |samples, language| {
+                recognizer
+                    .transcribe(samples, Some(language), || false)
+                    .map(|r| r.0)
+            }))
+        }
         model::ModelLoadSpec::Sherpa { engine, files } => {
             let mut recognizer = open_sherpa(engine, &files, threads, beam_size)?;
             let fragment_seconds = fragment_override.unwrap_or_else(|| model::fragment_seconds(id));

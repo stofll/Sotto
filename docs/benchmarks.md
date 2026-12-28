@@ -27,7 +27,7 @@ cargo run --release --locked --example model_benchmark -- --no-download --resume
 
 - Output files are created exclusively; `--resume` validates schema, fixtures, hardware, build, and runtime fingerprints before skipping completed cases. Keep raw run files outside Git; only reviewed results go into `src/model_reference.json`.
 - Each case runs 1 warm-up + 5 timed passes on 8 CPU threads for explicit language and `auto`. Multilingual Whisper `auto` is ~1.5–2× slower than explicit language because of the detection pass; keep machines and fixture languages separate.
-- Speed bars map `RTF = processing_s / audio_s` to High (`≤ 0.25`), Medium (`≤ 1.0`), and Low (`> 1.0`). Upgrading Whisper or Sherpa in lockfiles invalidates that engine's rows until re-measured.
+- Speed bars map `RTF = processing_s / audio_s` to High (`≤ 0.25`), Medium (`≤ 1.0`), and Low (`> 1.0`). Upgrading Whisper, Sherpa or TinyASR in lockfiles invalidates that engine's rows until re-measured. Use `--language uk` for the Ukrainian fixture.
 - Windows Whisper references require MSVC `/O2` via `scripts/ggml-baseline.cmake` (method `sotto-stt-v2` and later). For corpus accuracy evaluation, see [Local speech evaluation](speech-evaluation.md).
 
 ## Native timing logs and model checks

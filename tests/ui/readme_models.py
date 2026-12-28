@@ -33,16 +33,54 @@ def text(value):
     return json.loads(value)
 
 
-def catalog():
+def catalog(tinyasr_installed: tuple[str, ...] = ()):
     source = (SOURCE_DIR / "model.rs").read_text(encoding="utf-8")
     whispers = entries(source, "MODELS", "ModelDefinition")
     bundles = entries(source, "BUNDLE_MODEL_MANIFEST", "BundleModelManifestEntry")
+    shared = re.findall(r'sha256: "([^"]+)"', array(source, "TINYASR_SHARED"))
+    assert len(shared) == 2
+    packs = re.findall(
+        r"tinyasr_pack!\((.*?)\)", array(source, "BUNDLE_MODEL_MANIFEST"), re.DOTALL
+    )
+    assert len(packs) == 38
     artifacts = entries(source, "MODEL_MANIFEST", "ModelManifestEntry")
     whisper_hashes = {text(row["public_id"]): text(row["sha256"]) for row in artifacts}
     assert {text(row["id"]) for row in whispers} == set(whisper_hashes)
     tags = re.findall(r'"([^"]+)"', array(source, "QUANTIZATION_TAGS"))
     models, revisions = [], {}
     for bundle, rows in ((False, whispers), (True, bundles)):
+        if bundle:
+            for pack in packs:
+                slug, label, languages, size, weight_bytes, digest = json.loads(
+                    "[" + re.sub(r"(?<=\d)_(?=\d)", "", pack) + "]"
+                )
+                model_id = f"tinyasr-{slug}"
+                revisions[model_id] = hashlib.sha256(
+                    "".join([digest, *shared]).encode()
+                ).hexdigest()
+                models.append(
+                    {
+                        "id": model_id,
+                        "label": f"TinyASR {label}",
+                        "family": "TinyASR",
+                        "size": f"{round(weight_bytes / 1e6)} MB"
+                        if tinyasr_installed
+                        else size,
+                        "ram": "~0.2 GB",
+                        "ram_bytes": 192 * 1024 * 1024,
+                        "languages": languages,
+                        "engine": "tinyasr",
+                        "compute_backend": "CPU",
+                        "cpu_only": True,
+                        "streaming": False,
+                        "quantization": "int4",
+                        "recommended": False,
+                        "downloaded": model_id in tinyasr_installed,
+                        "selected": False,
+                        "loaded": False,
+                        "local": False,
+                    }
+                )
         for row in rows:
             model_id = text(row["public_id" if bundle else "id"])
             languages = row["languages"]
@@ -104,6 +142,8 @@ def assessments(models, revisions):
     versions = {package["name"]: package["version"] for package in lockfile["package"]}
 
     def compatible(method, model):
+        if model["engine"] == "tinyasr":
+            return method == f"sotto-stt-v2-tinyasr-{versions['tinyasr']}"
         engines = re.fullmatch(r"sotto-stt-v2-whisper-(.+)-sherpa-(.+)", method)
         if engines is None:
             return False

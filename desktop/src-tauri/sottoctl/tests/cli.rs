@@ -687,6 +687,8 @@ fn dictation_language_follows_model_constraints_except_for_cloud_and_explicit_ch
         assert_eq!(result["rows"][0]["changed"], false);
         let p = Profile::new(json!({"ui_language":"ru","model":"sense-voice"}));
         assert_eq!(p.ok(&args)["language"], "zh");
+        let p = Profile::new(json!({"ui_language":"ru","model":"tinyasr-fr-de"}));
+        assert_eq!(p.ok(&args)["language"], "auto");
     }
 }
 
