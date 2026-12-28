@@ -14,6 +14,35 @@ pub struct Recognizer {
 
 #[test]
 #[cfg(sotto_sherpa)]
+#[ignore = "requires SOTTO_TEST_CATALOG_DIR with TinyASR EN/RU/UK and SOTTO_TEST_TINYASR_HI_WAV"]
+fn auto_recovers_a_short_word_without_decoding_silence_as_text() {
+    use crate::model::{self, ModelLoadSpec};
+    let root = std::path::PathBuf::from(std::env::var_os("SOTTO_TEST_CATALOG_DIR").unwrap());
+    let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", &root);
+    let id = "tinyasr-en-ru-uk";
+    model::verify_bundle_files(id).unwrap();
+    let ModelLoadSpec::TinyAsr { files } = model::model_load_spec(id, false).unwrap() else {
+        panic!()
+    };
+    let asr = Recognizer::open(&files).unwrap();
+    // Reproduced with Microsoft Zira Desktop saying "hi" at SAPI rate 5, 16 kHz mono.
+    let path = std::path::PathBuf::from(std::env::var_os("SOTTO_TEST_TINYASR_HI_WAV").unwrap());
+    let audio = crate::audio_file::decode_to_pcm16k_mono(&path).unwrap();
+    let samples = &audio.samples;
+    assert!(asr.detector.speech(samples).unwrap().is_empty());
+    let explicit = asr.transcribe(samples, Some("en"), || false).unwrap();
+    assert!(explicit.0.to_lowercase().contains("hi"));
+    assert_eq!(asr.transcribe(samples, None, || false).unwrap(), explicit);
+    for len in [3200, 16000] {
+        assert_eq!(
+            asr.transcribe(&vec![0.0; len], None, || false).unwrap(),
+            (String::new(), None)
+        );
+    }
+}
+
+#[test]
+#[cfg(sotto_sherpa)]
 #[ignore = "requires SOTTO_TEST_CATALOG_DIR with all TinyASR packs and public speech/<code>.wav fixtures"]
 fn all_tinyasr_packs_open_and_recognize_public_speech() {
     use crate::model::{self, ModelEngine, ModelLoadSpec};
@@ -208,18 +237,32 @@ impl Recognizer {
                     return Err("TinyASR cancelled".into());
                 }
                 let samples = &audio[range];
-                let Some(lang) = selected.or_else(|| self.detect_language(samples)) else {
-                    continue;
-                };
-                selected = Some(lang);
+                selected = selected.or_else(|| self.detect_language(samples));
                 if cancelled() {
                     return Err("TinyASR cancelled".into());
                 }
-                for words in
+                let mut transcription = if let Some(lang) = selected {
                     Transcription::new(&self.models, samples, &[decoder_code(lang)], DEFAULT_BEAM)
-                {
+                } else {
+                    // TinyLID drops speech under 250 ms. The decoder has its own VAD
+                    // and can still recognize a word among the pack's languages.
+                    let codes: Vec<_> = self
+                        .languages
+                        .iter()
+                        .map(|lang| decoder_code(lang))
+                        .collect();
+                    Transcription::new(&self.models, samples, &codes, DEFAULT_BEAM)
+                };
+                while let Some(words) = transcription.next() {
                     if cancelled() {
                         return Err("TinyASR cancelled".into());
+                    }
+                    if selected.is_none() && !words.is_empty() {
+                        selected = self
+                            .languages
+                            .iter()
+                            .copied()
+                            .find(|lang| decoder_code(lang) == transcription.lang());
                     }
                     for word in words {
                         if !word.join && !text.is_empty() {

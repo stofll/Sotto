@@ -6,7 +6,7 @@ Sotto recognizes speech locally using three engines:
 - **sherpa-onnx**: a closed catalog of verified bundles on Windows x64, macOS arm64, and Linux x86_64 (glibc), running on ONNX Runtime CPU. Arbitrary ONNX files are ignored because incompatible graphs can crash inside C++ FFI.
 - **[TinyASR](https://github.com/dkaraush/tinyasr)** (CPU) offers [38 INT4 language packs](https://huggingface.co/TelegramMessenger/TinyASR) in one catalog card. Search by language in the pack selector, then download or select a pack. Auto chooses a language within the active pack for each recording. Dictation returns text after stop. File transcription uses the same offline decoder. The library and models are GPL-3.0-or-later.
 
-Select a TinyASR pack to choose its dialect or script in Speech Language. The catalog filter and cloud transcription use the base language (for example, `ar` for `ar-EG`). Switching to cloud transcription preserves the saved local variant.
+Select a TinyASR pack to choose its dialect or script in Speech Language. If Auto picks the wrong language for short commands, select the language explicitly. The catalog filter and cloud transcription use the base language (for example, `ar` for `ar-EG`). Switching to cloud transcription preserves the saved local variant.
 
 ## Sherpa families
 
@@ -57,7 +57,7 @@ Default paths: `%LOCALAPPDATA%\sotto\models` on Windows, system cache (`~/Librar
 
 - Custom Whisper `.bin` files placed directly here appear as user models (files matching built-in Whisper IDs are omitted; a file sharing a Sherpa bundle name is selectable as `local:<name>`).
 - Sherpa and TinyASR bundles live in subfolders named after their catalog ID (`gigaam-v3/`, `tinyasr-en-ru-uk/`, etc.). When a catalog entry is re-pinned, the old folder shows as not downloaded and the next download replaces it.
-- The first TinyASR download includes Silero VAD and TinyLID. All packs reuse these files in `tinyasr-shared/`. Removing a pack keeps the shared files for future downloads. Repairing missing detectors keeps verified pack weights.
+- The first TinyASR download includes Silero VAD and TinyLID. All packs reuse these files in `tinyasr-shared/`. Removing a pack keeps the shared files for future downloads. Repairs keep verified pack weights and can restore missing or damaged detectors from a verified standalone EN/RU/UK pack.
 - The legacy `whisper-desktop/models` cache is no longer auto-migrated; copy `.bin` files manually if needed.
 
 ## Native Sherpa libraries

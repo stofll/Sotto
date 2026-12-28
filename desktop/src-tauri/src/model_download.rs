@@ -387,7 +387,7 @@ fn resume_verdict(part_len: Option<u64>, expected_bytes: u64) -> u64 {
 /// `resume_verdict` on top of the disk: an unusable leftover is erased along
 /// the way, so it takes no space and is not considered again next time.
 fn resume_offset(part_path: &Path, expected_bytes: u64) -> u64 {
-    let part_len = std::fs::metadata(part_path)
+    let part_len = std::fs::symlink_metadata(part_path)
         .ok()
         .filter(|meta| meta.is_file())
         .map(|meta| meta.len());
@@ -882,7 +882,8 @@ async fn reuse_standalone_file(dir: &Path, shared: &Path, file: &DownloadSpec) -
         .ok()?;
     tokio::fs::copy(original, copy.path()).await.ok()?;
     verify_file(copy.path(), file).await.ok()?;
-    copy.persist_noclobber(destination).ok()?;
+    // The shared lock is still held and the destination failed verification.
+    copy.persist(destination).ok()?;
     Some(())
 }
 
@@ -901,6 +902,7 @@ async fn assemble_tinyasr(
         .retain(|a| !crate::model::tinyasr_shared_file(&a.file_name));
     let final_dir = dir.join(&spec.directory_name);
     let stage = stage_dir_for(dir, &spec.directory_name);
+    let mut staged = None;
     let installed = if final_dir
         .try_exists()
         .map_err(|e| ModelDownloadError::filesystem("stat package", e))?
@@ -919,13 +921,32 @@ async fn assemble_tinyasr(
             .try_exists()
             .map_err(|e| ModelDownloadError::filesystem("stat staging dir", e))?
         {
-            stage_files(&stage, &private)?;
+            staged = Some(stage_files(&stage, &private)?);
         }
         None
     };
+    let private_bytes = private
+        .artifacts
+        .iter()
+        .map(|a| a.expected_bytes)
+        .sum::<u64>();
+    let weights = if staged.is_some() {
+        bundle_space_to_check(&stage, &private.artifacts).unwrap_or(0)
+    } else {
+        private_bytes
+    };
+    let mut cleanup_on_cancel = |error: &ModelDownloadError| {
+        if matches!(error, ModelDownloadError::Cancelled) {
+            if let Some(pinned) = staged.take() {
+                discard_bundle_partial(&stage, &private, pinned);
+            }
+        }
+    };
     // Only the two shared transfers serialize. Pack weights can download concurrently.
     static SHARED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let lock = wait_unless_cancelled(SHARED.lock(), cancel_flag).await?;
+    let lock = wait_unless_cancelled(SHARED.lock(), cancel_flag)
+        .await
+        .inspect_err(&mut cleanup_on_cancel)?;
     let shared = dir.join(crate::model::TINYASR_SHARED_DIR);
     std::fs::create_dir_all(&shared)
         .map_err(|e| ModelDownloadError::filesystem("mkdir shared", e))?;
@@ -948,19 +969,13 @@ async fn assemble_tinyasr(
         }
     }
     if !needed.is_empty() {
-        let weights = bundle_space_to_check(&stage, &private.artifacts).unwrap_or(0);
         let common = needed
             .iter()
-            .map(|file| remaining_download_bytes(&shared, file))
+            .map(|file| missing_artifact_bytes(&shared, file))
             .sum::<u64>();
         ensure_free_space(&shared, weights + common)?;
     }
-    let total = private
-        .artifacts
-        .iter()
-        .map(|a| a.expected_bytes)
-        .sum::<u64>()
-        + needed.iter().map(|a| a.expected_bytes).sum::<u64>();
+    let total = private_bytes + needed.iter().map(|a| a.expected_bytes).sum::<u64>();
     let mut completed = 0;
     let report = |offset: u64| {
         move |p: DownloadProgress| {
@@ -987,7 +1002,7 @@ async fn assemble_tinyasr(
         {
             discard_partial(&shared, file);
         }
-        result?;
+        result.inspect_err(&mut cleanup_on_cancel)?;
         completed += file.expected_bytes;
     }
     pinned
@@ -995,6 +1010,7 @@ async fn assemble_tinyasr(
         .map_err(|e| ModelDownloadError::filesystem("shared directory changed", e))?;
     drop(pinned);
     drop(lock);
+    drop(staged);
     if let Some(checked) = installed {
         checked
             .verify_location(&final_dir)
@@ -1190,12 +1206,14 @@ fn remaining_download_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
     if finished {
         return 0;
     }
-    let partial = part_path_for(&final_path)
-        .symlink_metadata()
-        .ok()
-        .filter(|meta| meta.is_file())
-        .map(|meta| meta.len());
-    spec.expected_bytes - resume_verdict(partial, spec.expected_bytes)
+    missing_artifact_bytes(dir, spec)
+}
+
+// Reclaim non-resumable partials before measuring free space. Shared files
+// already failed verification, even when their size matches the manifest.
+fn missing_artifact_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
+    let partial = part_path_for(&dir.join(&spec.file_name));
+    spec.expected_bytes - resume_offset(&partial, spec.expected_bytes)
 }
 
 /// Download a model by id ("tiny", "base", "small", "medium", "large-v3", "turbo").
@@ -2212,10 +2230,19 @@ mod tests {
         model.file_name = "fr-de.tzf.gz".into();
         let mut vad = tiny_spec(serve_once(b"vad".to_vec(), None), b"vad");
         vad.file_name = "silero_vad.onnx.gz".into();
+        let mut lid = tiny_spec(String::new(), b"lid");
+        lid.file_name = "tinylid.bin.gz".into();
+        let original = root.path().join("tinyasr-en-ru-uk");
+        let shared = root.path().join(crate::model::TINYASR_SHARED_DIR);
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(original.join(&lid.file_name), b"lid").unwrap();
+        let corrupt = shared.join(&lid.file_name);
+        std::fs::write(&corrupt, b"bad").unwrap();
         let spec = BundleDownloadSpec {
             model_id: id.into(),
             directory_name: id.into(),
-            artifacts: vec![model, vad],
+            artifacts: vec![model, vad, lid],
         };
         let result = block_on(download_bundle_to_dir(
             &crate::http_client::client(),
@@ -2228,13 +2255,23 @@ mod tests {
         .unwrap();
         assert_eq!(result.bytes, 3);
         assert_eq!(std::fs::read(weights).unwrap(), b"weights");
+        assert_eq!(std::fs::read(corrupt).unwrap(), b"lid");
     }
 
     #[test]
     #[cfg(sotto_sherpa)]
-    fn tinyasr_cancel_removes_unfinished_shared_artifact() {
+    fn tinyasr_cancel_before_private_download_cleans_up_only_unfinished_files() {
         let root = tempfile::tempdir().unwrap();
         let id = "tinyasr-fr-de";
+        let stage = stage_dir_for(root.path(), id);
+        let shared = root.path().join(crate::model::TINYASR_SHARED_DIR);
+        std::fs::create_dir(&shared).unwrap();
+        let mut lid = tiny_spec(String::new(), b"lid");
+        lid.file_name = "tinylid.bin.gz".into();
+        let installed = shared.join(&lid.file_name);
+        std::fs::write(&installed, b"lid").unwrap();
+        let mut weights = tiny_spec(String::new(), b"weights");
+        weights.file_name = "fr-de.tzf.gz".into();
         let body = b"speech detector";
         let mut vad = tiny_spec(
             serve_once(body.to_vec(), Some(Duration::from_millis(200))),
@@ -2244,23 +2281,26 @@ mod tests {
         let spec = BundleDownloadSpec {
             model_id: id.into(),
             directory_name: id.into(),
-            artifacts: vec![vad],
+            artifacts: vec![weights, lid, vad],
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = |_: DownloadProgress| cancel.store(true, Ordering::Release);
-        let result = block_on(download_bundle_to_dir(
-            &crate::http_client::client(),
-            &spec,
-            root.path(),
-            &cancel,
-            Some(&stop),
-            None,
-        ));
-        assert!(matches!(result, Err(ModelDownloadError::Cancelled)));
-        assert!(!root
-            .path()
-            .join("tinyasr-shared/silero_vad.onnx.gz.part")
-            .exists());
+        for already_cancelled in [false, true] {
+            std::fs::create_dir(&stage).unwrap();
+            std::fs::write(stage.join("fr-de.tzf.gz.part"), b"we").unwrap();
+            let cancel = Arc::new(AtomicBool::new(already_cancelled));
+            let stop = |_: DownloadProgress| cancel.store(true, Ordering::Release);
+            let result = block_on(download_bundle_to_dir(
+                &crate::http_client::client(),
+                &spec,
+                root.path(),
+                &cancel,
+                Some(&stop),
+                None,
+            ));
+            assert!(matches!(result, Err(ModelDownloadError::Cancelled)));
+            assert!(!stage.exists());
+            assert!(!shared.join("silero_vad.onnx.gz.part").exists());
+            assert_eq!(std::fs::read(&installed).unwrap(), b"lid");
+        }
     }
 
     #[test]
@@ -2518,15 +2558,22 @@ mod tests {
         let partial = part_path_for(&final_path);
         std::fs::write(&partial, b"ab").unwrap();
         assert_eq!(remaining_download_bytes(dir.path(), &spec), 3);
-        std::fs::write(&partial, b"too long").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
-        assert_eq!(std::fs::read(&partial).unwrap(), b"too long");
+        assert_eq!(std::fs::read(&partial).unwrap(), b"ab");
+        for unusable in ["", "wrong", "too long"] {
+            std::fs::write(&partial, unusable).unwrap();
+            assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+            assert!(!partial.exists());
+        }
         std::fs::write(&final_path, b"abc").unwrap();
         assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
         // Size alone decides here; the download itself still verifies the
         // hash and re-fetches a corrupt file behind its own space check.
         std::fs::write(&final_path, b"wrong").unwrap();
         assert_eq!(remaining_download_bytes(dir.path(), &spec), 0);
+        // A shared artifact known to have failed verification needs a full retry.
+        std::fs::write(&partial, b"wrong").unwrap();
+        assert_eq!(missing_artifact_bytes(dir.path(), &spec), 5);
+        assert!(!partial.exists());
     }
 
     #[tokio::test]
