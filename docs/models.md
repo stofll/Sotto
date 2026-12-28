@@ -1,9 +1,10 @@
 # Local models
 
-Sotto recognizes speech locally using two engines:
+Sotto recognizes speech locally using three engines:
 
 - **Whisper** (`whisper.cpp`): catalog GGML `.bin` files plus compatible user-supplied `.bin` files in the models directory. Supports optional GPU acceleration (Vulkan on Windows, Metal on macOS). With automatic language detection, supported builds reuse the first encoded window for decoding; if a Vulkan graph fails mid-request, Sotto retries once on CPU (switching runtime status to CPU until reload without changing your saved preference).
 - **sherpa-onnx**: a closed catalog of verified bundles on Windows x64, macOS arm64, and Linux x86_64 (glibc), running on ONNX Runtime CPU. Arbitrary ONNX files are ignored because incompatible graphs can crash inside C++ FFI.
+- **[TinyASR](https://github.com/dkaraush/tinyasr)** (CPU) offers [38 INT4 language packs](https://huggingface.co/TelegramMessenger/TinyASR) in one catalog card. Search by language in the pack selector, then download or select a pack. Auto chooses a language within the active pack for each recording. Dictation returns text after stop. File transcription uses the same offline decoder. The library and models are GPL-3.0-or-later.
 
 ## Sherpa families
 
@@ -53,7 +54,8 @@ For all 17 Sherpa bundles on Windows x64, macOS arm64, and Linux x86_64, **Model
 Default paths: `%LOCALAPPDATA%\sotto\models` on Windows, system cache (`~/Library/Caches/sotto/models` on macOS, `$XDG_CACHE_HOME/sotto/models` on Linux), overridable via `SOTTO_MODELS_DIR`.
 
 - Custom Whisper `.bin` files placed directly here appear as user models (files matching built-in Whisper IDs are omitted; a file sharing a Sherpa bundle name is selectable as `local:<name>`).
-- Sherpa bundles live in subfolders named after their catalog ID (`gigaam-v3/`, `parakeet-tdt-v3/`, etc.). When a catalog entry is re-pinned, the old folder shows as not downloaded and the next download replaces it.
+- Sherpa and TinyASR bundles live in subfolders named after their catalog ID (`gigaam-v3/`, `tinyasr-en-ru-uk/`, etc.). When a catalog entry is re-pinned, the old folder shows as not downloaded and the next download replaces it.
+- The first TinyASR download includes Silero VAD and TinyLID. All packs reuse these files in `tinyasr-shared/`. Removing a pack keeps the shared files for future downloads. Repairing missing detectors keeps verified pack weights.
 - The legacy `whisper-desktop/models` cache is no longer auto-migrated; copy `.bin` files manually if needed.
 
 ## Native Sherpa libraries

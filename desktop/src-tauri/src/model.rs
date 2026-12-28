@@ -1,4 +1,4 @@
-//! Local Whisper and Sherpa model catalogue and on-disk cache helpers.
+//! Local speech model catalogue and on-disk cache helpers.
 //!
 //! whisper.cpp/GGML files live in one platform-native cache directory.
 //! The public model id remains compatible with the existing frontend (`turbo`),
@@ -26,7 +26,7 @@ const WHISPER_FAMILY: &str = "Whisper";
 /// The list is spelled out in full rather than folded into "multilingual": the
 /// user does not ask "are there many languages" but "is mine there", and only
 /// an enumeration can answer that.
-const WHISPER_LANGUAGES: &[&str] = &[
+pub(crate) const WHISPER_LANGUAGES: &[&str] = &[
     "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
     "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
     "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
@@ -96,6 +96,8 @@ pub struct ModelManifestEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ArtifactRole {
     Model,
+    Vad,
+    LanguageId,
     Encoder,
     Decoder,
     Joiner,
@@ -669,8 +671,424 @@ const QWEN3_ASR_0_6B_ARTIFACTS: &[BundleArtifactManifestEntry] = &[
     },
 ];
 
+pub const TINYASR_SHARED_DIR: &str = "tinyasr-shared";
+
+#[cfg(desktop)]
+pub(crate) fn tinyasr_shared_file(name: &str) -> bool {
+    TINYASR_SHARED.iter().any(|a| a.file_name == name)
+}
+
+#[cfg(desktop)]
+impl BundleModelManifestEntry {
+    fn artifact_path(&self, root: &Path, name: &str) -> PathBuf {
+        let package = root.join(self.directory_name).join(name);
+        if self.engine == ModelEngine::TinyAsr && tinyasr_shared_file(name) {
+            let shared = root.join(TINYASR_SHARED_DIR).join(name);
+            // Read the original standalone EN/RU/UK bundle without moving user files.
+            if shared.exists() || !package.exists() {
+                return shared;
+            }
+        }
+        package
+    }
+
+    pub(crate) fn download_bytes(&self, root: Option<&Path>, shared_bytes: u64) -> u64 {
+        let total = self.artifacts.iter().map(|a| a.expected_bytes).sum::<u64>();
+        if self.engine != ModelEngine::TinyAsr {
+            return total;
+        }
+        let missing_shared =
+            TINYASR_SHARED.iter().map(|a| a.expected_bytes).sum::<u64>() - shared_bytes;
+        // The size for an installed pack is its private footprint. A repair
+        // only needs space for missing detectors if the weights are intact.
+        if missing_shared > 0
+            && root.is_some_and(|root| {
+                self.artifacts
+                    .iter()
+                    .filter(|a| a.role == ArtifactRole::Model)
+                    .all(|a| {
+                        root.join(self.directory_name)
+                            .join(a.file_name)
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() == a.expected_bytes)
+                    })
+            })
+        {
+            return missing_shared;
+        }
+        total - shared_bytes
+    }
+}
+
+#[cfg(desktop)]
+pub(crate) fn tinyasr_cached_bytes(root: &Path) -> u64 {
+    let shared = root.join(TINYASR_SHARED_DIR);
+    TINYASR_SHARED
+        .iter()
+        .filter(|a| {
+            shared
+                .join(a.file_name)
+                .symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() == a.expected_bytes)
+        })
+        .map(|a| a.expected_bytes)
+        .sum()
+}
+
+pub const TINYASR_SHARED: &[BundleArtifactManifestEntry] = &[
+    BundleArtifactManifestEntry {
+        role: ArtifactRole::Vad,
+        file_name: "silero_vad.onnx.gz",
+        download_url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models/silero_vad.onnx.gz",
+        expected_bytes: 1_936_861,
+        sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+    },
+    BundleArtifactManifestEntry {
+        role: ArtifactRole::LanguageId,
+        file_name: "tinylid.bin.gz",
+        download_url: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models/tinylid.bin.gz",
+        expected_bytes: 3_877_996,
+        sha256: "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+    },
+];
+
+#[cfg(sotto_sherpa)]
+macro_rules! tinyasr_pack {
+    ($pack:literal, $label:literal, $languages:expr, $size:literal, $bytes:literal, $digest:literal) => {
+        BundleModelManifestEntry {
+            public_id: concat!("tinyasr-", $pack),
+            directory_name: concat!("tinyasr-", $pack),
+            artifacts: &[
+                BundleArtifactManifestEntry {
+                    role: ArtifactRole::Model,
+                    file_name: concat!($pack, ".tzf.gz"),
+                    download_url: concat!("https://huggingface.co/TelegramMessenger/TinyASR/resolve/7a22af6ecb5b28aab96afb92be6b528b079a4d7d/models/", $pack, ".tzf.gz"),
+                    expected_bytes: $bytes,
+                    sha256: $digest,
+                },
+                TINYASR_SHARED[0],
+                TINYASR_SHARED[1],
+            ],
+            engine: ModelEngine::TinyAsr,
+            family: "TinyASR",
+            languages: Some(&$languages),
+            label: concat!("TinyASR ", $label),
+            size: $size,
+            ram_mib: 192,
+            recommended: false,
+        }
+    };
+}
+
 #[cfg(sotto_sherpa)]
 pub const BUNDLE_MODEL_MANIFEST: &[BundleModelManifestEntry] = &[
+    tinyasr_pack!(
+        "en-ru-uk",
+        "EN / RU / UK",
+        ["en", "ru", "uk"],
+        "39 MB",
+        33_400_935,
+        "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
+    ),
+    tinyasr_pack!(
+        "am",
+        "AM",
+        ["am"],
+        "43 MB",
+        36_730_123,
+        "51a75b6df8bdc1b1d220015c5a9849499dfe63b8e1c59b7e9d4fa5777f6bb827"
+    ),
+    tinyasr_pack!(
+        "ar",
+        "AR",
+        [
+            "ar", "ar-EG", "apc", "afb", "ar-IQ", "ar-MA", "ar-DZ", "ar-TN", "ar-LY", "ar-SD",
+            "ar-YE", "ar-MR"
+        ],
+        "37 MB",
+        31_288_180,
+        "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3"
+    ),
+    tinyasr_pack!(
+        "be",
+        "BE",
+        ["be"],
+        "43 MB",
+        36_771_925,
+        "550c75a2e67f7d9a8f9a294a30d174ea3d4e6823035ce7905581f034c406f744"
+    ),
+    tinyasr_pack!(
+        "bg-sr-hr-bs-sl-mk",
+        "BG / SR / HR / BS / SL / MK",
+        ["bg", "sr", "sr-Latn", "hr", "bs", "sl", "mk"],
+        "43 MB",
+        36_792_910,
+        "5a0818f88129b4ca15a6e5684901329a056661d9b8b8025d69ac8bb242d9d189"
+    ),
+    tinyasr_pack!(
+        "bn",
+        "BN",
+        ["bn"],
+        "42 MB",
+        35_834_382,
+        "acf676cdf33b97072f83224a5af7af105f1a4d86d7e448b6a4afc5d387cba791"
+    ),
+    tinyasr_pack!(
+        "el",
+        "EL",
+        ["el"],
+        "42 MB",
+        35_845_004,
+        "d3f8672c1908d2bcc34c92ee33b32ea89deea0c0e94559b923d5b4a7f3cc2361"
+    ),
+    tinyasr_pack!(
+        "en-es-it-pt",
+        "EN / ES / IT / PT",
+        ["en", "es", "it", "pt"],
+        "38 MB",
+        32_201_841,
+        "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"
+    ),
+    tinyasr_pack!(
+        "en-fa",
+        "EN / FA",
+        ["en", "fa"],
+        "36 MB",
+        30_111_631,
+        "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411"
+    ),
+    tinyasr_pack!(
+        "en-km",
+        "EN / KM",
+        ["en", "km"],
+        "36 MB",
+        30_127_841,
+        "3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590"
+    ),
+    tinyasr_pack!(
+        "fa",
+        "FA",
+        ["fa"],
+        "42 MB",
+        35_815_690,
+        "88dce8f9af55e337f325834222808017fe5764a35e5a8ac52375b4779808e71f"
+    ),
+    tinyasr_pack!(
+        "fr-de",
+        "FR / DE",
+        ["fr", "de"],
+        "38 MB",
+        32_274_593,
+        "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226"
+    ),
+    tinyasr_pack!(
+        "gu-bn-pa-si-or-as",
+        "GU / BN / PA / SI / OR / AS",
+        ["gu", "bn", "pa", "si", "or", "as"],
+        "44 MB",
+        38_290_793,
+        "5199fb8981ed019731d7baa1b078043607814b9c10ee76f0ef741a4583d9c83d"
+    ),
+    tinyasr_pack!(
+        "he",
+        "HE",
+        ["he"],
+        "44 MB",
+        37_799_563,
+        "dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365"
+    ),
+    tinyasr_pack!(
+        "hi-mr-ur",
+        "HI / MR / UR",
+        ["hi", "hi-Deva", "mr", "mr-Deva", "ur"],
+        "38 MB",
+        31_845_582,
+        "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed"
+    ),
+    tinyasr_pack!(
+        "hu-fi-et",
+        "HU / FI / ET",
+        ["hu", "fi", "et"],
+        "44 MB",
+        37_774_766,
+        "1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353"
+    ),
+    tinyasr_pack!(
+        "id-ms",
+        "ID / MS",
+        ["id", "ms"],
+        "37 MB",
+        31_307_736,
+        "5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac"
+    ),
+    tinyasr_pack!(
+        "ja",
+        "JA",
+        ["ja", "ja-Hira", "ja-Kana"],
+        "45 MB",
+        38_764_152,
+        "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7"
+    ),
+    tinyasr_pack!(
+        "ka-hy",
+        "KA / HY",
+        ["ka", "hy"],
+        "43 MB",
+        36_813_389,
+        "28977ea8f4dae34968e1bc8f717dc8c34773fdbad97e5991c4fa369e22e5d73b"
+    ),
+    tinyasr_pack!(
+        "kk-ky",
+        "KK / KY",
+        ["kk", "ky"],
+        "44 MB",
+        37_766_858,
+        "9af0bc3bb49824d7c5e02a9f81118b19d5d8984af75479a8ab18e8e0ccc7bd12"
+    ),
+    tinyasr_pack!(
+        "ko",
+        "KO",
+        ["ko"],
+        "44 MB",
+        37_771_646,
+        "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0"
+    ),
+    tinyasr_pack!(
+        "ku",
+        "KU",
+        ["kmr", "ckb"],
+        "43 MB",
+        36_787_158,
+        "142e1985f19571e75761fecd7d40d27d67f6c21090e4245cdebbb28205b08ae8"
+    ),
+    tinyasr_pack!(
+        "lt-lv",
+        "LT / LV",
+        ["lt", "lv"],
+        "43 MB",
+        36_807_639,
+        "908d833e27a77289c20ff114b9567e45836d33eb7b79af037df649906b7d6991"
+    ),
+    tinyasr_pack!(
+        "mn",
+        "MN",
+        ["mn"],
+        "43 MB",
+        36_715_471,
+        "4ad0c074a4996f2e7de27a96504b5967fb53dc218b1c701c7c7b34d87f50f295"
+    ),
+    tinyasr_pack!(
+        "my",
+        "MY",
+        ["my"],
+        "42 MB",
+        35_838_550,
+        "d0deec7b8c745e5f66424c3b98e745d300b0c5f881372a040216dfcbdffda7ce"
+    ),
+    tinyasr_pack!(
+        "nl-sv-no-da-is-af",
+        "NL / SV / NO / DA / IS / AF",
+        ["nl", "sv", "no", "nn", "da", "is", "af"],
+        "44 MB",
+        38_278_216,
+        "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234"
+    ),
+    tinyasr_pack!(
+        "pl-cs-sk",
+        "PL / CS / SK",
+        ["pl", "cs", "sk"],
+        "38 MB",
+        31_813_763,
+        "66ecf9a7b787e9dc77e8b1eb56357e38f309101ea8c531825b34961f8da891fd"
+    ),
+    tinyasr_pack!(
+        "ro-sq",
+        "RO / SQ",
+        ["ro", "sq"],
+        "43 MB",
+        36_809_390,
+        "3ded1e7a2330cf38ebabbf1521d90f91ab6f3c32fbf01be009910fc190546d91"
+    ),
+    tinyasr_pack!(
+        "ta-te-kn-ml",
+        "TA / TE / KN / ML",
+        ["ta", "te", "kn", "ml"],
+        "45 MB",
+        38_749_394,
+        "650a602c38c3472f0edc7aed79419fa059dc1b8887dc2e49e2333503add04853"
+    ),
+    tinyasr_pack!(
+        "tg",
+        "TG",
+        ["tg"],
+        "43 MB",
+        36_742_394,
+        "362f72d70df36b7c7dfeb78b440165d2c3035468dcb39eed0997aa371ebe2f69"
+    ),
+    tinyasr_pack!(
+        "th-lo",
+        "TH / LO",
+        ["th", "lo"],
+        "43 MB",
+        36_804_870,
+        "0293cfe94a3a344c308365e348570427d6436f7bcc737da961d69eedc4c2b7d8"
+    ),
+    tinyasr_pack!(
+        "tk",
+        "TK",
+        ["tk"],
+        "43 MB",
+        36_778_359,
+        "17c8a03f92f6a80f3d20536fea81b685b8fe801f7b2226c767cf0f27fb27c967"
+    ),
+    tinyasr_pack!(
+        "tr-az",
+        "TR / AZ",
+        ["tr", "az"],
+        "37 MB",
+        31_313_496,
+        "8c24de3262e4615cb0734a32be7ebf9e48eaddf60d9a9bfd4f95d16bb0691a78"
+    ),
+    tinyasr_pack!(
+        "tt-ba",
+        "TT / BA",
+        ["tt", "ba"],
+        "44 MB",
+        37_754_681,
+        "3417ec872ce7cd9fff0935534a01d788d05b66d5c3e1b6c84f2b46d020442052"
+    ),
+    tinyasr_pack!(
+        "uz",
+        "UZ",
+        ["uz", "uz-Latn", "uz-Cyrl", "en"],
+        "40 MB",
+        34_192_838,
+        "28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546"
+    ),
+    tinyasr_pack!(
+        "vi",
+        "VI",
+        ["vi"],
+        "43 MB",
+        36_794_068,
+        "57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe"
+    ),
+    tinyasr_pack!(
+        "yue",
+        "YUE",
+        ["yue"],
+        "46 MB",
+        39_728_127,
+        "8e7cce5aed5c546930259bb7f0eb5073b72194c2a403775b5b30e00c32fec29e"
+    ),
+    tinyasr_pack!(
+        "zh",
+        "ZH",
+        ["zh", "zh-Hant"],
+        "43 MB",
+        37_248_428,
+        "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59"
+    ),
     BundleModelManifestEntry {
         public_id: "parakeet-ultra",
         directory_name: "parakeet-ultra",
@@ -1152,7 +1570,7 @@ pub struct ModelInfo {
     /// the catalogue entries. The UI must not offer to download it (there is
     /// no URL) or to delete it (the app did not put it there).
     pub local: bool,
-    /// Inference engine family (`whisper.cpp` or `sherpa-onnx`).
+    /// Inference engine family.
     pub engine: String,
     /// Actual backend used by the selected model. Sherpa is CPU-only;
     /// Whisper follows the configured CPU/GPU setting at load time.
@@ -1178,6 +1596,7 @@ pub struct ModelInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelEngine {
     Whisper,
+    TinyAsr,
     SherpaNemoCtc,
     SherpaTransducer,
     SherpaNemoTransducer,
@@ -1196,13 +1615,16 @@ impl ModelEngine {
     pub const fn wire_name(self) -> &'static str {
         match self {
             Self::Whisper => "whisper.cpp",
+            Self::TinyAsr => "tinyasr",
             _ => "sherpa-onnx",
         }
     }
 
-    /// Sherpa runs on ONNX Runtime's CPU provider only: the GPU setting does
-    /// not apply to it, and the UI must not claim otherwise.
     pub const fn is_sherpa(self) -> bool {
+        !matches!(self, Self::Whisper | Self::TinyAsr)
+    }
+
+    pub const fn is_bundle(self) -> bool {
         !matches!(self, Self::Whisper)
     }
 
@@ -1218,6 +1640,11 @@ impl ModelEngine {
     pub const fn required_roles(self) -> &'static [ArtifactRole] {
         match self {
             Self::Whisper => &[],
+            Self::TinyAsr => &[
+                ArtifactRole::Model,
+                ArtifactRole::Vad,
+                ArtifactRole::LanguageId,
+            ],
             Self::SherpaNemoCtc | Self::SherpaSenseVoice | Self::SherpaOmnilingualCtc => {
                 &[ArtifactRole::Model, ArtifactRole::Tokens]
             }
@@ -1255,6 +1682,9 @@ impl ModelEngine {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelLoadSpec {
+    TinyAsr {
+        files: BundleFiles,
+    },
     Whisper {
         path: PathBuf,
         use_gpu: bool,
@@ -1445,10 +1875,12 @@ pub fn language_unsupported_message(languages: &[&str]) -> String {
     }
 }
 
-/// The model's closed language list, if its list is closed. Multilingual models
-/// in the catalog return `None`.
+/// The decoder's language list. Only unrestricted engines return `None`.
 pub fn model_languages(model_id: &str) -> Option<&'static [&'static str]> {
-    let id = normalize_model_id(model_id).ok()?;
+    let Ok(id) = normalize_model_id(model_id) else {
+        // User-supplied GGML files always run through whisper.cpp.
+        return local_model_stem(model_id).ok().map(|_| WHISPER_LANGUAGES);
+    };
     MODELS
         .iter()
         .find(|model| model.id == id)
@@ -1480,20 +1912,24 @@ pub fn model_load_spec(model_id: &str, use_gpu: bool) -> Result<ModelLoadSpec, S
         });
     }
     let entry = bundle_manifest_entry(model_id)?;
-    let dir = models_dir()?.join(entry.directory_name);
+    let root = models_dir()?;
     // We collect only the roles the engine expects: a surplus file in a bundle
     // is silently ignored, a missing one stops the load here rather than at the
     // C boundary, where sherpa answers by crashing the process.
     let mut files = Vec::with_capacity(engine.required_roles().len());
     for role in engine.required_roles() {
-        files.push((*role, dir.join(artifact_named(entry, *role)?)));
+        files.push((
+            *role,
+            entry.artifact_path(&root, artifact_named(entry, *role)?),
+        ));
     }
-    Ok(ModelLoadSpec::Sherpa {
-        engine,
-        files: BundleFiles {
-            public_id: entry.public_id,
-            paths: files,
-        },
+    let files = BundleFiles {
+        public_id: entry.public_id,
+        paths: files,
+    };
+    Ok(match engine {
+        ModelEngine::TinyAsr => ModelLoadSpec::TinyAsr { files },
+        _ => ModelLoadSpec::Sherpa { engine, files },
     })
 }
 
@@ -1621,7 +2057,7 @@ fn discover_local_models_in(dir: &Path) -> Vec<(String, u64)> {
             // therefore create a duplicate UI id and selecting it would load
             // the catalogue's `ggml-large-v3-turbo-q8_0.bin` instead.
             let id = match catalog_model(stem) {
-                Some(model) if model.engine.is_sherpa() => format!("local:{stem}"),
+                Some(model) if model.engine.is_bundle() => format!("local:{stem}"),
                 Some(_) => return None,
                 None => stem.to_string(),
             };
@@ -1690,13 +2126,10 @@ fn bundle_is_ready_at(model_id: &str, root: &Path) -> bool {
     let Ok(entry) = bundle_manifest_entry(model_id) else {
         return false;
     };
-    let dir = root.join(entry.directory_name);
     entry.artifacts.iter().all(|artifact| {
-        let path = dir.join(artifact.file_name);
-        path.is_file()
-            && std::fs::metadata(&path)
-                .map(|metadata| metadata.len() == artifact.expected_bytes)
-                .unwrap_or(false)
+        let path = entry.artifact_path(root, artifact.file_name);
+        path.symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == artifact.expected_bytes)
     })
 }
 
@@ -1711,10 +2144,9 @@ pub fn verify_bundle_files(model_id: &str) -> Result<(), String> {
 #[cfg(desktop)]
 fn verify_bundle_files_at(model_id: &str, root: &Path) -> Result<(), String> {
     let entry = bundle_manifest_entry(model_id)?;
-    let dir = root.join(entry.directory_name);
     for artifact in entry.artifacts {
         verify_artifact(
-            &dir.join(artifact.file_name),
+            &entry.artifact_path(root, artifact.file_name),
             artifact.expected_bytes,
             artifact.sha256,
         )?;
@@ -1783,9 +2215,8 @@ pub(crate) fn file_digest(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Verify an existing closed-registry bundle and remove it when it is
-/// incomplete or corrupt. Returns `true` only for a complete, hash-verified
-/// final directory; `false` means the caller should download a fresh bundle.
+/// Verify an existing bundle. Remove invalid private files together, but
+/// preserve valid weights when only the shared TinyASR cache needs repair.
 /// This helper is intentionally path-closed and is run off the async runtime
 /// by the download command.
 #[cfg(desktop)]
@@ -1800,20 +2231,31 @@ fn recover_bundle_if_needed_at(model_id: &str, root: &Path) -> Result<bool, Stri
     let Some(files) = bundle_contents(&final_dir, entry)? else {
         return Ok(false);
     };
-    match verify_bundle_files_at(model_id, root) {
-        Ok(()) => return Ok(true),
-        Err(e)
-            if [
-                "MODEL_MISSING:",
-                "MODEL_SIZE_MISMATCH:",
-                "MODEL_SHA256_MISMATCH:",
-            ]
-            .iter()
-            .any(|prefix| e.starts_with(prefix)) => {}
-        Err(e) => return Err(e),
+    let mut ready = true;
+    for artifact in entry.artifacts {
+        let path = entry.artifact_path(root, artifact.file_name);
+        let Err(error) = verify_artifact(&path, artifact.expected_bytes, artifact.sha256) else {
+            continue;
+        };
+        if ![
+            "MODEL_MISSING:",
+            "MODEL_SIZE_MISMATCH:",
+            "MODEL_SHA256_MISMATCH:",
+        ]
+        .iter()
+        .any(|prefix| error.starts_with(prefix))
+        {
+            return Err(error);
+        }
+        if entry.engine == ModelEngine::TinyAsr && tinyasr_shared_file(artifact.file_name) {
+            ready = false;
+            continue;
+        }
+        remove_checked_bundle(&final_dir, files)
+            .map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
+        return Ok(false);
     }
-    remove_checked_bundle(&final_dir, files).map_err(|e| format!("MODEL_DELETE_FAILED: {e}"))?;
-    Ok(false)
+    Ok(ready)
 }
 
 #[cfg(desktop)]
@@ -1969,6 +2411,9 @@ const GGML_DEFAULT_PRECISION: &str = "f16";
 /// and the checksum, whereas a separate quantisation field would be forgotten on
 /// the very first build swap — and would lie without breaking anything.
 pub fn quantization_of(file_name: &str) -> Option<&'static str> {
+    if file_name.ends_with(".tzf.gz") {
+        return Some("int4");
+    }
     QUANTIZATION_TAGS
         .iter()
         .copied()
@@ -2006,11 +2451,20 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
                 .to_string(),
         ),
     });
+    let root = models_dir().ok();
+    let shared_bytes = root.as_deref().map_or(0, tinyasr_cached_bytes);
     let bundles = BUNDLE_MODEL_MANIFEST.iter().map(|model| ModelInfo {
         load_cache: crate::model_cache::info(model),
         id: model.public_id.to_string(),
         label: model.label.to_string(),
-        size: model.size.to_string(),
+        size: if model.engine == ModelEngine::TinyAsr {
+            format!(
+                "{} MB",
+                (model.download_bytes(root.as_deref(), shared_bytes) + 500_000) / 1_000_000
+            )
+        } else {
+            model.size.to_string()
+        },
         ram: format!("~{:.1} GB", model.ram_mib as f64 / 1024.0),
         ram_bytes: Some(model.ram_mib * 1024 * 1024),
         recommended: model.recommended,
@@ -2054,7 +2508,12 @@ pub fn list_model_infos(selected: &str, loaded_model_id: Option<&str>) -> Vec<Mo
             compute_backend: "CPU/GPU".to_string(),
             cpu_only: false,
             family: None,
-            languages: None,
+            languages: Some(
+                WHISPER_LANGUAGES
+                    .iter()
+                    .map(|code| code.to_string())
+                    .collect(),
+            ),
             streaming: false,
             // A marker in the name is the only thing that can be learned about
             // a foreign file without opening it; its absence is more honest
@@ -2092,14 +2551,14 @@ enum ModelDeletion {
 
 #[cfg(desktop)]
 fn reserve_model_deletion(model_id: &str) -> Result<ModelDeletion, String> {
-    // Every sherpa family lives in a bundle directory, not in a `.bin` file.
+    // Closed bundles live in directories, not in `.bin` files.
     // Asking the engine rather than naming one family keeps a model added to
     // the catalog from being undeletable: the id of a bundle also passes
     // `local_model_stem`, so the file branch below would look for
     // `parakeet-tdt-v3.bin`, not find it, and report "nothing to delete"
     // while the bundle stayed on disk.
     #[cfg(sotto_sherpa)]
-    if model_engine(model_id)?.is_sherpa() {
+    if model_engine(model_id)?.is_bundle() {
         let entry = bundle_manifest_entry(model_id)?;
         let path = models_dir()?.join(entry.directory_name);
         return Ok(ModelDeletion::Bundle(
@@ -2165,7 +2624,7 @@ pub(crate) async fn list_models(
     .map_err(|e| e.to_string())
 }
 
-/// Load a downloaded model into the whisper engine.
+/// Load a downloaded model into the local engine.
 ///
 /// Sends `EngineCommand::SetModel` to the engine thread. The engine
 /// emits `model-loading` then `model-ready` or `model-load-failed`.
@@ -2324,6 +2783,107 @@ mod tests {
     #[test]
     fn catalogue_has_one_recommended_model() {
         assert_eq!(MODELS.iter().filter(|model| model.recommended).count(), 1);
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn tinyasr_repair_estimate_excludes_existing_weights() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        let id = "tinyasr-en-ru-uk";
+        let entry = bundle_manifest_entry(id).unwrap();
+        let dir = root.path().join(id);
+        std::fs::create_dir(&dir).unwrap();
+        let weight = &entry.artifacts[0];
+        std::fs::File::create(dir.join(weight.file_name))
+            .unwrap()
+            .set_len(weight.expected_bytes)
+            .unwrap();
+        let pack = list_model_infos(id, None)
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap();
+        assert!(!pack.downloaded);
+        assert_eq!(pack.size, "6 MB");
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn tinyasr_packages_share_detectors_but_not_speech_weights() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        let packs: Vec<_> = bundle_manifest()
+            .iter()
+            .filter(|e| e.engine == ModelEngine::TinyAsr)
+            .collect();
+        assert_eq!(packs.len(), 38);
+        let mut detector_paths = std::collections::HashSet::new();
+        let mut weights = std::collections::HashSet::new();
+        for pack in packs {
+            let ModelLoadSpec::TinyAsr { files } = model_load_spec(pack.public_id, false).unwrap()
+            else {
+                panic!()
+            };
+            assert!(weights.insert(files.path(ArtifactRole::Model).unwrap().to_owned()));
+            for role in [ArtifactRole::Vad, ArtifactRole::LanguageId] {
+                detector_paths.insert(files.path(role).unwrap().to_owned());
+            }
+        }
+        assert_eq!(detector_paths.len(), 2);
+        assert!(model_supports_language("tinyasr-fr-de", "de"));
+        assert!(model_supports_language("tinyasr-zh", "zh"));
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn tinyasr_is_a_cpu_bundle_without_an_onnx_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        let id = "tinyasr-en-ru-uk";
+        let models = list_model_infos(id, None);
+        let model = models
+            .iter()
+            .find(|m| m.id == id)
+            .expect("TinyASR in catalog");
+        assert_eq!(model.engine, "tinyasr");
+        assert_eq!(model.quantization.as_deref(), Some("int4"));
+        assert!(model.selected && model.cpu_only && !model.downloaded);
+        assert!(model.load_cache.is_none());
+        assert!(!model_engine(id).unwrap().is_sherpa());
+        assert_eq!(bundle_manifest_entry(id).unwrap().artifacts.len(), 3);
+        let ModelLoadSpec::TinyAsr { files } = model_load_spec(id, true).unwrap() else {
+            panic!("expected TinyASR even with GPU enabled");
+        };
+        assert!(files
+            .path(ArtifactRole::Model)
+            .unwrap()
+            .ends_with("en-ru-uk.tzf.gz"));
+        assert!(matches!(
+            reserve_model_deletion(id),
+            Ok(ModelDeletion::Bundle(..))
+        ));
+        for language in ["ru", "en", "uk", "auto"] {
+            assert!(model_supports_language(id, language));
+        }
+        assert!(!model_supports_language(id, "de"));
+    }
+
+    #[test]
+    fn custom_whisper_excludes_tinyasr_language_tags() {
+        let root = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
+        std::fs::File::create(root.path().join("custom.bin"))
+            .unwrap()
+            .set_len(MIN_VALID_MODEL_BYTES)
+            .unwrap();
+        let custom = list_model_infos("custom", None)
+            .into_iter()
+            .find(|m| m.id == "custom")
+            .unwrap();
+        assert!(custom.local);
+        assert!(model_supports_language("custom", "zh"));
+        assert!(!model_supports_language("custom", "zh-Hant"));
+        assert_eq!(custom.languages.unwrap(), WHISPER_LANGUAGES);
     }
 
     #[test]

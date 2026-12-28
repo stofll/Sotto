@@ -22,6 +22,7 @@ import {
   languageList,
   languageSummary,
   modelMetadata,
+  packLanguages,
   type CatalogFilters,
 } from "./modelCatalog";
 
@@ -36,6 +37,7 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
   const assessmentContext = useMemo(() => ({ models, config }), [models, config]);
   const assessments = useModelAssessments(assessmentContext);
   const [filters, setFilters] = useState<CatalogFilters>(EMPTY_FILTERS);
+  const [packId, setPackId] = useState<string>();
   // Collapsed families. What is stored is the collapsed ones, not the expanded
   // ones: the catalog opens fully, and a newly appearing family must not hide
   // just because nobody has expanded it.
@@ -118,6 +120,11 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
 
       {sections.map((section) => {
         const isCollapsed = collapsed.includes(section.family);
+        const packs = section.models[0]?.engine === "tinyasr" ? section.models : null;
+        const preferred = packs?.find(m => m.id === packId)
+          ?? packs?.find(m => m.id === selectedId)
+          ?? packs?.find(m => m.languages?.includes(config?.language ?? ""))
+          ?? packs?.[0];
         return (
           <section key={section.family} className="model-catalog__section">
             <button
@@ -132,10 +139,23 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
             >
               <Icon name="chev-down" size={13} className={isCollapsed ? "model-catalog__chev model-catalog__chev--closed" : "model-catalog__chev"}/>
               {section.family}
+              {packs && <span className="model-packs__count">{packs.length}</span>}
             </button>
             {!isCollapsed && (
               <div className="model-grid">
-                {section.models.map((model) => (
+                {packs && preferred ? (
+                  <PackCard
+                    packs={packs}
+                    model={preferred}
+                    onChange={setPackId}
+                    active={preferred.id === selectedId}
+                    busy={actions.isBusy(preferred.id)}
+                    assessment={assessments.values[preferred.id]}
+                    onUse={() => actions.requestSelect(preferred)}
+                    onDownload={() => void actions.startDownload(preferred)}
+                    onDelete={() => actions.requestDelete(preferred)}
+                  />
+                ) : section.models.map((model) => (
                   <ModelCard
                     key={model.id}
                     model={model}
@@ -159,6 +179,60 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
   );
 }
 
+function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onDownload, onDelete }: {
+  packs: ModelInfo[];
+  model: ModelInfo;
+  onChange: (id: string) => void;
+  active: boolean;
+  busy: boolean;
+  assessment?: ModelAssessment;
+  onUse: () => void;
+  onDownload: () => void;
+  onDelete: () => void;
+}) {
+  const options = packs.map(pack => ({
+    value: pack.id,
+    label: packLanguages(pack),
+    searchTerms: [...(pack.languages ?? []), languageList(pack), pack.label],
+    icon: pack.downloaded ? "folder" : "globe",
+    meta: [pack.label.replace(/^TinyASR /, ""), pack.downloaded ? t("Скачан") : pack.size].join(" · "),
+  }));
+  const installed = model.downloaded;
+  const insufficient = !installed && assessment?.download?.insufficient;
+  const state = installed ? (active ? "model-card2--active" : "model-card2--installed") : "";
+  return (
+    <article data-testid="tinyasr-packs" className={`model-card2 model-packs ${state}`}>
+      <div className="model-packs__head">
+        <span className="model-card2__name">{t("Языковой пакет")}</span>
+        <ModelMeters value={assessment}/>
+      </div>
+      <div className="model-packs__row">
+        <CustomSelect
+          ariaLabel={t("Языковой пакет")}
+          className="custom-select--grow"
+          value={model.id}
+          options={options}
+          onChange={onChange}
+          searchable
+          wrapLabels
+        />
+        {installed && active ? (
+          <span className="model-packs__active"><Icon name="check" size={14}/>{model.loaded ? t("В памяти") : t("Выбран")}</span>
+        ) : insufficient ? (
+          <Hint text={downloadSpaceText(assessment)}><span className="model-meter" data-warning="true">{t("Не хватает места")}</span></Hint>
+        ) : (
+          <button type="button" className="btn btn--primary" disabled={busy} onClick={installed ? onUse : onDownload}>
+            {busy ? <span className="mini-spinner"/> : <Icon name={installed ? "check" : "download"} size={14}/>}
+            {installed ? t("Выбрать") : t("Скачать")}
+          </button>
+        )}
+        {installed && <CardMenu busy={busy} onDelete={onDelete}/>}
+      </div>
+      <span className="model-card2__meta">{modelMetadata(model)}</span>
+    </article>
+  );
+}
+
 /**
  * The card's menu.
  *
@@ -170,8 +244,8 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
 function CardMenu({ busy, onDelete, cache, onCache }: {
   busy: boolean;
   onDelete: () => void;
-  cache: ModelInfo["load_cache"];
-  onCache: () => void;
+  cache?: ModelInfo["load_cache"];
+  onCache?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -197,7 +271,7 @@ function CardMenu({ busy, onDelete, cache, onCache }: {
       </button>
       {open && createPortal((
         <div className={`custom-select__menu ${cache ? "row-menu__list" : "card-menu"}`} role="menu" ref={menuRef} style={style}>
-          {cache && (
+          {cache && onCache && (
             <button type="button" className="custom-select__option" role="menuitem"
               onClick={() => { setOpen(false); onCache(); }}>
               <Icon name="spark" size={13}/>

@@ -99,6 +99,9 @@ fn main() {
         .expect("identify locked speech engines");
     println!("cargo:rustc-env=SOTTO_WHISPER_VERSION={whisper}");
     println!("cargo:rustc-env=SOTTO_SHERPA_VERSION={sherpa}");
+    let tinyasr = engine_versions::locked_version(&lockfile, "tinyasr")
+        .expect("identify locked TinyASR version");
+    println!("cargo:rustc-env=SOTTO_TINYASR_VERSION={tinyasr}");
 
     if sherpa::linux() {
         // Debian's private library directory, then Cargo's adjacent runtime.

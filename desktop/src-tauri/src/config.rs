@@ -790,7 +790,7 @@ fn save_config_locked(
         // its compute device may have changed while local STT was unused.
         let loaded = state.loaded_model_id();
         if let Some(model) = loaded.filter(|model| {
-            crate::model::model_engine(model).is_ok_and(|engine| !engine.is_sherpa())
+            crate::model::model_engine(model) == Ok(crate::model::ModelEngine::Whisper)
         }) {
             log::info!("applying local compute device {device_after} to {model}");
             let reload_app = app.clone();

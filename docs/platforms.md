@@ -2,10 +2,10 @@
 
 | Platform | Status | Local speech models | Published installer |
 | --- | --- | --- | --- |
-| Windows x64 | Supported | Whisper (CPU/Vulkan) + Sherpa-ONNX (CPU) | `.exe` setup + portable `.zip` |
-| macOS arm64 | Supported | Whisper (CPU/Metal) + Sherpa-ONNX (CPU) | `.dmg` |
+| Windows x64 | Supported | Whisper (CPU/Vulkan), Sherpa-ONNX and TinyASR (CPU) | `.exe` setup + portable `.zip` |
+| macOS arm64 | Supported | Whisper (CPU/Metal), Sherpa-ONNX and TinyASR (CPU) | `.dmg` |
 | macOS x64 | Not promised | Requires separately pinned Sherpa x64 runtime (not in `sherpa-runtime.lock`) | Confirm per release |
-| Linux x86_64 (glibc) | Supported (X11 & Wayland) | Whisper (CPU) + Sherpa-ONNX (CPU) | `.deb` and `.AppImage` |
+| Linux x86_64 (glibc) | Supported (X11 & Wayland) | Whisper, Sherpa-ONNX and TinyASR (CPU) | `.deb` and `.AppImage` |
 
 Windows x64 and Linux x86_64 require AVX2, FMA, and F16C for Whisper ([CPU baseline](RELEASE.md#cpu-instruction-baseline)). Linux arm64 and musl have no pinned Sherpa runtime. Sound cues currently play only on Windows (macOS saves the settings silently). Prerequisites and build commands live in [Development](development.md).
 

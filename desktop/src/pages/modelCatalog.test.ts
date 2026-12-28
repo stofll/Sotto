@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelInfo } from "../bridge/types";
-import { catalogLanguages, downloadToastCopy, fallbackModels, familySections, filterModels, languageSummary, modelMetadata, speechLanguages, supportsLanguage } from "./modelCatalog";
+import { catalogLanguages, downloadToastCopy, fallbackLanguage, fallbackModels, familySections, filterModels, languageName, languageSummary, modelMetadata, speechLanguages, supportsLanguage } from "./modelCatalog";
 
 describe("fallback catalog platforms", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -32,6 +32,11 @@ const ALL: CatalogFiltersLike = { query: "", language: "all", onlyDownloaded: fa
 type CatalogFiltersLike = Parameters<typeof filterModels>[1];
 
 describe("model catalog filtering", () => {
+  it("finds TinyASR packs by localized language without expanding other families", () => {
+    const french = model({ id: "tinyasr-fr-de", engine: "tinyasr", languages: ["fr", "de"] });
+    const other = model({ id: "other", languages: ["de"] });
+    expect(filterModels([other, french], { ...ALL, query: languageName("de") })).toEqual([french]);
+  });
   it("searches the id as well as the label", () => {
     // The label and the identifier differ on purpose: a person may remember the
     // model by its name from the docs rather than by what the list calls it.
@@ -217,11 +222,15 @@ describe("speech languages", () => {
     ]);
   });
 
+  it("resets a TinyASR dialect when switching to a custom Whisper file", () => {
+    const local = model({ id: "my-finetune", local: true, languages: ["en", "zh"] });
+    expect(fallbackLanguage(local, "zh-Hant")).toBe("auto");
+    expect(fallbackLanguage(local, "zh")).toBeNull();
+    expect(speechLanguages(local, catalog).map(item => item.code)).not.toContain("ja");
+  });
+
   it("does not narrow the choice for a model that declares nothing", () => {
-    // A user's own file in the models folder: we do not know what it can do, and
-    // a guess here would take away languages the model understands perfectly
-    // well.
-    const picked = speechLanguages(model({ id: "my-finetune", local: true }), catalog);
+    const picked = speechLanguages(model({ id: "omnilingual" }), catalog);
 
     expect(picked.map((item) => item.code)).toEqual(["en", "ru", "ja"]);
   });

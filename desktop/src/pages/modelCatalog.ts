@@ -80,6 +80,7 @@ export function supportsLanguage(model: ModelInfo | undefined, language: string)
  */
 export function fallbackLanguage(model: ModelInfo | undefined, language: string | undefined): string | null {
   if (supportsLanguage(model, language ?? "auto")) return null;
+  if (model?.local || (model?.engine === "tinyasr" && (model.languages?.length ?? 0) > 1)) return "auto";
   return modelLanguages(model)?.[0] ?? null;
 }
 
@@ -154,10 +155,17 @@ export function downloadToastCopy(
  * dictionary that will go stale before it is finished. The code is returned as
  * is when the platform does not know it.
  */
+let languageNames: { locale: string; names: Intl.DisplayNames } | undefined;
+
 export function languageName(code: string): string {
+  if (code === "apc") return t("Арабский (Левант)");
+  if (code === "afb") return t("Арабский (Персидский залив)");
   try {
-    const names = new Intl.DisplayNames([getLocale()], { type: "language" });
-    const name = names.of(code);
+    const locale = getLocale();
+    if (languageNames?.locale !== locale) {
+      languageNames = { locale, names: new Intl.DisplayNames([locale], { type: "language" }) };
+    }
+    const name = languageNames.names.of(code);
     if (!name || name === code) return code.toUpperCase();
     return name.charAt(0).toUpperCase() + name.slice(1);
   } catch {
@@ -191,6 +199,13 @@ export function languageList(model: ModelInfo): string {
   return (modelLanguages(model) ?? []).map(languageName).join(", ");
 }
 
+// Script and regional variants remain selectable in Speech Language. Here we
+// name each language once, even for the pack containing Arabic dialects.
+export function packLanguages(model: ModelInfo): string {
+  const codes = new Set(model.languages?.map(code => code === "apc" || code === "afb" ? "ar" : code.split("-")[0]));
+  return [...codes].map(languageName).join(", ");
+}
+
 export type NamedLanguage = { code: string; name: string };
 
 /**
@@ -222,11 +237,8 @@ export function catalogLanguages(models: ModelInfo[]): NamedLanguage[] {
 /**
  * The languages worth offering for dictation.
  *
- * The model owns this list: it decides what it can transcribe, and a foreign
- * language comes out of it not as an error but as garbage. A model with no
- * declared list — a user's own file in the models folder — is no reason to
- * narrow the choice by guessing: we offer everything the catalog knows, and the
- * model itself is free to refuse.
+ * The backend supplies the decoder's language list, including for custom
+ * Whisper files. Only unrestricted models use the whole catalog.
  */
 export function speechLanguages(model: ModelInfo | undefined, catalog: ModelInfo[]): NamedLanguage[] {
   const own = modelLanguages(model);
@@ -257,7 +269,8 @@ export function filterModels(models: ModelInfo[], filters: CatalogFilters): Mode
     // multilingual models pass any language filter.
     if (filters.language !== "all" && !supportsLanguage(model, filters.language)) return false;
     if (!query) return true;
-    return `${model.label} ${model.id}`.toLowerCase().includes(query);
+    return `${model.label} ${model.id}`.toLowerCase().includes(query)
+      || (model.engine === "tinyasr" && languageList(model).toLowerCase().includes(query));
   });
 }
 

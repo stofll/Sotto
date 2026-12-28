@@ -288,7 +288,7 @@ mod native {
             | ModelEngine::SherpaCanary => Some(ArtifactRole::Encoder),
             ModelEngine::SherpaQwen3Asr => Some(ArtifactRole::Decoder),
             ModelEngine::SherpaMoonshine => Some(ArtifactRole::UncachedDecoder),
-            ModelEngine::Whisper => None,
+            ModelEngine::Whisper | ModelEngine::TinyAsr => None,
         }
     }
 

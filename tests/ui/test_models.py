@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
-from readme_models import catalog
+from readme_models import assessments, catalog
 from variants import variants
 
 
@@ -11,6 +11,144 @@ def dismiss_open_overlay(page):
         locator = page.get_by_role(role)
         if locator.count() and locator.first.is_visible():
             page.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_tinyasr_pack_picker(app, page, theme, output_path):
+    page.set_viewport_size({"width": 1000, "height": 710})
+    models, revisions = catalog(("tinyasr-fr-de",))
+    ui = app(
+        config={"ui_language": "ru", "language": "ru", "theme": theme},
+        models=models,
+        assessments=assessments(models, revisions),
+    )
+    ui.nav("models")
+    search = page.get_by_role("searchbox", name="Поиск по названию")
+    search.fill("tinyasr")
+    card = page.get_by_test_id("tinyasr-packs")
+    expect(page.locator(".model-card2")).to_have_count(1)
+    picker = card.get_by_role("button", name="Языковой пакет")
+    expect(picker).to_contain_text("Русский")
+    expect(card.get_by_role("button", name="Скачать")).to_be_visible()
+    path = Path(output_path)
+    path.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=path / "closed.png", animations="disabled")
+    picker.click()
+    menu = page.get_by_role("listbox")
+    expect(menu.get_by_role("option")).to_have_count(38)
+    field = menu.get_by_role("searchbox")
+    expect(field).to_be_focused()
+    page.screenshot(path=path / "open.png", animations="disabled")
+    field.fill("немец")
+    expect(menu.get_by_role("option")).to_have_count(1)
+    field.press("Enter")
+    expect(picker).to_contain_text("Немецкий")
+    expect(picker).to_be_focused()
+    assert not ui.calls("set_model") and not ui.calls("download_model")
+    card.get_by_role("button", name="Выбрать").click()
+    page.get_by_role("dialog").get_by_role("button", name="Выбрать").click()
+    ui.saved("model", "tinyasr-fr-de")
+    assert ui.state()["config"]["language"] == "auto"
+    search.fill("tinyasr-en-ru-uk")
+    expect(picker).to_contain_text("Русский")
+    search.fill("tinyasr")
+    page.get_by_role("checkbox", name="Только скачанные").check()
+    expect(picker).to_contain_text("Немецкий")
+    card.get_by_role("button", name="Действия с моделью").click()
+    page.get_by_role("menuitem", name="Удалить", exact=True).click()
+    page.get_by_role("dialog").get_by_role("button", name="Удалить", exact=True).click()
+    expect(card).not_to_be_visible()
+    assert ui.calls("delete_model")[-1]["args"]["model"] == "tinyasr-fr-de"
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_tinyasr_loaded_pack_layout(app, page, theme, output_path):
+    page.set_viewport_size({"width": 1000, "height": 710})
+    active = "tinyasr-en-ru-uk"
+    models, revisions = catalog((active,))
+    for model in models:
+        model["loaded"] = model["selected"] = model["id"] == active
+    ui = app(
+        config={
+            "ui_language": "ru",
+            "model": active,
+            "language": "auto",
+            "theme": theme,
+        },
+        models=models,
+        assessments=assessments(models, revisions),
+    )
+    ui.nav("models")
+    page.get_by_role("searchbox", name="Поиск по названию").fill("tinyasr")
+    card = page.get_by_test_id("tinyasr-packs")
+    picker = card.get_by_role("button", name="Языковой пакет")
+    status = card.get_by_text("В памяти", exact=True)
+    expect(status).to_be_visible()
+    card_width = card.bounding_box()["width"]
+    assert card_width <= 700
+    picker.click()
+    menu = page.get_by_role("listbox")
+    expect(menu.get_by_role("searchbox")).to_be_focused()
+    assert picker.bounding_box()["width"] == pytest.approx(
+        menu.bounding_box()["width"], abs=1
+    )
+    assert status.evaluate(
+        "el => el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))"
+    )
+    page.screenshot(path=Path(output_path) / "loaded.png", animations="disabled")
+    menu.get_by_role("option", name="Болгарский").click()
+    expect(picker).to_contain_text("Македонский")
+    assert card.bounding_box()["width"] == card_width
+    label = picker.locator(".custom-select__label")
+    assert label.evaluate(
+        "el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth"
+    )
+
+
+def test_tinyasr_search_prioritizes_codes_and_ignores_download_metadata(app, page):
+    models, _ = catalog(("tinyasr-en-ru-uk", "tinyasr-be"))
+    ui = app(config={"ui_language": "en"}, models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("tinyasr-packs")
+    picker = card.get_by_role("button", name="Language pack")
+    picker.click()
+    menu = page.get_by_role("listbox")
+    field = menu.get_by_role("searchbox")
+    for query in ("Downloaded", "MB"):
+        field.fill(query)
+        expect(menu.get_by_role("option")).to_have_count(0)
+    field.fill("el")
+    expect(menu.get_by_role("option").first).to_contain_text("Greek")
+    field.fill("DE")
+    expect(menu.get_by_role("option").first).to_contain_text("German")
+    field.press("Enter")
+    expect(picker).to_contain_text("German")
+    picker.click()
+    field.fill("Levantine")
+    expect(menu.get_by_role("option")).to_contain_text("Arabic")
+
+
+def test_tinyasr_download_activates_only_the_chosen_pack(app, page):
+    models, _ = catalog()
+    ui = app(config={"language": "ru", "ui_language": "ru"}, models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("tinyasr-packs")
+    card.get_by_role("button", name="Языковой пакет").click()
+    field = page.get_by_role("listbox").get_by_role("searchbox")
+    field.fill("испанский")
+    field.press("Enter")
+    expect(card).to_contain_text("Испанский")
+    ui.queue("download_model", {"hold": True})
+    card.get_by_role("button", name="Скачать").click()
+    expect(page.get_by_role("button", name="Отменить скачивание")).to_be_visible()
+    pack_id = "tinyasr-en-es-it-pt"
+    assert [call["args"]["model"] for call in ui.calls("download_model")] == [pack_id]
+    installed, _ = catalog((pack_id,))
+    ui.queue("list_models", {"result": installed}, {"result": installed})
+    ui.settle("download_model", result={"downloaded": True})
+    ui.saved("model", pack_id)
+    expect(card).to_contain_text("Выбран")
+    assert ui.state()["config"]["language"] == "auto"
 
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
