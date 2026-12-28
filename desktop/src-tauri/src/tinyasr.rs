@@ -12,10 +12,8 @@ pub struct Recognizer {
     languages: &'static [&'static str],
 }
 
-#[test]
-#[cfg(sotto_sherpa)]
-#[ignore = "requires SOTTO_TEST_CATALOG_DIR with TinyASR EN/RU/UK and SOTTO_TEST_TINYASR_HI_WAV"]
-fn auto_recovers_a_short_word_without_decoding_silence_as_text() {
+#[cfg(all(test, sotto_sherpa))]
+fn short_word_fixture() -> (Recognizer, Vec<f32>) {
     use crate::model::{self, ModelLoadSpec};
     let root = std::path::PathBuf::from(std::env::var_os("SOTTO_TEST_CATALOG_DIR").unwrap());
     let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", &root);
@@ -28,17 +26,50 @@ fn auto_recovers_a_short_word_without_decoding_silence_as_text() {
     // Reproduced with Microsoft Zira Desktop saying "hi" at SAPI rate 5, 16 kHz mono.
     let path = std::path::PathBuf::from(std::env::var_os("SOTTO_TEST_TINYASR_HI_WAV").unwrap());
     let audio = crate::audio_file::decode_to_pcm16k_mono(&path).unwrap();
-    let samples = &audio.samples;
-    assert!(asr.detector.speech(samples).unwrap().is_empty());
-    let explicit = asr.transcribe(samples, Some("en"), || false).unwrap();
+    assert!(asr.detector.speech(&audio.samples).unwrap().is_empty());
+    (asr, audio.samples)
+}
+
+#[test]
+#[cfg(sotto_sherpa)]
+#[ignore = "requires SOTTO_TEST_CATALOG_DIR with TinyASR EN/RU/UK and SOTTO_TEST_TINYASR_HI_WAV"]
+fn auto_recovers_a_short_word_without_decoding_silence_as_text() {
+    let (asr, samples) = short_word_fixture();
+    let explicit = asr.transcribe(&samples, Some("en"), || false).unwrap();
     assert!(explicit.0.to_lowercase().contains("hi"));
-    assert_eq!(asr.transcribe(samples, None, || false).unwrap(), explicit);
+    assert_eq!(asr.transcribe(&samples, None, || false).unwrap(), explicit);
     for len in [3200, 16000] {
         assert_eq!(
             asr.transcribe(&vec![0.0; len], None, || false).unwrap(),
             (String::new(), None)
         );
     }
+}
+
+#[test]
+#[cfg(sotto_sherpa)]
+#[ignore = "requires SOTTO_TEST_CATALOG_DIR, SOTTO_TEST_TINYASR_HI_WAV and SOTTO_TEST_TINYASR_RU_WAV"]
+fn tinyasr_retries_detection_after_a_short_first_segment() {
+    let (asr, mut audio) = short_word_fixture();
+    // Put the Russian benchmark fixture after the first 120-second window.
+    let path = std::path::PathBuf::from(std::env::var_os("SOTTO_TEST_TINYASR_RU_WAV").unwrap());
+    audio.resize(121 * 16000, 0.0);
+    audio.extend(
+        crate::audio_file::decode_to_pcm16k_mono(&path)
+            .unwrap()
+            .samples,
+    );
+    let ranges = crate::vad::recognition_segments_unless(&audio, 120, None, || false).unwrap();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(asr.detect_language(&audio[ranges[0].clone()]), None);
+    let russian = &audio[ranges[1].clone()];
+    assert_eq!(asr.detect_language(russian), Some("ru"));
+    let expected = asr.transcribe(russian, Some("ru"), || false).unwrap().0;
+    assert!(!expected.is_empty());
+    let (text, language) = asr.transcribe(&audio, None, || false).unwrap();
+    assert!(text.to_lowercase().starts_with("hi"), "{text}");
+    assert_eq!(language.as_deref(), Some("ru"));
+    assert!(text.ends_with(&expected), "{text}");
 }
 
 #[test]
@@ -232,6 +263,8 @@ impl Recognizer {
                 .ok_or("TinyASR cancelled")?;
             let mut text = String::new();
             let mut selected = language;
+            // A decoder guess can label the result but must not constrain later segments.
+            let mut fallback_language = None;
             for range in segments {
                 if cancelled() {
                     return Err("TinyASR cancelled".into());
@@ -257,8 +290,8 @@ impl Recognizer {
                     if cancelled() {
                         return Err("TinyASR cancelled".into());
                     }
-                    if selected.is_none() && !words.is_empty() {
-                        selected = self
+                    if selected.is_none() && fallback_language.is_none() && !words.is_empty() {
+                        fallback_language = self
                             .languages
                             .iter()
                             .copied()
@@ -275,7 +308,10 @@ impl Recognizer {
             if cancelled() {
                 return Err("TinyASR cancelled".into());
             }
-            let detected = selected.filter(|_| !text.is_empty()).map(str::to_owned);
+            let detected = selected
+                .or(fallback_language)
+                .filter(|_| !text.is_empty())
+                .map(str::to_owned);
             Ok((text, detected))
         }))
         .map_err(|_| "TinyASR inference failed")?

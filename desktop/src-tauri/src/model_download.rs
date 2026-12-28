@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-use crate::model::{manifest_entry, ModelManifestEntry};
+use crate::model::{manifest_entry, CheckedBundle, ModelManifestEntry};
 
 /// Errors surfaced by the downloader. The variants are deliberately
 /// `Clone + PartialEq` so the Tauri command layer can pattern
@@ -263,11 +263,7 @@ pub fn discard_partial(dir: &Path, spec: &DownloadSpec) {
 }
 
 /// The same for a bundle: its unfinished download is a whole folder.
-fn discard_bundle_partial(
-    stage: &Path,
-    spec: &BundleDownloadSpec,
-    pinned: crate::model::CheckedBundle,
-) {
+fn discard_bundle_partial(stage: &Path, spec: &BundleDownloadSpec, pinned: CheckedBundle) {
     // Re-enumerate the partial artifacts, while retaining the original
     // directory handle. A replacement must never become our cleanup target.
     if let Ok(fresh) = stage_files(stage, spec) {
@@ -781,16 +777,24 @@ pub struct BundleDownloadOutcome {
     pub bytes: u64,
 }
 
-fn stage_files(
-    dir: &Path,
-    spec: &BundleDownloadSpec,
-) -> Result<crate::model::CheckedBundle, ModelDownloadError> {
+fn stage_files(dir: &Path, spec: &BundleDownloadSpec) -> Result<CheckedBundle, ModelDownloadError> {
     crate::model::checked_bundle_files(dir, |name| {
         spec.artifacts.iter().any(|a| {
             name == a.file_name || name.strip_suffix(".part") == Some(a.file_name.as_str())
         })
     })
     .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))
+}
+
+// Linux also lets path-based download and tempfile APIs use the held directory.
+fn bundle_work_dir(_path: &Path, _pinned: &CheckedBundle) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", _pinned.directory.as_raw_fd()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    _path.to_path_buf()
 }
 
 // Detect removal or replacement between download and publication without
@@ -930,8 +934,8 @@ async fn assemble_tinyasr(
         .iter()
         .map(|a| a.expected_bytes)
         .sum::<u64>();
-    let weights = if staged.is_some() {
-        bundle_space_to_check(&stage, &private.artifacts).unwrap_or(0)
+    let weights = if let Some(pinned) = &staged {
+        bundle_space_to_check(pinned, &private.artifacts).unwrap_or(0)
     } else {
         private_bytes
     };
@@ -947,13 +951,14 @@ async fn assemble_tinyasr(
     let lock = wait_unless_cancelled(SHARED.lock(), cancel_flag)
         .await
         .inspect_err(&mut cleanup_on_cancel)?;
-    let shared = dir.join(crate::model::TINYASR_SHARED_DIR);
-    std::fs::create_dir_all(&shared)
+    let shared_dir = dir.join(crate::model::TINYASR_SHARED_DIR);
+    std::fs::create_dir_all(&shared_dir)
         .map_err(|e| ModelDownloadError::filesystem("mkdir shared", e))?;
-    let pinned = crate::model::checked_bundle_files(&shared, |name| {
+    let pinned = crate::model::checked_bundle_files(&shared_dir, |name| {
         crate::model::tinyasr_shared_file(name.strip_suffix(".part").unwrap_or(name))
     })
     .map_err(|e| ModelDownloadError::filesystem("inspect shared directory", e))?;
+    let shared = bundle_work_dir(&shared_dir, &pinned);
     let mut needed = Vec::new();
     for file in spec
         .artifacts
@@ -971,7 +976,7 @@ async fn assemble_tinyasr(
     if !needed.is_empty() {
         let common = needed
             .iter()
-            .map(|file| missing_artifact_bytes(&shared, file))
+            .map(|file| missing_artifact_bytes(&pinned, file))
             .sum::<u64>();
         ensure_free_space(&shared, weights + common)?;
     }
@@ -998,15 +1003,15 @@ async fn assemble_tinyasr(
         )
         .await;
         if matches!(result, Err(ModelDownloadError::Cancelled))
-            && pinned.verify_location(&shared).is_ok()
+            && pinned.verify_location(&shared_dir).is_ok()
         {
-            discard_partial(&shared, file);
+            let _ = pinned.remove_file(&part_path_for(&shared.join(&file.file_name)));
         }
         result.inspect_err(&mut cleanup_on_cancel)?;
         completed += file.expected_bytes;
     }
     pinned
-        .verify_location(&shared)
+        .verify_location(&shared_dir)
         .map_err(|e| ModelDownloadError::filesystem("shared directory changed", e))?;
     drop(pinned);
     drop(lock);
@@ -1075,13 +1080,7 @@ async fn assemble_private_bundle(
     }
 
     let pinned = stage_files(&stage_dir, spec)?;
-    #[cfg(target_os = "linux")]
-    let work_dir = {
-        use std::os::fd::AsRawFd;
-        PathBuf::from(format!("/proc/self/fd/{}", pinned.directory.as_raw_fd()))
-    };
-    #[cfg(not(target_os = "linux"))]
-    let work_dir = stage_dir.clone();
+    let work_dir = bundle_work_dir(&stage_dir, &pinned);
     let outcome = async {
         let mut verified = Vec::new();
         let total_bytes: u64 = spec
@@ -1092,7 +1091,7 @@ async fn assemble_private_bundle(
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(ModelDownloadError::Cancelled);
         }
-        if let Some(remaining_bytes) = bundle_space_to_check(&work_dir, &spec.artifacts) {
+        if let Some(remaining_bytes) = bundle_space_to_check(&pinned, &spec.artifacts) {
             ensure_free_space(&work_dir, remaining_bytes)?;
         }
         let completed = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -1148,7 +1147,8 @@ async fn assemble_private_bundle(
         .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))?;
     for file in stage_files(&stage_dir, spec)?.files {
         if file.extension().is_some_and(|ext| ext == "part") {
-            std::fs::remove_file(work_dir.join(file.file_name().unwrap()))
+            pinned
+                .remove_file(&file)
                 .map_err(|e| ModelDownloadError::filesystem("remove partial artifact", e))?;
         }
     }
@@ -1185,7 +1185,7 @@ async fn assemble_private_bundle(
 }
 
 /// A fully staged bundle needs no additional download slack.
-fn bundle_space_to_check(dir: &Path, artifacts: &[DownloadSpec]) -> Option<u64> {
+fn bundle_space_to_check(dir: &CheckedBundle, artifacts: &[DownloadSpec]) -> Option<u64> {
     let remaining_bytes = artifacts
         .iter()
         .map(|artifact| remaining_download_bytes(dir, artifact))
@@ -1199,10 +1199,10 @@ fn bundle_space_to_check(dir: &Path, artifacts: &[DownloadSpec]) -> Option<u64> 
 /// completed artifact twice, since `download_spec_to_dir` verifies it again.
 /// A same-sized but corrupt file is still re-downloaded there, behind that
 /// function's own free-space check.
-fn remaining_download_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
-    let final_path = dir.join(&spec.file_name);
-    let finished = std::fs::metadata(&final_path)
-        .is_ok_and(|meta| meta.is_file() && meta.len() == spec.expected_bytes);
+fn remaining_download_bytes(dir: &CheckedBundle, spec: &DownloadSpec) -> u64 {
+    let finished = dir
+        .file_with_size(&spec.file_name)
+        .is_some_and(|(_, len)| len == spec.expected_bytes);
     if finished {
         return 0;
     }
@@ -1211,9 +1211,15 @@ fn remaining_download_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
 
 // Reclaim non-resumable partials before measuring free space. Shared files
 // already failed verification, even when their size matches the manifest.
-fn missing_artifact_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
-    let partial = part_path_for(&dir.join(&spec.file_name));
-    spec.expected_bytes - resume_offset(&partial, spec.expected_bytes)
+fn missing_artifact_bytes(dir: &CheckedBundle, spec: &DownloadSpec) -> u64 {
+    let Some((partial, len)) = dir.file_with_size(&format!("{}.part", spec.file_name)) else {
+        return spec.expected_bytes;
+    };
+    let offset = resume_verdict(Some(len), spec.expected_bytes);
+    if offset == 0 {
+        let _ = dir.remove_file(partial);
+    }
+    spec.expected_bytes - offset
 }
 
 /// Download a model by id ("tiny", "base", "small", "medium", "large-v3", "turbo").
@@ -2537,42 +2543,89 @@ mod tests {
     }
 
     #[test]
+    fn bundle_preflight_only_reclaims_partials_in_the_checked_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        let moved = root.path().join("moved");
+        std::fs::create_dir(&dir).unwrap();
+        let mut weight = tiny_spec(String::new(), b"weights");
+        weight.file_name = "fr-de.tzf.gz".into();
+        let mut detector = tiny_spec(String::new(), b"lid");
+        detector.file_name = "tinylid.bin.gz".into();
+        let mut prefix = tiny_spec(String::new(), b"speech");
+        prefix.file_name = "silero_vad.onnx.gz".into();
+        let names = [
+            "fr-de.tzf.gz.part",
+            "tinylid.bin.gz.part",
+            "silero_vad.onnx.gz.part",
+        ];
+        for (name, contents) in names.into_iter().zip(["corrupt", "bad", "sp"]) {
+            std::fs::write(dir.join(name), contents).unwrap();
+        }
+        let pinned =
+            crate::model::checked_bundle_files(&dir, |name| names.contains(&name)).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::rename(&dir, &moved).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), b"unrelated").unwrap();
+            }
+        }
+        #[cfg(windows)]
+        assert!(std::fs::rename(&dir, &moved).is_err());
+        assert_eq!(bundle_space_to_check(&pinned, &[weight]), Some(7));
+        assert_eq!(missing_artifact_bytes(&pinned, &detector), 3);
+        assert_eq!(missing_artifact_bytes(&pinned, &prefix), 4);
+        #[cfg(unix)]
+        for name in names {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"unrelated");
+        }
+        let original = if cfg!(unix) { moved } else { dir };
+        assert!(!original.join(names[0]).exists());
+        assert!(!original.join(names[1]).exists());
+        assert_eq!(std::fs::read(original.join(names[2])).unwrap(), b"sp");
+    }
+
+    #[test]
     fn a_fully_staged_bundle_skips_the_free_space_check() {
         let dir = tempfile::tempdir().unwrap();
         let spec = tiny_spec("http://127.0.0.1:1".into(), b"abcde");
         let file = dir.path().join(&spec.file_name);
         let artifacts = [spec];
+        let checked = || crate::model::checked_bundle_files(dir.path(), |_| true).unwrap();
         std::fs::write(part_path_for(&file), b"abcd").unwrap();
-        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), Some(1));
+        assert_eq!(bundle_space_to_check(&checked(), &artifacts), Some(1));
 
         std::fs::write(file, b"abcde").unwrap();
-        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), None);
+        assert_eq!(bundle_space_to_check(&checked(), &artifacts), None);
     }
 
     #[test]
     fn remaining_space_accounts_for_finished_and_partial_artifacts() {
         let dir = tempfile::tempdir().unwrap();
         let spec = tiny_spec("http://127.0.0.1:1".into(), b"abcde");
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+        let checked = || crate::model::checked_bundle_files(dir.path(), |_| true).unwrap();
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
         let final_path = dir.path().join(&spec.file_name);
         let partial = part_path_for(&final_path);
         std::fs::write(&partial, b"ab").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 3);
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 3);
         assert_eq!(std::fs::read(&partial).unwrap(), b"ab");
         for unusable in ["", "wrong", "too long"] {
             std::fs::write(&partial, unusable).unwrap();
-            assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+            assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
             assert!(!partial.exists());
         }
         std::fs::write(&final_path, b"abc").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
         // Size alone decides here; the download itself still verifies the
         // hash and re-fetches a corrupt file behind its own space check.
         std::fs::write(&final_path, b"wrong").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 0);
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 0);
         // A shared artifact known to have failed verification needs a full retry.
         std::fs::write(&partial, b"wrong").unwrap();
-        assert_eq!(missing_artifact_bytes(dir.path(), &spec), 5);
+        assert_eq!(missing_artifact_bytes(&checked(), &spec), 5);
         assert!(!partial.exists());
     }
 

@@ -2266,6 +2266,38 @@ pub(crate) struct CheckedBundle {
 
 #[cfg(desktop)]
 impl CheckedBundle {
+    // On Unix a validated path can be replaced while its directory is open.
+    // Windows holds the directory without FILE_SHARE_DELETE.
+    pub(crate) fn file_with_size(&self, name: &str) -> Option<(&Path, u64)> {
+        let file = self
+            .files
+            .iter()
+            .find(|f| f.file_name() == Some(name.as_ref()))?;
+        #[cfg(unix)]
+        {
+            use rustix::fs::{statat, AtFlags, FileType};
+            let stat = statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+            (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+                .then_some((file, stat.st_size as u64))
+        }
+        #[cfg(not(unix))]
+        {
+            let meta = file.symlink_metadata().ok()?;
+            meta.is_file().then_some((file, meta.len()))
+        }
+    }
+
+    pub(crate) fn remove_file(&self, file: &Path) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{unlinkat, AtFlags};
+            unlinkat(&self.directory, file.file_name().unwrap(), AtFlags::empty())?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        std::fs::remove_file(file)
+    }
+
     pub(crate) fn verify_location(&self, path: &Path) -> std::io::Result<()> {
         #[cfg(unix)]
         {
@@ -2376,18 +2408,7 @@ fn bundle_contents(
 pub(crate) fn remove_checked_bundle(path: &Path, checked: CheckedBundle) -> std::io::Result<()> {
     checked.verify_location(path)?;
     for file in &checked.files {
-        #[cfg(unix)]
-        {
-            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-            let name = std::ffi::CString::new(file.file_name().unwrap().as_bytes())?;
-            // SAFETY: name is a single directory entry and the original
-            // directory descriptor is held through the call.
-            if unsafe { libc::unlinkat(checked.directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        #[cfg(not(unix))]
-        std::fs::remove_file(file)?;
+        checked.remove_file(file)?;
     }
     checked.verify_location(path)?;
     drop(checked);

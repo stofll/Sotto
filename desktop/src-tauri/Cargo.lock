@@ -4553,6 +4553,7 @@ dependencies = [
  "reqwest",
  "rubato",
  "rusqlite",
+ "rustix",
  "rustls",
  "semver",
  "serde",
