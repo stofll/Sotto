@@ -692,6 +692,12 @@ impl BundleModelManifestEntry {
         package
     }
 
+    fn artifact_ready(&self, root: &Path, artifact: &BundleArtifactManifestEntry) -> bool {
+        self.artifact_path(root, artifact.file_name)
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == artifact.expected_bytes)
+    }
+
     pub(crate) fn download_bytes(&self, root: Option<&Path>, shared_bytes: u64) -> u64 {
         let total = self.artifacts.iter().map(|a| a.expected_bytes).sum::<u64>();
         if self.engine != ModelEngine::TinyAsr {
@@ -699,19 +705,14 @@ impl BundleModelManifestEntry {
         }
         let missing_shared =
             TINYASR_SHARED.iter().map(|a| a.expected_bytes).sum::<u64>() - shared_bytes;
-        // The size for an installed pack is its private footprint. A repair
-        // only needs space for missing detectors if the weights are intact.
+        // A standalone pack can be ready even with an empty shared cache.
         if missing_shared > 0
             && root.is_some_and(|root| {
                 self.artifacts
                     .iter()
                     .filter(|a| a.role == ArtifactRole::Model)
-                    .all(|a| {
-                        root.join(self.directory_name)
-                            .join(a.file_name)
-                            .symlink_metadata()
-                            .is_ok_and(|m| m.is_file() && m.len() == a.expected_bytes)
-                    })
+                    .all(|a| self.artifact_ready(root, a))
+                    && TINYASR_SHARED.iter().any(|a| !self.artifact_ready(root, a))
             })
         {
             return missing_shared;
@@ -2126,11 +2127,10 @@ fn bundle_is_ready_at(model_id: &str, root: &Path) -> bool {
     let Ok(entry) = bundle_manifest_entry(model_id) else {
         return false;
     };
-    entry.artifacts.iter().all(|artifact| {
-        let path = entry.artifact_path(root, artifact.file_name);
-        path.symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == artifact.expected_bytes)
-    })
+    entry
+        .artifacts
+        .iter()
+        .all(|a| entry.artifact_ready(root, a))
 }
 
 /// Validate a closed-registry bundle immediately before crossing the Sherpa
@@ -2805,6 +2805,19 @@ mod tests {
             .unwrap();
         assert!(!pack.downloaded);
         assert_eq!(pack.size, "6 MB");
+
+        for detector in TINYASR_SHARED {
+            std::fs::File::create(dir.join(detector.file_name))
+                .unwrap()
+                .set_len(detector.expected_bytes)
+                .unwrap();
+        }
+        let standalone = list_model_infos(id, None)
+            .into_iter()
+            .find(|m| m.id == id)
+            .unwrap();
+        assert!(standalone.downloaded);
+        assert_eq!(standalone.size, "39 MB");
     }
 
     #[cfg(sotto_sherpa)]

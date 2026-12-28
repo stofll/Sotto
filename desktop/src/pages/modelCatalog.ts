@@ -199,10 +199,17 @@ export function languageList(model: ModelInfo): string {
   return (modelLanguages(model) ?? []).map(languageName).join(", ");
 }
 
-// Script and regional variants remain selectable in Speech Language. Here we
-// name each language once, even for the pack containing Arabic dialects.
+// Keep in sync with speech_language::cloud_language. Only the pack's own
+// speech picker uses the decoder's exact dialect and script tags.
+export function catalogLanguage(code: string): string {
+  if (code === "apc" || code === "afb") return "ar";
+  if (code === "kmr" || code === "ckb") return "ku";
+  const separator = code.indexOf("-");
+  return separator < 0 ? code : code.slice(0, separator);
+}
+
 export function packLanguages(model: ModelInfo): string {
-  const codes = new Set(model.languages?.map(code => code === "apc" || code === "afb" ? "ar" : code.split("-")[0]));
+  const codes = new Set(model.languages?.map(catalogLanguage));
   return [...codes].map(languageName).join(", ");
 }
 
@@ -229,7 +236,7 @@ export function namedLanguages(codes: Iterable<string>): NamedLanguage[] {
 export function catalogLanguages(models: ModelInfo[]): NamedLanguage[] {
   const codes: string[] = [];
   for (const model of models) {
-    for (const code of modelLanguages(model) ?? []) codes.push(code);
+    for (const code of modelLanguages(model) ?? []) codes.push(catalogLanguage(code));
   }
   return namedLanguages(codes);
 }
@@ -265,9 +272,9 @@ export function filterModels(models: ModelInfo[], filters: CatalogFilters): Mode
   const query = filters.query.trim().toLowerCase();
   return models.filter((model) => {
     if (filters.onlyDownloaded && !model.downloaded && !model.local) return false;
-    // The filter answers the question "what will transcribe my language", so
-    // multilingual models pass any language filter.
-    if (filters.language !== "all" && !supportsLanguage(model, filters.language)) return false;
+    // The Kurdish pack declares only kmr and ckb. It must still match ku.
+    const languages = modelLanguages(model);
+    if (filters.language !== "all" && languages && !languages.some(code => catalogLanguage(code) === filters.language)) return false;
     if (!query) return true;
     return `${model.label} ${model.id}`.toLowerCase().includes(query)
       || (model.engine === "tinyasr" && languageList(model).toLowerCase().includes(query));

@@ -2546,11 +2546,9 @@ fn cloud_stt_request_from_config(
     // Settings use one speech language for both local and cloud recognition.
     // Omitting Auto lets the provider detect it; a stale nested value must not
     // silently override the visible setting.
-    let language = config
-        .get("language")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|language| !language.is_empty() && *language != "auto")
+    let language = crate::config::explicit_language(config)
+        .map(crate::speech_language::cloud_language)
+        .filter(|language| *language != "auto")
         .map(str::to_string);
 
     Ok(crate::cloud_stt::CloudSttRequest {
@@ -2585,7 +2583,20 @@ mod cloud_stt_request_tests {
     #[test]
     fn cloud_request_uses_the_visible_speech_language_and_shares_audio() {
         let audio = Arc::new(vec![0.0; 160]);
-        for (language, expected) in [("ru", Some("ru")), ("en", Some("en")), ("auto", None)] {
+        for (language, expected) in [
+            ("ru", Some("ru")),
+            ("en", Some("en")),
+            ("auto", None),
+            (" ar-EG ", Some("ar")),
+            ("apc", Some("ar")),
+            ("afb", Some("ar")),
+            ("kmr", Some("ku")),
+            ("ckb", Some("ku")),
+            ("sr-Latn", Some("sr")),
+            ("ja-Hira", Some("ja")),
+            ("zh-Hant", Some("zh")),
+            ("yue", Some("yue")),
+        ] {
             let mut config = cloud_config();
             config["language"] = json!(language);
             let request = cloud_stt_request_from_config(&config, &audio, |slot| {

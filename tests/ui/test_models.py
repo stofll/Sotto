@@ -128,6 +128,35 @@ def test_tinyasr_search_prioritizes_codes_and_ignores_download_metadata(app, pag
     expect(menu.get_by_role("option")).to_contain_text("Arabic")
 
 
+def test_tinyasr_disk_warning_waits_for_download_and_supports_keyboard(app, page):
+    models, revisions = catalog()
+    ui = app(config={"language": "ru", "ui_language": "ru"}, models=models)
+    ui.nav("models")
+    card = page.get_by_test_id("tinyasr-packs")
+    download = card.get_by_role("button", name="Скачать")
+    ui.queue("download_model", {"hold": True})
+    download.click()
+    rows = assessments(models, revisions)
+    for row in rows:
+        row["download"] = {
+            "required_bytes": 1024**3,
+            "available_bytes": 0,
+            "insufficient": True,
+        }
+    ui.queue("model_assessments", {"result": rows})
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    expect(
+        page.get_by_test_id("model-base").get_by_text("Не хватает места")
+    ).to_be_visible()
+    expect(download).to_be_disabled()
+    ui.settle("download_model", result=None)
+    warning = card.get_by_role("button", name="Не хватает места")
+    expect(warning).to_be_visible()
+    card.get_by_role("button", name="Языковой пакет").press("Tab")
+    expect(warning).to_be_focused()
+    expect(page.get_by_role("tooltip")).to_contain_text("свободно 0 ГБ")
+
+
 def test_tinyasr_download_activates_only_the_chosen_pack(app, page):
     models, _ = catalog()
     ui = app(config={"language": "ru", "ui_language": "ru"}, models=models)

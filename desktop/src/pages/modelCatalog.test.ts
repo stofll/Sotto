@@ -90,6 +90,19 @@ describe("model catalog filtering", () => {
 });
 
 describe("catalog language list", () => {
+  it("groups TinyASR variants only outside the pack's own speech picker", () => {
+    const arabic = model({ id: "tinyasr-ar", engine: "tinyasr", languages: ["ar", "ar-EG", "apc", "afb"] });
+    const kurdish = model({ id: "tinyasr-ku", engine: "tinyasr", languages: ["kmr", "ckb"] });
+    const whisper = model({ id: "small", languages: ["ar", "zh", "yue"] });
+    const catalog = [arabic, kurdish, whisper, model({ id: "tinyasr-zh", engine: "tinyasr", languages: ["zh", "zh-Hant"] })];
+    expect(catalogLanguages(catalog).map(item => item.code).sort()).toEqual(["ar", "ku", "yue", "zh"]);
+    expect(speechLanguages(undefined, catalog)).toEqual(catalogLanguages(catalog));
+    expect(speechLanguages(arabic, catalog).map(item => item.code).sort()).toEqual(["afb", "apc", "ar", "ar-EG"]);
+    expect(filterModels(catalog, { ...ALL, language: "ar" })).toEqual([arabic, whisper]);
+    expect(filterModels(catalog, { ...ALL, language: "ku" })).toEqual([kurdish]);
+    expect(supportsLanguage(kurdish, "ku")).toBe(false);
+  });
+
   it("offers every language the catalogue can transcribe, by name", () => {
     // Japanese comes first in catalog order and second alphabetically: this way
     // the test sees the sorting itself rather than a coincidence of orders.

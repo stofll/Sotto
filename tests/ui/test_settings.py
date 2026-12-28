@@ -385,6 +385,32 @@ def test_speech_language_labels_follow_the_interface_locale(app, page):
     expect(picker).to_contain_text("Auto")
 
 
+@pytest.mark.parametrize("mode,code", [("cloud", "AR"), ("local", "AR-EG")])
+def test_tinyasr_dialect_is_preserved_when_using_cloud(app, page, mode, code):
+    ui = app(
+        config={
+            "model": "tinyasr-ar",
+            "language": "ar-EG",
+            "ai_processing": {"pipeline_mode": mode},
+        },
+        models=[
+            {
+                "id": "tinyasr-ar",
+                "label": "TinyASR AR",
+                "engine": "tinyasr",
+                "languages": ["ar", "ar-EG", "apc", "afb"],
+                "downloaded": True,
+                "selected": True,
+            }
+        ],
+    )
+    picker = page.locator(".custom-select--language")
+    expect(picker.get_by_text(code, exact=True)).to_be_visible()
+    picker.get_by_role("button").click()
+    expect(page.get_by_role("option")).to_have_count(2 if mode == "cloud" else 5)
+    assert ui.state()["config"]["language"] == "ar-EG"
+
+
 @pytest.mark.parametrize("pipeline_mode", ["cloud", "local", "hybrid"])
 def test_cloud_language_is_not_corrected_to_the_dormant_local_model(
     app, page, pipeline_mode

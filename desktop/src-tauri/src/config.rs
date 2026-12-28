@@ -116,19 +116,13 @@ pub(crate) fn hotkey_from(config: &Config) -> String {
 /// Return a config view guaranteed to carry an explicit `language` for local
 /// formatting steps, without mutating configs that already specify one.
 pub fn with_effective_language(config: &Value) -> std::borrow::Cow<'_, Value> {
-    if config
-        .get("language")
-        .and_then(Value::as_str)
-        .is_some_and(|value| !value.is_empty() && value.trim() == value)
-    {
+    let language = effective_language(config);
+    if config.get("language").and_then(Value::as_str) == Some(language.as_str()) {
         return std::borrow::Cow::Borrowed(config);
     }
     let mut owned = config.clone();
     if let Some(obj) = owned.as_object_mut() {
-        obj.insert(
-            "language".to_string(),
-            Value::String(effective_language(config)),
-        );
+        obj.insert("language".to_string(), Value::String(language));
     }
     std::borrow::Cow::Owned(owned)
 }
@@ -2156,6 +2150,29 @@ mod tests {
             crate::formatter::format_with_config_value(&resolved, "на площади 47 на 35 мм"),
             "На площади 47 х 35 мм."
         );
+    }
+
+    #[test]
+    #[cfg(sotto_sherpa)]
+    fn tinyasr_language_follows_the_picker_without_changing_the_profile() {
+        let mut config = json!({"model":"tinyasr-fr-de", "ui_language":"ru"});
+        assert_eq!(effective_language(&config), "auto");
+        assert_eq!(with_effective_language(&config)["language"], "auto");
+        config["ui_language"] = json!("de");
+        assert_eq!(effective_language(&config), "de");
+        config["model"] = json!("tinyasr-ko");
+        assert_eq!(effective_language(&config), "ko");
+        assert!(config.get("language").is_none());
+    }
+
+    #[test]
+    fn cloud_formatting_uses_the_base_language_of_a_tinyasr_variant() {
+        let mut config = json!({"model":"tinyasr-zh", "language":"zh-Hant"});
+        assert_eq!(effective_language(&config), "zh-Hant");
+        config["ai_processing"] = json!({"pipeline_mode":"cloud"});
+        assert_eq!(with_effective_language(&config)["language"], "zh");
+        assert_eq!(effective_language(&config), "zh");
+        assert_eq!(config["language"], "zh-Hant");
     }
 
     #[test]

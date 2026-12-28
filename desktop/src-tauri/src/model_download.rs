@@ -867,10 +867,22 @@ async fn reuse_standalone_file(dir: &Path, shared: &Path, file: &DownloadSpec) -
     {
         return None;
     }
-    let copy = tempfile::NamedTempFile::new_in(shared).ok()?;
+    // The shared lock serializes writers. A crash must leave only a recognized
+    // .part file, and a bad standalone source must not cost a resumable download.
+    let destination = shared.join(&file.file_name);
+    if part_path_for(&destination).exists() {
+        verify_file(&original, file).await.ok()?;
+        discard_partial(shared, file);
+    }
+    let copy = tempfile::Builder::new()
+        .prefix(&file.file_name)
+        .rand_bytes(0)
+        .suffix(".part")
+        .tempfile_in(shared)
+        .ok()?;
     tokio::fs::copy(original, copy.path()).await.ok()?;
     verify_file(copy.path(), file).await.ok()?;
-    copy.persist_noclobber(shared.join(&file.file_name)).ok()?;
+    copy.persist_noclobber(destination).ok()?;
     Some(())
 }
 
@@ -2177,9 +2189,14 @@ mod tests {
         std::fs::write(original.join(&spec.file_name), b"bad").unwrap();
         assert!(block_on(reuse_standalone_file(dir.path(), &shared, &spec)).is_none());
         assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+        let interrupted = part_path_for(&shared.join(&spec.file_name));
+        std::fs::write(&interrupted, b"l").unwrap();
+        assert!(block_on(reuse_standalone_file(dir.path(), &shared, &spec)).is_none());
+        assert_eq!(std::fs::read(&interrupted).unwrap(), b"l");
         std::fs::write(original.join(&spec.file_name), b"lid").unwrap();
         block_on(reuse_standalone_file(dir.path(), &shared, &spec)).unwrap();
         assert_eq!(std::fs::read(shared.join(&spec.file_name)).unwrap(), b"lid");
+        assert!(!interrupted.exists());
     }
 
     #[test]

@@ -179,6 +179,16 @@ export function ModelsPage({ models, config, onConfigChanged, onRefreshModels }:
   );
 }
 
+function DownloadSpaceWarning({ assessment }: { assessment: ModelAssessment }) {
+  return (
+    <Hint asChild text={downloadSpaceText(assessment)}>
+      <button type="button" className="model-meter" data-warning="true" aria-label={t("Не хватает места")} onClick={(event) => event.stopPropagation()}>
+        {t("Не хватает места")}<Icon name="info" size={11}/>
+      </button>
+    </Hint>
+  );
+}
+
 function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onDownload, onDelete }: {
   packs: ModelInfo[];
   model: ModelInfo;
@@ -198,7 +208,7 @@ function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onD
     meta: [pack.label.replace(/^TinyASR /, ""), pack.downloaded ? t("Скачан") : pack.size].join(" · "),
   }));
   const installed = model.downloaded;
-  const insufficient = !installed && assessment?.download?.insufficient;
+  const insufficient = !installed && !busy && assessment?.download?.insufficient;
   const state = installed ? (active ? "model-card2--active" : "model-card2--installed") : "";
   return (
     <article data-testid="tinyasr-packs" className={`model-card2 model-packs ${state}`}>
@@ -219,7 +229,7 @@ function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onD
         {installed && active ? (
           <span className="model-packs__active"><Icon name="check" size={14}/>{model.loaded ? t("В памяти") : t("Выбран")}</span>
         ) : insufficient ? (
-          <Hint text={downloadSpaceText(assessment)}><span className="model-meter" data-warning="true">{t("Не хватает места")}</span></Hint>
+          <DownloadSpaceWarning assessment={assessment}/>
         ) : (
           <button type="button" className="btn btn--primary" disabled={busy} onClick={installed ? onUse : onDownload}>
             {busy ? <span className="mini-spinner"/> : <Icon name={installed ? "check" : "download"} size={14}/>}
@@ -403,9 +413,7 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
             the single action means spending a row on the obvious. */}
         {!installed && (
           <span className="model-card2__actions">
-            {insufficient ? <Hint asChild text={downloadSpaceText(assessment)}><button type="button" className="model-meter" data-warning="true" aria-label={t("Не хватает места")} onClick={(event) => event.stopPropagation()}>
-              {t("Не хватает места")}<Icon name="info" size={11}/>
-            </button></Hint> : <Hint text={t("Скачать модель")}>
+            {insufficient ? <DownloadSpaceWarning assessment={assessment}/> : <Hint text={t("Скачать модель")}>
               <button
                 className="btn btn--primary btn--icon btn--sm"
                 type="button"
