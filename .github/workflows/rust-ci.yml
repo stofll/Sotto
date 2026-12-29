@@ -566,9 +566,13 @@ jobs:
           bun test --timeout 30000 ./scripts/check-docs.test.mjs ./scripts/check-pr-paths.test.mjs
           bun scripts/check-docs.mjs
 
-      - name: Release version regression tests
+      - name: Release and packaging regression tests
         if: needs.changes.outputs.app != 'false'
-        run: bun test --parallel=4 --timeout 30000 ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs
+        run: >-
+          bun test --parallel=4 --timeout 30000
+          ./scripts/release-version.test.mjs ./scripts/check-release-changes.test.mjs
+          ./scripts/check-prepared-release.test.mjs ./scripts/check-merged-pull-request.test.mjs
+          ./scripts/linux-packages.test.mjs
 
       - name: CPU baseline regression tests
         if: needs.changes.outputs.app != 'false'
