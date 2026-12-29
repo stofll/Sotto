@@ -27,6 +27,7 @@
 .model-name strong { font: 600 1rem/1.25 var(--font-body); letter-spacing: -0.02em; }
 .model-name span { font-size: 0.6875rem; color: var(--text-muted); }
 .model-size { flex: none; font-size: 0.75rem; font-weight: 500; color: var(--text-secondary); }
+.model-pack-note { font-size: 0.8125rem; color: var(--text-secondary); }
 .model-tags { margin-top: auto; display: flex; flex-wrap: wrap; gap: 6px; }
 .model-empty { padding: 32px 0; font-size: 0.8125rem; color: var(--text-secondary); }
 .tag { padding: 3px 8px; border-radius: 4px; background: var(--surface-raised); font-size: 0.6875rem; color: var(--text-secondary); }

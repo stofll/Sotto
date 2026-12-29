@@ -163,6 +163,7 @@ export const en: Dictionary = {
     empty: 'No models match these filters.',
     streaming: 'streaming',
     punctuation: 'punctuation',
+    packNote: '{count} separate language packs. Size shown for the first download, including shared files.',
     note: 'Whisper sizes are approximate. Details:',
     providers: {
       title: 'Engines and providers',
