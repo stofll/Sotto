@@ -52,9 +52,10 @@ Automated releases use `vX.Y.Z` (stable) or `vX.Y.Z-beta.N` (beta, marked as Git
 
 ### Telemetry ingest token
 
-Release builds embed the public PostHog ingest key at compile time (`option_env!`). Without it, the build succeeds silently and sends nothing.
+Release builds embed the public PostHog ingest key at compile time (`option_env!`). A binary built without it sends nothing.
 
-- **CI (`release.yml`):** secret `SOTTO_POSTHOG_API_KEY` (no build-time guard — if the dashboard goes quiet after a release, check the secret first).
+- **CI:** `release.yml` passes the `SOTTO_POSTHOG_API_KEY` secret to Windows, macOS and the reusable Linux workflow. Windows and macOS have no build-time guard.
+- **Linux:** release and manual package builds require the token and check the compiled binary before uploading the `.deb` and AppImage. PR builds omit the token. Package smoke tests disable telemetry in their temporary profiles.
 - **Local (`scripts/build-installer.sh`):** reads `~/.tauri/sotto-posthog.key` (override with `SOTTO_POSTHOG_KEY_PATH` or `SOTTO_POSTHOG_API_KEY`), refuses to build if missing, and checks the built binary for the ingest host. Pass `SOTTO_ALLOW_NO_TELEMETRY=1` to waive both.
 
 Never use a personal or administrative PostHog key. See [Telemetry](telemetry.md).

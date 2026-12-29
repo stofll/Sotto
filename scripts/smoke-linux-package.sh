@@ -7,7 +7,12 @@ profile=$(mktemp -d)
 trap 'rm -rf -- "$profile"' EXIT
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
 export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/runtime" SOTTO_DATA_DIR="$profile/sotto"
+export SOTTO_MODELS_DIR="$profile/models" SOTTO_LOG_DIR="$profile/logs"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+# A nonempty config would otherwise mark onboarding complete on first launch.
+mkdir -p "$XDG_CONFIG_HOME/com.sotto.app"
+printf '%s\n' '{"telemetry_enabled":false,"onboarding_completed":false,"onboarding_step":0}' \
+  > "$XDG_CONFIG_HOME/com.sotto.app/config.json"
 
 xvfb-run -a dbus-run-session -- bash -eu -c '
   "$1" > "$HOME/startup.log" 2>&1 &

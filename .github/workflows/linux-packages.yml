@@ -7,6 +7,10 @@ on:
         description: Resolved release commit
         required: true
         type: string
+    secrets:
+      SOTTO_POSTHOG_API_KEY:
+        description: Public PostHog project ingest token
+        required: true
   workflow_dispatch:
     inputs:
       ref:
@@ -76,12 +80,19 @@ jobs:
           echo "3cb3dd247b6a1de2d0f4b20c6fd4326c9024e894cebc9dc8699758887e566ca7  $file" | sha256sum -c -
           tar -xzf "$file"
           echo "$PWD/${file%.tar.gz}/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: bun install --frozen-lockfile
       - name: Build CPU packages
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          SOTTO_POSTHOG_API_KEY: ${{ github.event_name != 'pull_request' && secrets.SOTTO_POSTHOG_API_KEY || '' }}
         run: |
-          bun install --frozen-lockfile
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && ! "$SOTTO_POSTHOG_API_KEY" =~ ^[^[:space:]]+$ ]]; then
+            echo "::error::Set SOTTO_POSTHOG_API_KEY to the public PostHog project ingest token."
+            exit 1
+          fi
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/build"
           # Native Whisper sources also embed __FILE__ in assertions.
@@ -89,6 +100,11 @@ jobs:
           export CFLAGS="${CFLAGS:-} $prefix_maps"
           export CXXFLAGS="${CXXFLAGS:-} $prefix_maps"
           bun run tauri build --ci --bundles deb,appimage -- --locked
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] && ! LC_ALL=C grep -aqF -- "$SOTTO_POSTHOG_API_KEY" src-tauri/target/release/Sotto; then
+            echo "::error::The Linux binary is missing the PostHog ingest token."
+            exit 1
+          fi
+          unset SOTTO_POSTHOG_API_KEY
           python3 ../scripts/check-build-paths.py src-tauri/target/release/Sotto
           python3 ../scripts/check-build-paths.py src-tauri/target/release/libsotto-gigaam-runtime.so
           # A direct tag build can bypass the preparation workflow's Rust CI.
@@ -119,6 +135,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
+          sparse-checkout: scripts/check-linux-native-libs.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # Older tags may launch with telemetry enabled. Keep the test profile with the workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          sparse-checkout: scripts/smoke-linux-package.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sotto-linux-x86_64
@@ -135,7 +162,7 @@ jobs:
           binary=$(dpkg-query -L "$package" | sed -n '/^\/usr\/bin\/[^/]*$/p')
           test -x "$binary"
           bash scripts/check-linux-native-libs.sh /usr
-          bash scripts/smoke-linux-package.sh "$binary"
+          bash workflow/scripts/smoke-linux-package.sh "$binary"
           sudo apt-get remove -y "$package"
           test ! -e "$binary"
           test ! -e /usr/lib/sotto/libsotto-gigaam-runtime.so
@@ -150,4 +177,4 @@ jobs:
           chmod +x "${images[0]}"
           "${images[0]}" --appimage-extract >/dev/null
           bash scripts/check-linux-native-libs.sh "$PWD/squashfs-root/usr"
-          APPIMAGE_EXTRACT_AND_RUN=1 bash scripts/smoke-linux-package.sh "${images[0]}"
+          APPIMAGE_EXTRACT_AND_RUN=1 bash workflow/scripts/smoke-linux-package.sh "${images[0]}"
