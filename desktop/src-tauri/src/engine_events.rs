@@ -400,6 +400,7 @@ impl Dispatcher {
             // counted the pre-cleanup draft.
             let length = paste.text.chars().count();
             let mut replaced = false;
+            let mut restore_pending = false;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::clipboard::deliver(
                     app.clone(),
@@ -407,6 +408,7 @@ impl Dispatcher {
                     delivery,
                     history_id.is_some(),
                     &mut replaced,
+                    &mut restore_pending,
                 )
             }))
             .unwrap_or_else(|_| {
@@ -471,6 +473,8 @@ impl Dispatcher {
                     let emergency_copy = history_unsaved && replaced;
                     let message = if emergency_copy {
                         crate::ui_text::t("Не удалось сохранить диктовку. Текст мог остаться в буфере обмена. Проверьте активное окно и откройте Sotto.")
+                    } else if restore_pending {
+                        e
                     } else if delivery.preserve_clipboard && !replaced {
                         // Before dispatch, clipboard preparation and permission errors are localized.
                         let action = recovery.unwrap_or_else(|| {

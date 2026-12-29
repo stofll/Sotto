@@ -216,6 +216,7 @@ pub fn deliver(
     options: DeliveryOptions,
     history_saved: bool,
     replaced: &mut bool,
+    restore_pending: &mut bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if options.auto_paste && options.grant != crate::linux_input::paste_grant() {
@@ -254,10 +255,16 @@ pub fn deliver(
         );
         return Err(error);
     }
-    let result = crate::clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
-        *replaced = true;
-        send_paste(&app, &text, options)
-    });
+    let result = crate::clipboard_preserve::paste_preserving(
+        &app,
+        &text,
+        history_saved,
+        restore_pending,
+        || {
+            *replaced = true;
+            send_paste(&app, &text, options)
+        },
+    );
     // The paste may not have run at all; see the copy-only branch.
     #[cfg(windows)]
     crate::windows_util::clear_captured_hwnd();
@@ -556,6 +563,9 @@ fn paste_text(app: AppHandle, text: String, options: DeliveryOptions) -> Result<
     return send_paste(&app, &text, options);
     #[cfg(not(target_os = "linux"))]
     send_paste(&app, &text, options).map_err(|error| {
+        if error == crate::ui_text::t("Выберите поле для ввода текста.") {
+            return error;
+        }
         log::warn!("paste dispatch failed: {error}");
         crate::ui_text::t("Текст скопирован. Проверьте активное окно перед ручной вставкой.")
     })

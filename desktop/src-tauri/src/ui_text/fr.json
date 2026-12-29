@@ -40,6 +40,7 @@
   "Скопируйте диктовку из истории.": "Copiez la dictée depuis l’historique.",
   "Не удалось скопировать текст в буфер обмена.": "Impossible de copier le texte dans le presse-papiers.",
   "Текст скопирован. Проверьте активное окно перед ручной вставкой.": "Texte copié. Vérifiez la fenêtre active avant de coller manuellement.",
+  "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку.": "Impossible de restaurer le presse-papiers précédent pour l’instant. Patientez un instant avant de copier la dictée.",
   "Не удалось вставить текст в активное окно.": "Impossible de coller le texte dans la fenêtre active.",
   "Текст скопирован. Нажмите ⌘V для вставки. Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Le texte a été copié. Appuyez sur ⌘V pour le coller. Pour activer le collage automatique, autorisez Sotto dans les réglages d’accessibilité de macOS.",
   "Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Pour activer le collage automatique, autorisez Sotto dans les réglages d’accessibilité de macOS.",

@@ -40,6 +40,7 @@
   "Скопируйте диктовку из истории.": "Copia el dictado del historial.",
   "Не удалось скопировать текст в буфер обмена.": "No se pudo copiar el texto al portapapeles.",
   "Текст скопирован. Проверьте активное окно перед ручной вставкой.": "Texto copiado. Comprueba la ventana activa antes de pegarlo manualmente.",
+  "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку.": "Aún no se pudo restaurar el portapapeles anterior. Espere un momento antes de copiar el dictado.",
   "Не удалось вставить текст в активное окно.": "No se pudo pegar el texto en la ventana activa.",
   "Текст скопирован. Нажмите ⌘V для вставки. Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Texto copiado. Pulse ⌘V para pegarlo. Para activar el pegado automático, conceda acceso a Sotto en los ajustes de accesibilidad de macOS.",
   "Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Para activar el pegado automático, conceda acceso a Sotto en los ajustes de accesibilidad de macOS.",

@@ -788,6 +788,7 @@ impl Engine {
             .blocking_send(EngineEvent::InferenceStarted { session_id });
         let started = std::time::Instant::now();
         let audio_seconds = samples as f64 / 16000.0;
+        let silent_pcm = silent_pcm(&request.audio);
         let model_id = Some(request.model.clone());
         let outcome = if job.cancelled() {
             Err("cloud transcribe cancelled before request".to_string())
@@ -813,7 +814,7 @@ impl Engine {
             cloud_stt: Some(cloud.route),
             inference_time_ms: started.elapsed().as_millis() as u64,
             audio_seconds,
-            silent_pcm: false,
+            silent_pcm,
             speech_seconds: speech_timing.resolve(),
         });
         complete_inference(session_id, result, &self.events, reply);

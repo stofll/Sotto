@@ -682,13 +682,18 @@ async fn transcribe_file_inner(
             crate::build_cloud_stt_request(&request_app, &request_audio)
         })
         .await
-        .map_err(|error| format!("cloud STT request: {error}"))
-        .and_then(|result| result)
         .map_err(|error| {
             FileFailure::new(
                 crate::telemetry::FailureStage::Queue,
-                crate::telemetry::FailureReason::CloudConfiguration,
-                error,
+                crate::telemetry::FailureReason::EngineError,
+                format!("cloud STT request: {error}"),
+            )
+        })?
+        .map_err(|error| {
+            FileFailure::new(
+                crate::telemetry::FailureStage::Queue,
+                error.reason,
+                error.message,
             )
         })?;
         crate::whisper::EngineCommand::TranscribeCloud {

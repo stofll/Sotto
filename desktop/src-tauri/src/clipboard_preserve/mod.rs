@@ -151,10 +151,14 @@ impl BeginError {
 
     fn write(error: String, retry: Option<u64>) -> Self {
         log::warn!("clipboard preparation failed: {error}");
-        Self {
-            message: crate::ui_text::t("Не удалось вставить текст в активное окно."),
-            retry,
-        }
+        let message = if retry.is_some() {
+            crate::ui_text::t(
+                "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку.",
+            )
+        } else {
+            crate::ui_text::t("Не удалось вставить текст в активное окно.")
+        };
+        Self { message, retry }
     }
 }
 
@@ -307,6 +311,7 @@ pub fn paste_preserving(
     app: &AppHandle,
     text: &str,
     restore_after_failure: bool,
+    restore_pending: &mut bool,
     paste: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let store = native::Clipboard::new(app);
@@ -315,6 +320,7 @@ pub fn paste_preserving(
         Ok(generation) => generation,
         Err(BeginError { message, retry }) => {
             if let Some(generation) = retry {
+                *restore_pending = true;
                 schedule_restore(app, generation, 1);
             }
             return Err(message);
@@ -779,5 +785,18 @@ mod tests {
         let second = state.begin(&clipboard, "вторая").unwrap();
         assert_eq!(state.restore(second, &clipboard), Restore::Restored);
         assert_eq!(clipboard.contents().as_deref(), Some("мой текст"));
+    }
+
+    #[test]
+    fn pending_restore_uses_a_distinct_warning_message() {
+        let plain = BeginError::write("write failed".into(), None);
+        let pending = BeginError::write("restore failed".into(), Some(1));
+        assert_ne!(plain.message, pending.message);
+        assert_eq!(
+            pending.message,
+            crate::ui_text::t(
+                "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку."
+            )
+        );
     }
 }

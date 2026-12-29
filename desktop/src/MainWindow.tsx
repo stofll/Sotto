@@ -661,7 +661,7 @@ export function MainWindow() {
             {([["delivery", deliveryNotice, setDeliveryNotice], ["session", sessionError?.message, setSessionError]] as const).map(([key, notice, dismiss]) => notice && (
               <Card key={key} pad="rows" className="window-banner window-banner--stacked">
                 <div role="alert" className="window-banner__copy">{notice}</div>
-                {key === "session" && sessionError?.history_id != null && (
+                {key === "session" && sessionError?.history_id != null && !onboardingActive && (
                   <div className="window-banner__actions">
                     <button className="btn btn--primary" type="button" onClick={() => {
                       if (sessionError.history_id != null) openHistory(sessionError.history_id);

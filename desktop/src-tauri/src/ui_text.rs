@@ -208,6 +208,9 @@ fn en(key: &str) -> Option<&'static str> {
         "Скопируйте диктовку из истории." => "Copy the dictation from History.",
         "Не удалось скопировать текст в буфер обмена." => "Couldn’t copy the text to the clipboard.",
         "Текст скопирован. Проверьте активное окно перед ручной вставкой." => "Text copied. Check the active window before pasting manually.",
+        "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку." => {
+            "Could not restore the previous clipboard yet. Wait a moment before copying the dictation."
+        }
         "Не удалось вставить текст в активное окно." => {
             "Could not paste into the active window."
         }

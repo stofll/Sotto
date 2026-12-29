@@ -40,6 +40,7 @@
   "Скопируйте диктовку из истории.": "Copia il dettato dalla cronologia.",
   "Не удалось скопировать текст в буфер обмена.": "Impossibile copiare il testo negli appunti.",
   "Текст скопирован. Проверьте активное окно перед ручной вставкой.": "Testo copiato. Controlla la finestra attiva prima di incollare manualmente.",
+  "Не удалось восстановить прежний буфер обмена. Подождите немного, прежде чем копировать диктовку.": "Impossibile ripristinare gli appunti precedenti al momento. Attendi un istante prima di copiare la dettatura.",
   "Не удалось вставить текст в активное окно.": "Impossibile incollare il testo nella finestra attiva.",
   "Текст скопирован. Нажмите ⌘V для вставки. Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Testo copiato. Premi ⌘V per incollarlo. Per incollarlo automaticamente, autorizza Sotto nelle impostazioni di Accessibilità di macOS.",
   "Для автоматической вставки разрешите Sotto доступ в настройках универсального доступа macOS.": "Per incollare automaticamente, autorizza Sotto nelle impostazioni di Accessibilità di macOS.",

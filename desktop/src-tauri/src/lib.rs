@@ -1230,16 +1230,19 @@ pub(crate) fn build_dictation_command(
         return Ok(None);
     }
     let request = request.map_err(|error| {
-        log::error!("session {session_id}: cloud STT setup failed: {error}");
+        log::error!(
+            "session {session_id}: cloud STT setup failed: {}",
+            error.message
+        );
         app.state::<telemetry::Telemetry>()
             .record_failed_with_context(
                 telemetry::Source::Microphone,
                 &pipeline_mode,
                 telemetry::FailureStage::Queue,
-                telemetry::FailureReason::CloudConfiguration,
+                error.reason,
                 telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
             );
-        error
+        error.message
     })?;
     Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
         session_id,
@@ -2508,11 +2511,33 @@ pub(crate) fn ai_processing_config(config: &crate::config::Config) -> Result<&Va
 /// Build a `CloudSttRequest` from the on-disk config + secret
 /// store. Returns `Err(msg)` if any required field is missing —
 /// the dispatcher surfaces the error in the existing toast.
+#[derive(Debug)]
+pub(crate) struct CloudRequestError {
+    pub reason: telemetry::FailureReason,
+    pub message: String,
+}
+
+impl CloudRequestError {
+    fn config(message: impl Into<String>) -> Self {
+        Self {
+            reason: telemetry::FailureReason::CloudConfiguration,
+            message: message.into(),
+        }
+    }
+
+    fn technical(message: impl Into<String>) -> Self {
+        Self {
+            reason: telemetry::FailureReason::EngineError,
+            message: message.into(),
+        }
+    }
+}
+
 pub(crate) fn build_cloud_stt_request(
     app: &AppHandle,
     audio: &Arc<Vec<f32>>,
-) -> Result<crate::cloud_stt::CloudSttRequest, String> {
-    let config = crate::config::Config::load(app)?;
+) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
+    let config = crate::config::Config::load(app).map_err(CloudRequestError::technical)?;
     cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key)
 }
 
@@ -2520,10 +2545,10 @@ fn cloud_stt_request_from_config(
     config: &Value,
     audio: &Arc<Vec<f32>>,
     load_key: impl FnOnce(&str) -> Result<Option<String>, String>,
-) -> Result<crate::cloud_stt::CloudSttRequest, String> {
+) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
     let ai = config
         .get("ai_processing")
-        .ok_or_else(|| "missing ai_processing config".to_string())?;
+        .ok_or_else(|| CloudRequestError::config("missing ai_processing config"))?;
     let provider = ai
         .get("provider")
         .and_then(serde_json::Value::as_str)
@@ -2533,22 +2558,34 @@ fn cloud_stt_request_from_config(
         ai.get("base_url").and_then(serde_json::Value::as_str),
     );
     if base_url.is_empty() {
-        return Err("cloud STT requires 'base_url' in ai_processing".to_string());
+        return Err(CloudRequestError::config(
+            "cloud STT requires 'base_url' in ai_processing",
+        ));
     }
     let model = ai
         .get("stt_model")
         .or_else(|| ai.get("model"))
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "cloud STT requires 'stt_model' (or 'model') in ai_processing".to_string())?
+        .ok_or_else(|| {
+            CloudRequestError::config(
+                "cloud STT requires 'stt_model' (or 'model') in ai_processing",
+            )
+        })?
         .to_string();
     let api_key_ref = ai
         .get("api_key_ref")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "cloud STT requires 'api_key_ref' in ai_processing".to_string())?;
-    let api_key = load_key(api_key_ref)
-        .map_err(|error| format!("cloud STT api_key for '{api_key_ref}': {error}"))?
         .ok_or_else(|| {
-            format!("cloud STT api_key for '{api_key_ref}' is empty (save it in API Keys)")
+            CloudRequestError::config("cloud STT requires 'api_key_ref' in ai_processing")
+        })?;
+    let api_key = load_key(api_key_ref)
+        .map_err(|error| {
+            CloudRequestError::technical(format!("cloud STT api_key for '{api_key_ref}': {error}"))
+        })?
+        .ok_or_else(|| {
+            CloudRequestError::config(format!(
+                "cloud STT api_key for '{api_key_ref}' is empty (save it in API Keys)"
+            ))
         })?;
     let timeout_seconds = ai
         .get("cloud_stt_timeout_seconds")
@@ -2632,12 +2669,20 @@ mod cloud_stt_request_tests {
         let audio = Arc::new(Vec::new());
         let error =
             cloud_stt_request_from_config(&cloud_config(), &audio, |_| Ok(None)).unwrap_err();
-        assert!(error.contains("save it in API Keys"));
+        assert!(matches!(
+            error.reason,
+            crate::telemetry::FailureReason::CloudConfiguration
+        ));
+        assert!(error.message.contains("save it in API Keys"));
         let error = cloud_stt_request_from_config(&cloud_config(), &audio, |_| {
             Err("synthetic key-store failure".into())
         })
         .unwrap_err();
-        assert!(error.contains("synthetic key-store failure"));
+        assert!(matches!(
+            error.reason,
+            crate::telemetry::FailureReason::EngineError
+        ));
+        assert!(error.message.contains("synthetic key-store failure"));
     }
 }
 
