@@ -12,7 +12,7 @@ if(MSVC AND NOT BUILD_SHARED_LIBS)
     add_custom_target(sotto-check-turbo
         COMMAND sotto-turbo-test
         COMMAND "${CMAKE_COMMAND}" -E env GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1
-            "$<TARGET_FILE:sotto-turbo-test>"
+            "$<TARGET_FILE:sotto-turbo-test>" --expect-split
         DEPENDS sotto-turbo-test VERBATIM)
 endif()
 if(SOTTO_TURBO_VK MATCHES "^(PACKED|MIXED)$")
