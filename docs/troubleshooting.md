@@ -13,7 +13,7 @@ Ad-hoc / unsigned builds are identified by code hash, so an update looks like a 
 1. Confirm OS permissions and check that no other app owns the hotkey.
 2. Run **Help → Diagnostics → Test paste** and focus a text field during the 3-second countdown to isolate paste delivery from recording/STT.
 3. On Windows, Sotto skips paste/Enter when no editable control has focus or a menu is active, and requires target window focus before pasting. On macOS, Sotto sends the physical `V` key for `Cmd+V` so Cyrillic layouts work without switching.
-4. If paste fails, the text stays on the clipboard (or in **History** when **Keep clipboard unchanged** is on; if both delivery and history save fail, open Settings and expand **Unsaved dictation**).
+4. If paste fails, check the active field before trying again. With **Keep clipboard unchanged** on, select **Open in history** in the Sotto notice to find the saved dictation. If Sotto could not read the clipboard, it skipped the paste and left the clipboard untouched. Use or save the previous clipboard contents before copying the dictation manually. If both delivery and saving failed, open Settings and expand **Unsaved dictation**.
 5. Sotto resamples any supported microphone rate (including 44.1/48 kHz) to 16 kHz; unsupported sample formats return a start error instead of recording silence.
 
 ## The first dictation after a pause is slower, or recording feels delayed

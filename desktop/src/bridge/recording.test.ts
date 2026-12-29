@@ -7,6 +7,7 @@
 // claiming work that finished long ago.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PasteFailure } from "./types";
 import type { RecordingState } from "./recording";
 
 type Handler = (payload: unknown) => void;
@@ -59,7 +60,7 @@ describe("recording bridge session routing", () => {
   it.each([
     ["whisper-cancelled", 8, "idle"],
     ["whisper-empty", 8, "idle"],
-    ["paste-failed", { session_id: 8, message: "paste failed" }, "error"],
+    ["paste-failed", { session_id: 8, message: "paste failed", history_id: 42 } satisfies PasteFailure, "error"],
   ] as const)("settles the active session after %s", async (event, payload, expected) => {
     const states = await subscribe();
     emit("recording-started", 8);

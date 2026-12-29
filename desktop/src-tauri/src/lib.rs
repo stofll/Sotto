@@ -1112,14 +1112,23 @@ pub(crate) fn refuse_dictation_start(
 /// Not [`abandon_dictation`]: nothing was recording, so there is no FSM to
 /// reset and no stop cue to play. Shared only so the two callers cannot label
 /// the same failure differently.
-pub(crate) fn record_recorder_start_failure(app: &AppHandle) {
+pub(crate) fn record_recorder_start_failure(app: &AppHandle, stage: audio::StartStage) {
+    use audio::StartStage;
+    use telemetry::FailureReason;
+    let reason = match stage {
+        StartStage::Start => FailureReason::RecorderStart,
+        StartStage::Selection => FailureReason::InputSelection,
+        StartStage::Config => FailureReason::InputConfig,
+        StartStage::Build => FailureReason::StreamBuild,
+        StartStage::Play => FailureReason::StreamPlay,
+    };
     let config = crate::config::Config::load(app).ok();
     app.state::<telemetry::Telemetry>()
         .record_failed_with_context(
             telemetry::Source::Microphone,
             &telemetry_pipeline_mode(config.as_ref()),
             telemetry::FailureStage::Capture,
-            telemetry::FailureReason::RecorderStart,
+            reason,
             telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
 }
@@ -1222,16 +1231,19 @@ pub(crate) fn build_dictation_command(
         return Ok(None);
     }
     let request = request.map_err(|error| {
-        log::error!("session {session_id}: cloud STT setup failed: {error}");
+        log::error!(
+            "session {session_id}: cloud STT setup failed: {}",
+            error.message
+        );
         app.state::<telemetry::Telemetry>()
             .record_failed_with_context(
                 telemetry::Source::Microphone,
                 &pipeline_mode,
                 telemetry::FailureStage::Queue,
-                telemetry::FailureReason::CloudConfiguration,
+                error.reason,
                 telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
             );
-        error
+        error.message
     })?;
     Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
         session_id,
@@ -2039,7 +2051,7 @@ pub(crate) enum Completion {
     /// The engine returned nothing — silence or too short a recording. It
     /// differs from `Failed` only in wording: both branches end the cycle
     /// without text.
-    Empty,
+    Empty(telemetry::FailureReason),
     /// There is text; post-processing comes next.
     Transcribed(crate::whisper::InferenceResult),
 }
@@ -2059,7 +2071,9 @@ pub(crate) fn classify_completion(
         // `trim` rather than `is_empty`: on silence whisper returns a space or a
         // newline, and treating such an answer as "non-empty" led to inserting
         // nothing with a cheerful «Текст готов».
-        Ok(inference) if inference.text.trim().is_empty() => Completion::Empty,
+        Ok(inference) if inference.text.trim().is_empty() => {
+            Completion::Empty(telemetry::FailureReason::empty(&inference))
+        }
         Ok(inference) => Completion::Transcribed(inference),
     }
 }
@@ -2079,7 +2093,7 @@ pub(crate) enum DictationDelivery {
     /// The user cancelled a live dictation. Nothing is inserted.
     Cancelled,
     /// Silence. The overlay shows an empty result, not a paste.
-    Empty,
+    Empty(telemetry::FailureReason),
     /// The engine failed. The message goes to the overlay as is.
     Failed(String),
     /// There is text. Post-processing still re-checks cancellation before paste.
@@ -2134,10 +2148,10 @@ pub(crate) fn dictation_delivery(
     }
     match classify_completion(cancelled, result) {
         Completion::Cancelled => DictationDelivery::Cancelled,
-        Completion::Empty => DictationDelivery::Empty,
+        Completion::Empty(reason) => DictationDelivery::Empty(reason),
         Completion::Failed(message) => DictationDelivery::Failed(message),
         Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
-            DictationDelivery::Empty
+            DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
         }
         Completion::Transcribed(inference) => DictationDelivery::Ready(inference),
     }
@@ -2497,11 +2511,33 @@ pub(crate) fn ai_processing_config(config: &crate::config::Config) -> Result<&Va
 /// Build a `CloudSttRequest` from the on-disk config + secret
 /// store. Returns `Err(msg)` if any required field is missing —
 /// the dispatcher surfaces the error in the existing toast.
+#[derive(Debug)]
+pub(crate) struct CloudRequestError {
+    pub reason: telemetry::FailureReason,
+    pub message: String,
+}
+
+impl CloudRequestError {
+    fn config(message: impl Into<String>) -> Self {
+        Self {
+            reason: telemetry::FailureReason::CloudConfiguration,
+            message: message.into(),
+        }
+    }
+
+    fn technical(message: impl Into<String>) -> Self {
+        Self {
+            reason: telemetry::FailureReason::EngineError,
+            message: message.into(),
+        }
+    }
+}
+
 pub(crate) fn build_cloud_stt_request(
     app: &AppHandle,
     audio: &Arc<Vec<f32>>,
-) -> Result<crate::cloud_stt::CloudSttRequest, String> {
-    let config = crate::config::Config::load(app)?;
+) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
+    let config = crate::config::Config::load(app).map_err(CloudRequestError::technical)?;
     cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key)
 }
 
@@ -2509,10 +2545,10 @@ fn cloud_stt_request_from_config(
     config: &Value,
     audio: &Arc<Vec<f32>>,
     load_key: impl FnOnce(&str) -> Result<Option<String>, String>,
-) -> Result<crate::cloud_stt::CloudSttRequest, String> {
+) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
     let ai = config
         .get("ai_processing")
-        .ok_or_else(|| "missing ai_processing config".to_string())?;
+        .ok_or_else(|| CloudRequestError::config("missing ai_processing config"))?;
     let provider = ai
         .get("provider")
         .and_then(serde_json::Value::as_str)
@@ -2522,22 +2558,34 @@ fn cloud_stt_request_from_config(
         ai.get("base_url").and_then(serde_json::Value::as_str),
     );
     if base_url.is_empty() {
-        return Err("cloud STT requires 'base_url' in ai_processing".to_string());
+        return Err(CloudRequestError::config(
+            "cloud STT requires 'base_url' in ai_processing",
+        ));
     }
     let model = ai
         .get("stt_model")
         .or_else(|| ai.get("model"))
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "cloud STT requires 'stt_model' (or 'model') in ai_processing".to_string())?
+        .ok_or_else(|| {
+            CloudRequestError::config(
+                "cloud STT requires 'stt_model' (or 'model') in ai_processing",
+            )
+        })?
         .to_string();
     let api_key_ref = ai
         .get("api_key_ref")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "cloud STT requires 'api_key_ref' in ai_processing".to_string())?;
-    let api_key = load_key(api_key_ref)
-        .map_err(|error| format!("cloud STT api_key for '{api_key_ref}': {error}"))?
         .ok_or_else(|| {
-            format!("cloud STT api_key for '{api_key_ref}' is empty (save it in API Keys)")
+            CloudRequestError::config("cloud STT requires 'api_key_ref' in ai_processing")
+        })?;
+    let api_key = load_key(api_key_ref)
+        .map_err(|error| {
+            CloudRequestError::technical(format!("cloud STT api_key for '{api_key_ref}': {error}"))
+        })?
+        .ok_or_else(|| {
+            CloudRequestError::config(format!(
+                "cloud STT api_key for '{api_key_ref}' is empty (save it in API Keys)"
+            ))
         })?;
     let timeout_seconds = ai
         .get("cloud_stt_timeout_seconds")
@@ -2632,12 +2680,20 @@ mod cloud_stt_request_tests {
         let audio = Arc::new(Vec::new());
         let error =
             cloud_stt_request_from_config(&cloud_config(), &audio, |_| Ok(None)).unwrap_err();
-        assert!(error.contains("save it in API Keys"));
+        assert!(matches!(
+            error.reason,
+            crate::telemetry::FailureReason::CloudConfiguration
+        ));
+        assert!(error.message.contains("save it in API Keys"));
         let error = cloud_stt_request_from_config(&cloud_config(), &audio, |_| {
             Err("synthetic key-store failure".into())
         })
         .unwrap_err();
-        assert!(error.contains("synthetic key-store failure"));
+        assert!(matches!(
+            error.reason,
+            crate::telemetry::FailureReason::EngineError
+        ));
+        assert!(error.message.contains("synthetic key-store failure"));
     }
 }
 
@@ -2722,7 +2778,7 @@ mod completion_tests {
             assert!(
                 matches!(
                     classify_completion(false, Ok(inference(blank))),
-                    Completion::Empty
+                    Completion::Empty(_)
                 ),
                 "not classified as empty: {blank:?}"
             );
@@ -2782,7 +2838,13 @@ mod completion_tests {
             let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
             // Without the Sherpa catalogue this ID can name a local Whisper file.
             if cfg!(sotto_sherpa) {
-                assert!(matches!(delivery, DictationDelivery::Empty), "{noise:?}");
+                assert!(
+                    matches!(
+                        delivery,
+                        DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
+                    ),
+                    "{noise:?}"
+                );
             } else {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
@@ -2868,10 +2930,20 @@ mod completion_tests {
     }
 
     #[test]
+    fn empty_result_with_detected_speech_is_distinct_from_unknown_silence() {
+        let mut result = inference("");
+        result.speech_seconds = Some(0.7);
+        assert!(matches!(
+            dictation_delivery(false, true, false, Ok(result)),
+            DictationDelivery::Empty(telemetry::FailureReason::EmptyWithSpeech)
+        ));
+    }
+
+    #[test]
     fn silence_on_a_live_dictation_stays_empty() {
         assert!(matches!(
             dictation_delivery(false, true, false, Ok(inference(" \n"))),
-            DictationDelivery::Empty
+            DictationDelivery::Empty(telemetry::FailureReason::EmptyTranscript)
         ));
     }
 

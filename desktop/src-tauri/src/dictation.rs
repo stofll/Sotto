@@ -105,7 +105,8 @@ pub(crate) fn start_with_config(
         }
         let queued_ms = requested.elapsed().as_millis();
         let restore = crate::begin_capture_restore(&state, session_id, config.as_value());
-        let result = native_call(|| state.recorder.start_selected(selected.as_deref()));
+        let mut stage = crate::audio::StartStage::Start;
+        let result = native_call(|| state.recorder.start_tracked(selected.as_deref(), &mut stage));
         match result {
             Ok(()) => {
                 let ready_ms = requested.elapsed().as_millis();
@@ -124,7 +125,7 @@ pub(crate) fn start_with_config(
                 // A panic may leave a partially opened stream. Teardown stays
                 // on this same worker, before the reservation is released.
                 let _ = native_call(|| state.recorder.stop());
-                crate::record_recorder_start_failure(&app);
+                crate::record_recorder_start_failure(&app, stage);
                 report_failure(&app, &state, session_id, &error, true);
             }
         }

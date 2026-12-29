@@ -22,6 +22,34 @@ ENTRIES = [
 ]
 
 
+@pytest.mark.parametrize(
+    "locale,theme,action,details",
+    [
+        ("ru", "dark", "Открыть в истории", "Скрыть детали"),
+        ("en", "light", "Open in history", "Hide details"),
+    ],
+)
+def test_paste_failure_opens_only_the_saved_entry(
+    app, page, locale, theme, action, details
+):
+    ui = app(history=ENTRIES, config={"ui_language": locale, "theme": theme})
+    message = "Synthetic clipboard warning"
+    notice = page.locator(".window-banner").filter(has_text=message)
+    button = notice.get_by_role("button", name=action, exact=True)
+    ui.emit("paste-failed", {"session_id": 8, "message": message, "history_id": None})
+    expect(notice).to_be_visible()
+    expect(button).to_have_count(0)
+    ui.emit("paste-failed", {"session_id": 9, "message": message, "history_id": 1})
+    button.focus()
+    expect(button).to_be_focused()
+    button.press("Enter")
+    expect(notice).to_be_hidden()
+    for entry_id, count in [(1, 1), (2, 0)]:
+        entry = page.get_by_test_id(f"history-entry-{entry_id}")
+        expect(entry).to_be_visible()
+        expect(entry.get_by_role("button", name=details)).to_have_count(count)
+
+
 def test_empty_history(app, page):
     ui = app()
     ui.nav("history")

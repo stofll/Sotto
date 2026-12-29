@@ -216,6 +216,7 @@ pub fn deliver(
     options: DeliveryOptions,
     history_saved: bool,
     replaced: &mut bool,
+    restore_pending: &mut bool,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if options.auto_paste && options.grant != crate::linux_input::paste_grant() {
@@ -254,18 +255,16 @@ pub fn deliver(
         );
         return Err(error);
     }
-    let result = crate::clipboard_preserve::paste_preserving(&app, &text, history_saved, || {
-        *replaced = true;
-        send_paste(&app, &text, options).map_err(|error| {
-            if history_saved {
-                // The old clipboard comes back after this, so the text is
-                // not left there to paste by hand.
-                format!("{error}; the text is saved in the history")
-            } else {
-                error
-            }
-        })
-    });
+    let result = crate::clipboard_preserve::paste_preserving(
+        &app,
+        &text,
+        history_saved,
+        restore_pending,
+        || {
+            *replaced = true;
+            send_paste(&app, &text, options)
+        },
+    );
     // The paste may not have run at all; see the copy-only branch.
     #[cfg(windows)]
     crate::windows_util::clear_captured_hwnd();
@@ -330,9 +329,10 @@ pub fn copy_to_clipboard<R: Runtime>(app: &AppHandle<R>, text: &str) -> Result<(
     let text = windows_clipboard_text(text).into_owned();
     #[cfg(not(windows))]
     let text = text.to_owned();
-    app.clipboard()
-        .write_text(text)
-        .map_err(|e| format!("clipboard write failed: {e}"))
+    app.clipboard().write_text(text).map_err(|e| {
+        log::warn!("clipboard write failed: {e}");
+        crate::ui_text::t("Не удалось скопировать текст в буфер обмена.")
+    })
 }
 
 /// Paste Strategy 1 — enigo SendInput. NON-WINDOWS ONLY; Windows uses
@@ -562,8 +562,13 @@ fn paste_text(app: AppHandle, text: String, options: DeliveryOptions) -> Result<
     #[cfg(target_os = "linux")]
     return send_paste(&app, &text, options);
     #[cfg(not(target_os = "linux"))]
-    send_paste(&app, &text, options)
-        .map_err(|error| format!("{error}; the text is on the clipboard"))
+    send_paste(&app, &text, options).map_err(|error| {
+        if error == crate::ui_text::t("Выберите поле для ввода текста.") {
+            return error;
+        }
+        log::warn!("paste dispatch failed: {error}");
+        crate::ui_text::t("Текст скопирован. Проверьте активное окно перед ручной вставкой.")
+    })
 }
 
 // arboard can wait indefinitely for a foreign selection. Only a read may
