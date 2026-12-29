@@ -70,8 +70,7 @@ struct vk_pipeline_struct {
     bool nv_flash_only = false;]=] source "${source}")
         string(REPLACE [=[    if (device->coopmat2) {
         // spec constants and tile sizes for non-quant]=]
-            [=[    if (device->coopmat2 && device->coopmat_support && device->coopmat_acc_f16_support &&
-        std::string(device->properties.deviceName.data()) == "NVIDIA GeForce RTX 4070") {
+            [=[    if (device->coopmat2 && device->coopmat_support && device->fp16 && device->coopmat_acc_f16_support) {
         device->nv_flash_only = true;
         device->coopmat2 = false;
         GGML_LOG_INFO("ggml_vulkan: NV flash with KHR GEMM\n");

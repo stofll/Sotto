@@ -12,6 +12,14 @@ const check = (root) => spawnSync(process.execPath, [checker, root], { encoding:
 // The flags cmake-rs passes for the Visual Studio generator: cc's, without /O.
 const stripped = '-nologo -MD -Brepro -W0';
 
+test('Turbo Vulkan selection is independent of GPU marketing names', () => {
+  for (const path of ['../desktop/src-tauri/native/whisper/turbo-vulkan.hpp', './whisper-vulkan.cmake']) {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /\b(?:ggml_backend_dev_description|deviceName)\b/,
+      `${path} must select optimizations by backend capabilities`);
+  }
+});
+
 test('CMake replaces stale native flags and the checker rejects incompatible artifacts', () => {
   const root = mkdtempSync(join(tmpdir(), 'sotto-baseline-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
