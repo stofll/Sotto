@@ -4,6 +4,17 @@ if(NOT SOTTO_TURBO_VK MATCHES "^(SPLIT|PACKED|MIXED)$")
 endif()
 configure_file("${CMAKE_CURRENT_LIST_DIR}/../desktop/src-tauri/native/whisper/turbo-vulkan.hpp"
     "${CMAKE_CURRENT_BINARY_DIR}/turbo-vulkan.hpp" COPYONLY)
+if(MSVC AND NOT BUILD_SHARED_LIBS)
+    add_executable(sotto-turbo-test EXCLUDE_FROM_ALL
+        "${CMAKE_CURRENT_LIST_DIR}/../desktop/src-tauri/native/whisper/check-turbo.cpp")
+    target_include_directories(sotto-turbo-test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${dir}/../include")
+    target_link_libraries(sotto-turbo-test PRIVATE ggml ggml-vulkan)
+    add_custom_target(sotto-check-turbo
+        COMMAND sotto-turbo-test
+        COMMAND "${CMAKE_COMMAND}" -E env GGML_VK_DISABLE_COOPMAT=1 GGML_VK_DISABLE_COOPMAT2=1
+            "$<TARGET_FILE:sotto-turbo-test>"
+        DEPENDS sotto-turbo-test VERBATIM)
+endif()
 if(SOTTO_TURBO_VK MATCHES "^(PACKED|MIXED)$")
     string(PREPEND source "#define SOTTO_PACKED_ENCODER 1\n")
 endif()

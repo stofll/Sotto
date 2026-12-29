@@ -1,5 +1,4 @@
 // Included by the pinned whisper.cpp after the context and state declarations.
-// Keep the device check narrow until other Vulkan drivers have been validated.
 #include <memory>
 
 static bool sotto_turbo_device(const whisper_context & ctx, ggml_backend_dev_t device) {
@@ -10,8 +9,10 @@ static bool sotto_turbo_device(const whisper_context & ctx, ggml_backend_dev_t d
         h.n_audio_state != 1280 || h.n_text_layer != 4 || h.n_mels != 128) {
         return false;
     }
-    return device && std::strncmp(ggml_backend_dev_name(device), "Vulkan", 6) == 0 &&
-           std::strcmp(ggml_backend_dev_description(device), "NVIDIA GeForce RTX 4070") == 0;
+    // Split attention uses ordinary Vulkan ops. Check packed attention on the actual graph below.
+    const auto reg = device ? ggml_backend_dev_backend_reg(device) : nullptr;
+    return reg && ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU &&
+           std::strcmp(ggml_backend_reg_name(reg), "Vulkan") == 0;
 }
 
 // Feed the pinned Vulkan transfer buffer directly. Its lifetime ends with model loading.
@@ -90,6 +91,8 @@ static ggml_tensor * sotto_turbo_attention(
         auto * logits = ggml_mul_mat(ctx, part(k), part(q));
         auto * probs = ggml_soft_max_ext(ctx, logits, nullptr, scale, 0.0f);
         auto * out = ggml_mul_mat(ctx, part(v), probs);
+        // Without cooperative matrices, FP16 accumulation drifts over 1500 frames.
+        ggml_mul_mat_set_prec(out, GGML_PREC_F32);
         all = all ? ggml_concat(ctx, all, out, 2) : out;
     }
     return ggml_cont_2d(ctx, ggml_permute(ctx, all, 0, 2, 1, 3), width * heads, frames);
