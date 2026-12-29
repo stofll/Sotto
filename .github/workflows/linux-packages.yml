@@ -7,6 +7,10 @@ on:
         description: Resolved release commit
         required: true
         type: string
+    secrets:
+      SOTTO_POSTHOG_API_KEY:
+        description: Public PostHog project ingest token
+        required: true
   workflow_dispatch:
     inputs:
       ref:
@@ -76,12 +80,19 @@ jobs:
           echo "3cb3dd247b6a1de2d0f4b20c6fd4326c9024e894cebc9dc8699758887e566ca7  $file" | sha256sum -c -
           tar -xzf "$file"
           echo "$PWD/${file%.tar.gz}/bin" >> "$GITHUB_PATH"
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: bun install --frozen-lockfile
       - name: Build CPU packages
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          SOTTO_POSTHOG_API_KEY: ${{ github.event_name != 'pull_request' && secrets.SOTTO_POSTHOG_API_KEY || '' }}
         run: |
-          bun install --frozen-lockfile
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && ! "$SOTTO_POSTHOG_API_KEY" =~ ^[^[:space:]]+$ ]]; then
+            echo "::error::Set SOTTO_POSTHOG_API_KEY to the public PostHog project ingest token."
+            exit 1
+          fi
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/build"
           # Native Whisper sources also embed __FILE__ in assertions.
@@ -89,6 +100,11 @@ jobs:
           export CFLAGS="${CFLAGS:-} $prefix_maps"
           export CXXFLAGS="${CXXFLAGS:-} $prefix_maps"
           bun run tauri build --ci --bundles deb,appimage -- --locked
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] && ! LC_ALL=C grep -aqF -- "$SOTTO_POSTHOG_API_KEY" src-tauri/target/release/Sotto; then
+            echo "::error::The Linux binary is missing the PostHog ingest token."
+            exit 1
+          fi
+          unset SOTTO_POSTHOG_API_KEY
           python3 ../scripts/check-build-paths.py src-tauri/target/release/Sotto
           python3 ../scripts/check-build-paths.py src-tauri/target/release/libsotto-gigaam-runtime.so
           # A direct tag build can bypass the preparation workflow's Rust CI.

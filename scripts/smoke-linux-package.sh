@@ -7,7 +7,11 @@ profile=$(mktemp -d)
 trap 'rm -rf -- "$profile"' EXIT
 export HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data"
 export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/runtime" SOTTO_DATA_DIR="$profile/sotto"
+export SOTTO_MODELS_DIR="$profile/models" SOTTO_LOG_DIR="$profile/logs"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+# Package checks must not register as real installations in PostHog.
+mkdir -p "$XDG_CONFIG_HOME/com.sotto.app"
+printf '%s\n' '{"telemetry_enabled":false}' > "$XDG_CONFIG_HOME/com.sotto.app/config.json"
 
 xvfb-run -a dbus-run-session -- bash -eu -c '
   "$1" > "$HOME/startup.log" 2>&1 &

@@ -81,6 +81,8 @@ jobs:
     uses: ./.github/workflows/linux-packages.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}
+    secrets:
+      SOTTO_POSTHOG_API_KEY: ${{ secrets.SOTTO_POSTHOG_API_KEY }}
 
   browser-ui:
     needs: resolve
