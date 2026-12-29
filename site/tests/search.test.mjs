@@ -105,6 +105,12 @@ for (const [locale, t] of Object.entries({ en, ru })) {
     for (const model of models) {
       const line = summary.split('\n').find((line) => line.startsWith(`- ${model.name} (${model.engine}):`));
       assert.ok(line?.includes(model.size), `${model.name}: summary size differs from the catalog`);
+      if (model.packCount) {
+        const note = t.models.packNote.replace('{count}', String(model.packCount));
+        const card = html.split(`<strong>${model.name}</strong>`)[1]?.split('</li>')[0];
+        assert.ok(card?.includes(note), `${model.name}: missing pack details on the card`);
+        assert.ok(line.includes(note), `${model.name}: missing pack details in the summary`);
+      }
     }
     assert.ok(summary.includes(`- Models: ${models.length}`) || summary.includes(`Во встроенном каталоге: ${models.length}`));
   });

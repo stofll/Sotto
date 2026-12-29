@@ -138,6 +138,7 @@ export interface Dictionary {
     empty: string;
     streaming: string;
     punctuation: string;
+    packNote: string;
     note: string;
     providers: {
       title: string;

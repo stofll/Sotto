@@ -40,7 +40,7 @@ test('Bundle models match the native catalog: names, sizes, languages and stream
       languages: list === null ? null : codes(list),
     };
   });
-  const bundles = models.filter((model) => model.engine !== 'whisper.cpp');
+  const bundles = models.filter((model) => model.engine.startsWith('sherpa-onnx'));
   assert.deepEqual(bundles.map((model) => model.name).sort(), entries.map((entry) => entry.label).sort());
   for (const entry of entries) {
     const model = bundles.find((item) => item.name === entry.label);
@@ -66,6 +66,28 @@ test('CJK streaming search includes Nemotron, consistent with its native languag
   const nemotron = matching.find((model) => model.name === 'Nemotron 3.5');
   assert.ok(nemotron, 'CJK + streaming must not hide Nemotron');
   for (const language of cjkLanguages) assert.ok(nemotron.languages.includes(language));
+});
+
+test('TinyASR card shows separate packs and their first-download sizes', () => {
+  const card = models.find((model) => model.engine === 'tinyasr');
+  assert.ok(card, 'Missing TinyASR card');
+  const shared = native.split('pub const TINYASR_SHARED:')[1]?.split('\n];')[0];
+  assert.ok(shared, 'Native TinyASR shared files are missing');
+  const bytes = (value) => Number(value.replaceAll('_', ''));
+  const detectors = [...shared.matchAll(/expected_bytes: ([\d_]+)/g)];
+  assert.equal(detectors.length, 2, 'Expected both VAD and language detection files');
+  const sharedBytes = detectors.reduce((sum, [, size]) => sum + bytes(size), 0);
+
+  const packs = native.split('tinyasr_pack!(').slice(1);
+  assert.ok(packs.length > 0, 'Native TinyASR packs are missing');
+  assert.equal(card.packCount, packs.length);
+  const sizes = packs.map((pack) => {
+    // The model byte count follows the display label in tinyasr_pack!.
+    const weight = pack.split(')')[0].match(/\],\s*"[^"]*",\s*([\d_]+),/)?.[1];
+    assert.ok(weight, 'Missing TinyASR model bytes');
+    return Math.round((bytes(weight) + sharedBytes) / 1e6);
+  });
+  assert.equal(card.size, `${Math.min(...sizes)}–${Math.max(...sizes)} MB`);
 });
 
 test('Multilingual GigaAM cards do not promise punctuation', () => {

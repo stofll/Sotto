@@ -1305,6 +1305,7 @@ fn stt_engine_wire(mode: &'static str, model: Option<&str>) -> &'static str {
     }
     match model.and_then(crate::model::catalog_model) {
         Some(model) if model.engine.is_sherpa() => "sherpa",
+        Some(model) if model.engine == crate::model::ModelEngine::TinyAsr => "tinyasr",
         Some(model) if model.engine == crate::model::ModelEngine::Whisper => "whisper",
         _ => "other",
     }
@@ -2118,7 +2119,7 @@ mod tests {
             })
             .chain(crate::model::BUNDLE_MODEL_MANIFEST.iter().map(|model| {
                 let engine = if model.engine == crate::model::ModelEngine::TinyAsr {
-                    "other"
+                    "tinyasr"
                 } else {
                     "sherpa"
                 };
