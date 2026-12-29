@@ -68,6 +68,7 @@ export const models: Model[] = [
   { name: 'Qwen3 ASR 0.6B', engine: 'sherpa-onnx · Qwen3 ASR', languages: ['ru', 'en', 'zh', 'ja', 'ko', '+'], groups: ['ru', 'en', 'cjk'], size: '941 MB', punctuation: true },
   multilingualWhisper('Whisper large-v3', '≈3.1 GB'),
   multilingualWhisper('Whisper turbo', '≈874 MB'),
+  { name: 'TinyASR', engine: 'tinyasr', languages: ['ru', 'en', 'zh', 'ja', 'ko', '+'], groups: ['ru', 'en', 'cjk'], size: '36–46 MB' },
   { name: 'Omnilingual 300M', engine: 'sherpa-onnx · Omnilingual CTC', languages: ['1600+'], groups: ['ru', 'en', 'cjk'], size: '348 MB' },
   { name: 'Zipformer', engine: 'sherpa-onnx · transducer', languages: ['ru'], groups: ['ru'], size: '70 MB' },
   { name: 'Zipformer small', engine: 'sherpa-onnx · transducer', languages: ['ru'], groups: ['ru'], size: '27 MB', streaming: true },
@@ -90,5 +91,5 @@ export const models: Model[] = [
 export const llmProviders = ['OpenAI', 'Anthropic', 'Gemini', 'Ollama', 'LM Studio'];
 
 /** Local recognition runtimes, as `engine` names them in the catalog above. */
-export const engines = ['whisper.cpp', 'sherpa-onnx'];
+export const engines = ['whisper.cpp', 'sherpa-onnx', 'tinyasr'];
 

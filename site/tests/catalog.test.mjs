@@ -40,7 +40,7 @@ test('Bundle models match the native catalog: names, sizes, languages and stream
       languages: list === null ? null : codes(list),
     };
   });
-  const bundles = models.filter((model) => model.engine !== 'whisper.cpp');
+  const bundles = models.filter((model) => model.engine.startsWith('sherpa-onnx'));
   assert.deepEqual(bundles.map((model) => model.name).sort(), entries.map((entry) => entry.label).sort());
   for (const entry of entries) {
     const model = bundles.find((item) => item.name === entry.label);
@@ -66,6 +66,14 @@ test('CJK streaming search includes Nemotron, consistent with its native languag
   const nemotron = matching.find((model) => model.name === 'Nemotron 3.5');
   assert.ok(nemotron, 'CJK + streaming must not hide Nemotron');
   for (const language of cjkLanguages) assert.ok(nemotron.languages.includes(language));
+});
+
+test('TinyASR card summarizes the native pack sizes', () => {
+  const sizes = [...native.matchAll(/tinyasr_pack!\([\s\S]*?"(\d+) MB"/g)].map(([, mb]) => Number(mb));
+  assert.ok(sizes.length > 0, 'Native TinyASR packs are missing');
+  const card = models.find((model) => model.engine === 'tinyasr');
+  assert.ok(card, 'Missing TinyASR card');
+  assert.equal(card.size, `${Math.min(...sizes)}–${Math.max(...sizes)} MB`);
 });
 
 test('Multilingual GigaAM cards do not promise punctuation', () => {

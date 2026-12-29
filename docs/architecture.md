@@ -10,7 +10,7 @@ global hotkey → audio capture → local STT → optional text formatting → p
 
 File transcription uses the same speech pipeline without touching the focused window or adding the result to history. Cancellation is available from file decoding through optional LLM processing, and leaving the file panel cancels its active session.
 
-Decoding checks cancellation between packets; an in-progress blocking file read or codec call must finish before the engine claim is released. Speech recognition checks cancellation between Whisper encoder windows/decoder steps, streaming decode steps, and offline Sherpa fragments. Once recognition finishes, other dictations can use the engine independently.
+Decoding checks cancellation between packets; an in-progress blocking file read or codec call must finish before the engine claim is released. Speech recognition checks cancellation between Whisper encoder windows/decoder steps, streaming decode steps, offline Sherpa fragments, and TinyASR segments. Once recognition finishes, other dictations can use the engine independently.
 
 Local model files are stored in the application cache; see [Models](models.md) for the engine split and platform constraints.
 
