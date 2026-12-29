@@ -1,6 +1,38 @@
 // Exercise the private encoder implementation in the standalone test only.
 #include "sotto-whisper.cpp"
 #include "ggml-vulkan.h"
+#include <numeric>
+
+// Check every head at a few query positions against all 1500 source frames.
+static bool check_attention(const whisper_hparams & h, const std::vector<float> & queries,
+                            const std::vector<float> & keys, const std::vector<float> & values,
+                            const std::vector<float> & output) {
+    const int width = h.n_audio_state / h.n_audio_head;
+    for (int frame : {0, h.n_audio_ctx / 2, h.n_audio_ctx - 1}) {
+        for (int head = 0; head < h.n_audio_head; ++head) {
+            const int dst = frame * h.n_audio_state + head * width;
+            const auto * q = queries.data() + dst;
+            std::vector<double> sum(width);
+            double total = 0;
+            for (int i = 0; i < h.n_audio_ctx; ++i) {
+                const int src = i * h.n_audio_state + head * width;
+                const double dot = std::inner_product(q, q + width, keys.data() + src, 0.0);
+                const double weight = std::exp(dot / std::sqrt(width));
+                total += weight;
+                for (int d = 0; d < width; ++d) sum[d] += weight * values[src + d];
+            }
+            for (int d = 0; d < width; ++d) {
+                const double expected = sum[d] / total;
+                if (!(std::abs(output[dst + d] - expected) < 0.01)) {
+                    std::fprintf(stderr, "frame %d head %d channel %d: expected %f, got %f\n",
+                                 frame, head, d, expected, output[dst + d]);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
 
 int main(int argc, char ** argv) {
     const bool require_split = argc == 2 && std::strcmp(argv[1], "--expect-split") == 0;
@@ -56,21 +88,32 @@ int main(int argc, char ** argv) {
     ggml_build_forward_expand(graph, output);
     auto alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
     if (!alloc || !ggml_gallocr_alloc_graph(alloc, graph)) return 6;
+    const size_t count = ggml_nelements(v);
+    std::vector<float> q_data(count), k_data(count), v_data(count, 1.0f), result(count);
+    auto run = [&]() {
+        ggml_backend_tensor_set(queries, q_data.data(), 0, ggml_nbytes(queries));
+        ggml_backend_tensor_set(keys, k_data.data(), 0, ggml_nbytes(keys));
+        ggml_backend_tensor_set(v, v_data.data(), 0, ggml_nbytes(v));
+        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) return false;
+        ggml_backend_tensor_get(output, result.data(), 0, ggml_nbytes(output));
+        return true;
+    };
     // Uniform attention over 1500 unit values must still produce one.
-    std::vector<float> values(ggml_nelements(v), 0.0f);
-    ggml_backend_tensor_set(queries, values.data(), 0, ggml_nbytes(queries));
-    ggml_backend_tensor_set(keys, values.data(), 0, ggml_nbytes(keys));
-    std::fill(values.begin(), values.end(), 1.0f);
-    ggml_backend_tensor_set(v, values.data(), 0, ggml_nbytes(v));
-    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) return 7;
-    ggml_backend_tensor_get(output, values.data(), 0, ggml_nbytes(output));
-    ggml_gallocr_free(alloc);
-    ggml_free(ctx);
-    ggml_backend_free(backend);
-    for (float value : values) {
+    if (!run()) return 7;
+    for (float value : result) {
         if (!(std::abs(value - 1.0f) < 0.01f)) {
             std::fprintf(stderr, "%s attention: expected 1, got %f\n", state.sotto_packed ? "packed" : "split", value);
             return 8;
         }
     }
+
+    // Distinct, reproducible inputs exactly representable in FP16.
+    std::minstd_rand rng(42);
+    auto sample = [&]() { return (int(rng() % 33) - 16) / 8.0f; };
+    for (auto * data : {&q_data, &k_data, &v_data}) std::generate(data->begin(), data->end(), sample);
+    if (!run()) return 7;
+    ggml_gallocr_free(alloc);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    if (!check_attention(h, q_data, k_data, v_data, result)) return 9;
 }
