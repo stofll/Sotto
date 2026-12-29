@@ -25,6 +25,27 @@ fn method_versions(method: &str) -> Option<(&str, &str)> {
         .split_once("-sherpa-")
 }
 
+const TINYASR_METHOD: &str = concat!("sotto-stt-v2-tinyasr-", env!("SOTTO_TINYASR_VERSION"));
+
+pub fn benchmark_method(model_id: &str) -> &'static str {
+    if model::model_engine(model_id) == Ok(model::ModelEngine::TinyAsr) {
+        TINYASR_METHOD
+    } else {
+        method()
+    }
+}
+
+fn matches_engine(recorded: &str, engine: model::ModelEngine) -> bool {
+    match engine {
+        model::ModelEngine::TinyAsr => recorded == TINYASR_METHOD,
+        _ => compatible_method(
+            recorded,
+            engine == model::ModelEngine::Whisper,
+            engine_versions(),
+        ),
+    }
+}
+
 fn compatible_method(recorded: &str, whisper_model: bool, current: (&str, &str)) -> bool {
     let Some((whisper, sherpa)) = method_versions(recorded) else {
         return false;
@@ -66,7 +87,7 @@ impl Profile {
             model_id: model_id.to_owned(),
             revision: revision(model_id),
             hardware: hardware_profile::fingerprint().to_owned(),
-            method: method().to_owned(),
+            method: benchmark_method(model_id).to_owned(),
             compute: compute.to_owned(),
         }
     }
@@ -128,18 +149,19 @@ pub struct DownloadAssessment {
     pub insufficient: bool,
 }
 
-fn download_assessment(id: &str, available_bytes: Option<u64>) -> DownloadAssessment {
+fn download_assessment(
+    id: &str,
+    available_bytes: Option<u64>,
+    root: Option<&std::path::Path>,
+    shared_bytes: u64,
+) -> DownloadAssessment {
     let expected = model::manifest_entry(id)
         .ok()
         .map(|entry| entry.expected_bytes)
         .or_else(|| {
-            model::bundle_manifest_entry(id).ok().map(|entry| {
-                entry
-                    .artifacts
-                    .iter()
-                    .map(|artifact| artifact.expected_bytes)
-                    .sum::<u64>()
-            })
+            model::bundle_manifest_entry(id)
+                .ok()
+                .map(|entry| entry.download_bytes(root, shared_bytes))
         });
     let required_bytes = expected.map(crate::model_download::required_free_space);
     DownloadAssessment {
@@ -229,13 +251,13 @@ fn reference(model_id: &str, language: &str) -> Option<&'static Reference> {
         serde_json::from_str(include_str!("model_reference.json")).unwrap_or_default()
     });
     let revision = revision(model_id);
-    let whisper_model = model::model_engine(model_id).ok() == Some(model::ModelEngine::Whisper);
+    let engine = model::model_engine(model_id).ok()?;
     let measured = |language: &str| {
         references.iter().find(|value| {
             value.model_id == model_id
                 && value.revision == revision
                 && value.compute == CATALOG_COMPUTE
-                && compatible_method(&value.method, whisper_model, engine_versions())
+                && matches_engine(&value.method, engine)
                 && value.language == language
                 && value.rtf.is_finite()
                 && value.rtf > 0.0
@@ -264,9 +286,11 @@ fn catalog_speed(id: &str, language: &str) -> SpeedAssessment {
 
 pub fn assess(models: &[model::ModelInfo], gpu: bool, language: &str) -> Vec<Assessment> {
     let hardware = hardware_profile::snapshot();
-    let disk_available = model::models_dir()
-        .ok()
-        .and_then(|dir| crate::model_download::available_bytes(&dir));
+    let root = model::models_dir().ok();
+    let disk_available = root
+        .as_deref()
+        .and_then(crate::model_download::available_bytes);
+    let shared_bytes = root.as_deref().map_or(0, model::tinyasr_cached_bytes);
 
     models
         .iter()
@@ -276,7 +300,12 @@ pub fn assess(models: &[model::ModelInfo], gpu: bool, language: &str) -> Vec<Ass
                 id: model.id.clone(),
                 compute: compute.to_owned(),
                 speed: catalog_speed(&model.id, language),
-                download: download_assessment(&model.id, disk_available),
+                download: download_assessment(
+                    &model.id,
+                    disk_available,
+                    root.as_deref(),
+                    shared_bytes,
+                ),
                 memory: memory_assessment(
                     model.ram_bytes,
                     hardware.available_bytes,
@@ -322,6 +351,23 @@ mod tests {
     }
 
     #[test]
+    #[cfg(sotto_sherpa)]
+    fn tinyasr_measurements_are_independent_of_sherpa() {
+        let profile = Profile::new("tinyasr-en-ru-uk", "cpu");
+        let version =
+            build_versions::locked_version(include_str!("../Cargo.lock"), "tinyasr").unwrap();
+        assert_eq!(profile.method, format!("sotto-stt-v2-tinyasr-{version}"));
+        assert!(matches_engine(&profile.method, model::ModelEngine::TinyAsr));
+        assert!(!matches_engine(method(), model::ModelEngine::TinyAsr));
+        for language in ["ru", "en", "uk", "auto"] {
+            assert_eq!(
+                reference(&profile.model_id, language).unwrap().language,
+                language
+            );
+        }
+    }
+
+    #[test]
     fn engine_upgrade_invalidates_only_its_references() {
         let historical = "sotto-stt-v2-whisper-0.14.4-sherpa-1.13.7";
         assert!(compatible_method(historical, true, ("0.14.4", "1.13.8")));
@@ -344,11 +390,7 @@ mod tests {
             let Ok(engine) = model::model_engine(&value.model_id) else {
                 continue;
             };
-            if !compatible_method(
-                &value.method,
-                engine == model::ModelEngine::Whisper,
-                engine_versions(),
-            ) {
+            if !matches_engine(&value.method, engine) {
                 assert!(reference(&value.model_id, &value.language).is_none());
             }
         }
@@ -460,6 +502,7 @@ mod tests {
 
     #[test]
     fn download_capacity_distinguishes_full_and_unknown_disk() {
+        let download_assessment = |id, available| download_assessment(id, available, None, 0);
         assert!(download_assessment("tiny", Some(0)).insufficient);
         assert!(!download_assessment("tiny", None).insufficient);
         let required = download_assessment("tiny", None).required_bytes.unwrap();
@@ -476,16 +519,23 @@ mod tests {
         for value in values {
             assert_eq!(value.revision.len(), 64);
             assert!(value.revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
-            let (whisper, sherpa) =
-                method_versions(&value.method).expect("known historical method");
-            assert!(semver::Version::parse(whisper).is_ok());
-            assert!(semver::Version::parse(sherpa).is_ok());
+            if let Some(version) = value.method.strip_prefix("sotto-stt-v2-tinyasr-") {
+                assert!(semver::Version::parse(version).is_ok());
+            } else {
+                let (whisper, sherpa) =
+                    method_versions(&value.method).expect("known historical method");
+                assert!(semver::Version::parse(whisper).is_ok());
+                assert!(semver::Version::parse(sherpa).is_ok());
+            }
             assert!(value.rtf.is_finite() && value.rtf > 0.0);
             assert!(value.audio_seconds.is_finite() && value.audio_seconds > 0.0);
             assert!(value.median_ms.is_finite() && value.median_ms > 0.0);
             assert!((value.rtf - value.median_ms / 1000.0 / value.audio_seconds).abs() < 1e-9);
             assert!(!value.machine.is_empty());
-            assert!(matches!(value.fixture_language.as_str(), "ru" | "en"));
+            assert!(matches!(
+                value.fixture_language.as_str(),
+                "ru" | "en" | "uk"
+            ));
             assert!(seen.insert((value.model_id, value.compute, value.language)));
         }
     }
@@ -511,11 +561,7 @@ mod tests {
                 "{}",
                 value.model_id
             );
-            if compatible_method(
-                &value.method,
-                model::model_engine(&value.model_id).unwrap() == model::ModelEngine::Whisper,
-                engine_versions(),
-            ) {
+            if matches_engine(&value.method, model::model_engine(&value.model_id).unwrap()) {
                 let found = reference(&value.model_id, &value.language).unwrap();
                 assert_eq!(found.model_id, value.model_id);
                 assert_eq!(found.language, value.language);

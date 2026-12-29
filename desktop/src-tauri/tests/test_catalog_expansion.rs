@@ -22,6 +22,7 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
         "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e").await;
     let mut tested = 0;
     for id in [
+        "tinyasr-en-ru-uk",
         "parakeet-ultra",
         "gigaam-v4",
         "gigaam-multilingual",
@@ -59,9 +60,18 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
             let target = models.path().join(entry.directory_name);
             std::fs::create_dir(&target).unwrap();
             for artifact in entry.artifacts {
+                let directory = if entry.engine == model::ModelEngine::TinyAsr
+                    && artifact.role != model::ArtifactRole::Model
+                {
+                    model::TINYASR_SHARED_DIR
+                } else {
+                    id
+                };
+                let dest = models.path().join(directory);
+                std::fs::create_dir_all(&dest).unwrap();
                 std::fs::copy(
-                    source.join(id).join(artifact.file_name),
-                    target.join(artifact.file_name),
+                    source.join(directory).join(artifact.file_name),
+                    dest.join(artifact.file_name),
                 )
                 .unwrap();
             }
@@ -93,6 +103,53 @@ async fn expanded_catalog_recognizes_speech_and_reuses_models_after_cancellation
             .unwrap();
         }
         model::verify_bundle_files(id).unwrap();
+        if id == "tinyasr-en-ru-uk" {
+            let model::ModelLoadSpec::TinyAsr { files } = model::model_load_spec(id, true).unwrap()
+            else {
+                panic!("expected TinyASR");
+            };
+            let (url, digest) = common::UKRAINIAN_SPEECH;
+            let ukrainian = common::speech_sample(&client, url, digest).await;
+            let recognizer = sotto_lib::tinyasr::Recognizer::open(&files).unwrap();
+            assert!(recognizer
+                .transcribe(&english, Some("de"), || false)
+                .is_err());
+            assert!(recognizer.transcribe(&english, None, || true).is_err());
+            assert_eq!(
+                recognizer
+                    .transcribe(&[0.0; 16000], None, || false)
+                    .unwrap(),
+                (String::new(), None)
+            );
+            for (audio, code, word) in [
+                (&poetry, "ru", "лукомор"),
+                (&english, "en", "country"),
+                (&ukrainian, "uk", "країн"),
+            ] {
+                for language in [Some(code), None] {
+                    let (text, detected) =
+                        recognizer.transcribe(audio, language, || false).unwrap();
+                    eprintln!("TinyASR {code} {language:?}: {text}");
+                    assert!(text.to_lowercase().contains(word), "{code}: {text}");
+                    assert_eq!(detected.as_deref(), Some(code));
+                }
+            }
+            // A long pause forces a segment boundary. Both ends must survive.
+            let mut long = english.clone();
+            long.resize(125 * 16_000, 0.0);
+            long.extend_from_slice(&english);
+            let (text, detected) = recognizer.transcribe(&long, None, || false).unwrap();
+            assert_eq!(detected.as_deref(), Some("en"));
+            assert_eq!(
+                text.to_lowercase().matches("americans").count(),
+                2,
+                "{text}"
+            );
+            std::fs::remove_file(files.path(model::ArtifactRole::Vad).unwrap()).unwrap();
+            assert!(!model::recover_bundle_if_needed(id).unwrap());
+            assert!(files.path(model::ArtifactRole::Model).unwrap().exists());
+            continue;
+        }
         if id == "qwen3-asr-0.6b" {
             let vocab = models.path().join(id).join("vocab.json");
             let bytes = std::fs::read(&vocab).unwrap();

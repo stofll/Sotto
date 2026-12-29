@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { CustomSelect, type SelectOption } from "../../components/CustomSelect";
 import { applyLocaleFromConfig, getLocale, isLocale, LOCALE_LABELS, LOCALES, speechLanguage, t, useLocale, type Locale } from "../../i18n";
 import type { ModelInfo } from "../../bridge/types";
-import { fallbackLanguage, speechLanguages } from "../modelCatalog";
+import { catalogLanguage, fallbackLanguage, modelLanguages, speechLanguages } from "../modelCatalog";
 import type { ConfigChanged } from "./controls";
 
 // The UI language. Deliberately separate from LanguagePicker: that one is about
@@ -58,5 +58,6 @@ export function LanguagePicker({ language, model, models, onConfigChanged }: { l
   ];
   const fallback = fallbackLanguage(model, locale) ?? locale;
   const value = correction ?? (language?.trim() || fallback);
-  return <CustomSelect className="custom-select--language" value={value} options={options} searchable inlineMeta onChange={(next) => void onConfigChanged({ language: next })}/>;
+  const selected = modelLanguages(model) ? value : catalogLanguage(value);
+  return <CustomSelect className="custom-select--language" value={selected} options={options} searchable inlineMeta onChange={(next) => void onConfigChanged({ language: next })}/>;
 }

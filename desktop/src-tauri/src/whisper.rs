@@ -313,6 +313,7 @@ pub fn engine_thread_main(
         whisper_state: None,
         whisper_ctx: None,
         sherpa: None,
+        tinyasr: None,
         last_preview: String::new(),
         preview_session: None,
         preview_fed: None,
@@ -494,6 +495,7 @@ struct Engine {
     whisper_ctx: Option<whisper_rs::WhisperContext>,
     /// Sherpa's C recognizer is !Send/!Sync and stays on this engine thread.
     sherpa: Option<crate::sherpa::SherpaRecognizer>,
+    tinyasr: Option<Box<crate::tinyasr::Recognizer>>,
     /// The last hypothesis sent. Chunks arrive several dozen times a second
     /// while the text changes far more rarely: without this memory the overlay
     /// would receive fifty identical events per second.
@@ -640,6 +642,8 @@ impl Engine {
         // dispatcher still gets `InferenceCompleted` and clears the registry.
         let decoded = if job.cancelled() {
             Err("transcribe cancelled before .full()".to_string())
+        } else if let Some(recognizer) = &self.tinyasr {
+            recognizer.transcribe(audio, language, || job.cancelled())
         } else if let Some(recognizer) = self.sherpa.as_mut() {
             decode_sherpa(
                 recognizer,
@@ -828,8 +832,10 @@ impl Engine {
         if self.loaded_spec.is_some() || !current() || !crate::model::is_downloaded(&name) {
             return;
         }
-        let Ok(spec @ crate::model::ModelLoadSpec::Sherpa { .. }) =
-            crate::model::model_load_spec(&name, false)
+        let Ok(
+            spec @ (crate::model::ModelLoadSpec::Sherpa { .. }
+            | crate::model::ModelLoadSpec::TinyAsr { .. }),
+        ) = crate::model::model_load_spec(&name, false)
         else {
             return;
         };
@@ -881,7 +887,7 @@ impl Engine {
         #[cfg(sotto_sherpa)]
         let mut opening = if reason == ModelLoadReason::Startup
             && reason.verifies_on_engine()
-            && matches!(spec, crate::model::ModelLoadSpec::Sherpa { .. })
+            && !matches!(spec, crate::model::ModelLoadSpec::Whisper { .. })
         {
             let result = crate::model_cache::check_open(&name, reason);
             if !crate::model_load_is_current(&self.app, &name, reason, Some(&spec)) {
@@ -967,6 +973,16 @@ impl Engine {
                 log_model_timing("context", reason.label(), started, ctx.is_ok());
                 self.whisper_ctx = Some(ctx?);
             }
+            crate::model::ModelLoadSpec::TinyAsr { files } => {
+                #[cfg(sotto_sherpa)]
+                if opening.is_none() {
+                    *opening = Some(crate::model_cache::check_open(name, reason)?);
+                }
+                if !can_open() {
+                    return Err("capture restore not confirmed".into());
+                }
+                self.tinyasr = Some(Box::new(crate::tinyasr::Recognizer::open(&files)?));
+            }
             crate::model::ModelLoadSpec::Sherpa { engine, files } => {
                 // Restores are queued synchronously at capture start. Hashing
                 // here keeps slow disk I/O ahead of all audio commands without
@@ -1011,11 +1027,12 @@ impl Engine {
     /// use-after-free for the next `state.full()`.
     fn drop_models(&mut self, reason: &'static str) {
         let started = std::time::Instant::now();
-        let had_model = self.whisper_ctx.is_some() || self.sherpa.is_some();
+        let had_model = self.loaded_spec.is_some();
         self.preview_fed = None;
         self.loaded_spec = None;
         self.whisper_state = None;
         self.sherpa = None;
+        self.tinyasr = None;
         self.whisper_ctx = None;
         if had_model {
             log_model_timing("unload", reason, started, true);
@@ -1028,7 +1045,7 @@ impl Engine {
     }
 
     fn release_cloud_model(&mut self) {
-        if self.whisper_ctx.is_none() && self.sherpa.is_none() {
+        if self.loaded_spec.is_none() {
             return;
         }
         let claim = self
@@ -1330,7 +1347,10 @@ pub fn decode_params<'a, 'b>(
     // "auto", roughly doubling their time for a fixed answer.
     match language {
         _ if !multilingual => params.set_language(Some("en")),
-        Some(lang) if !lang.is_empty() && lang != "auto" => params.set_language(Some(lang)),
+        // Older profiles may still carry another decoder's regional tag.
+        Some(lang) if crate::model::WHISPER_LANGUAGES.contains(&lang) => {
+            params.set_language(Some(lang))
+        }
         _ => params.set_language(Some("auto")),
     }
     params.set_n_threads(n_threads);

@@ -14,6 +14,7 @@ const BENCHMARK_SCHEMA: u64 = 2;
 
 fn speech_fixture(language: &str) -> Option<(&'static str, &'static str)> {
     match language {
+        "uk" => Some(common::UKRAINIAN_SPEECH),
         "ru" => Some(("https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16/resolve/4fb5407ff028a69fec516cdf4c10fac9ddea7c16/test_wavs/example.wav", "d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69")),
         "en" => Some(("https://raw.githubusercontent.com/ggml-org/whisper.cpp/a8d002cfd879315632a579e73f0148d06959de36/samples/jfk.wav", "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e")),
         _ => None,
@@ -44,9 +45,9 @@ impl Options {
                 if options.language.is_some() {
                     return Err("Pass --language only once".into());
                 }
-                let language = args.next().ok_or("--language requires ru or en")?;
-                if !matches!(language.as_str(), "ru" | "en") {
-                    return Err("Fixture language must be ru or en".into());
+                let language = args.next().ok_or("--language requires ru, en or uk")?;
+                if speech_fixture(&language).is_none() {
+                    return Err("Fixture language must be ru, en or uk".into());
                 }
                 options.language = Some(language);
             } else if arg == "--output" {
@@ -133,14 +134,15 @@ fn validate_resume(
     values: &[serde_json::Value],
     machine: &str,
     hardware: &str,
-    method: &str,
     code: &serde_json::Value,
 ) -> Result<(), String> {
     for value in values {
         if value["benchmark_schema"] != BENCHMARK_SCHEMA
             || value["machine"] != machine
             || value["hardware"] != hardware
-            || value["method"] != method
+            || value["model_id"]
+                .as_str()
+                .is_none_or(|id| value["method"] != model_performance::benchmark_method(id))
             || value["compute"] != "cpu"
             || value.get("code") != Some(code)
         {
@@ -226,7 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let code = speech_eval::code_revision(&std::env::current_exe()?)?;
     let mut output = read_output(&output_path, options.resume)?;
     let context = model_performance::Profile::new(&options.ids[0], "cpu");
-    validate_resume(&output, &machine, &context.hardware, &context.method, &code)?;
+    validate_resume(&output, &machine, &context.hardware, &code)?;
     eprintln!("{machine}\nResults: {}", output_path.display());
     let client = sotto_lib::http_client::builder()
         .timeout(std::time::Duration::from_secs(600))
@@ -343,6 +345,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (0..count)
                         .map(|i| state.full_get_segment_text(i).map_err(|e| e.to_string()))
                         .collect()
+                })
+            }
+            model::ModelLoadSpec::TinyAsr { files } => {
+                let recognizer = sotto_lib::tinyasr::Recognizer::open(&files)?;
+                Box::new(move |language| {
+                    recognizer
+                        .transcribe(speech, Some(language), || false)
+                        .map(|r| r.0)
                 })
             }
             model::ModelLoadSpec::Sherpa { engine, files } => {
@@ -503,12 +513,10 @@ mod tests {
         });
         let rows = vec![record.clone()];
         let validate = |values: &[serde_json::Value]| {
-            validate_resume(values, "test", &profile.hardware, &profile.method, &code)
+            validate_resume(values, "test", &profile.hardware, &code)
         };
         assert!(validate(&rows).is_ok());
-        assert!(
-            validate_resume(&rows, "other", &profile.hardware, &profile.method, &code).is_err()
-        );
+        assert!(validate_resume(&rows, "other", &profile.hardware, &code).is_err());
         assert!(completed(&rows, &profile, "ru", "auto"));
         assert!(!completed(&rows, &profile, "en", "auto"));
         assert!(!completed(&rows, &profile, "ru", "ru"));

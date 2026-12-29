@@ -49,7 +49,7 @@ Start and stop recording with a hotkey, or hold it for push-to-talk. Send the re
 
 Download a model once and recognize speech on your computer, even without an internet connection. Local dictation is free, with no per-minute limits.
 
-The catalog includes Whisper, GigaAM, Omnilingual, Nemotron, Canary, Moonshine, SenseVoice, Zipformer, and Parakeet. Search by name, filter by language or downloaded models, and compare languages, download size, estimated memory, and speed indicators before choosing.
+The catalog includes Whisper, TinyASR, GigaAM, Omnilingual, Nemotron, Canary, Moonshine, SenseVoice, Zipformer, and Parakeet. Search by name, filter by language or downloaded models, and compare languages, download size, estimated memory, and speed indicators before choosing.
 
 See the [model guide](docs/models.md) for languages and download sizes.
 

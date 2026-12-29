@@ -81,6 +81,7 @@ mod telemetry;
 #[cfg(test)]
 mod test_support;
 mod text_protection;
+pub mod tinyasr;
 mod tray;
 mod ui_text;
 mod updater;
@@ -278,7 +279,7 @@ fn runtime_status(app: &AppHandle, state: &AppState) -> serde_json::Value {
         "active_model": active_runtime.model,
         "active_engine": active_runtime.engine,
         "active_device": active_runtime.device,
-        "cpu_only": loaded_engine.is_some_and(|engine| engine.is_sherpa()),
+        "cpu_only": loaded_engine.is_some_and(|engine| engine != crate::model::ModelEngine::Whisper),
         "recording": state.recorder.is_recording(),
         "state": state_str,
     });
@@ -430,7 +431,7 @@ pub(crate) async fn load_model_into_engine(
         if !crate::model::is_downloaded(&id) {
             return Err(format!("model {id} not downloaded"));
         }
-        if engine.is_sherpa() && !reason.verifies_on_engine() {
+        if engine.is_bundle() && !reason.verifies_on_engine() {
             // Mandatory closed-registry validation before crossing the Sherpa C
             // boundary. A malformed ONNX graph can abort the process via a C++
             // exception rather than return a Rust error.
@@ -487,7 +488,7 @@ pub(crate) fn begin_capture_restore(
 ) -> Option<CaptureRestore> {
     let name = startup_model(config)?;
     if crate::mutex_recover::lock(&state.engine_current_model).is_some()
-        || !crate::model::model_engine(name).ok()?.is_sherpa()
+        || !crate::model::model_engine(name).ok()?.is_bundle()
     {
         return None;
     }
@@ -2213,16 +2214,15 @@ fn telemetry_recording_mode(config: &crate::config::Config) -> crate::telemetry:
 }
 
 /// Cloud mode has no local device, so [`crate::telemetry::compute_wire`]
-/// overrides this; the ONNX bundles run through sherpa, which is CPU-only
-/// whatever the device setting says.
+/// overrides this. Only Whisper respects the GPU setting.
 pub(crate) fn telemetry_compute(
     config: &crate::config::Config,
     model: Option<&str>,
 ) -> crate::telemetry::Compute {
-    let sherpa = model
+    let cpu_only = model
         .and_then(|id| crate::model::model_engine(id).ok())
-        .is_some_and(|engine| engine.is_sherpa());
-    if !sherpa && crate::config::device_uses_gpu(config.as_value()) {
+        .is_some_and(|engine| engine != crate::model::ModelEngine::Whisper);
+    if !cpu_only && crate::config::device_uses_gpu(config.as_value()) {
         crate::telemetry::Compute::Gpu
     } else {
         crate::telemetry::Compute::Cpu
@@ -2594,11 +2594,9 @@ fn cloud_stt_request_from_config(
     // Settings use one speech language for both local and cloud recognition.
     // Omitting Auto lets the provider detect it; a stale nested value must not
     // silently override the visible setting.
-    let language = config
-        .get("language")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|language| !language.is_empty() && *language != "auto")
+    let language = crate::config::explicit_language(config)
+        .map(crate::speech_language::cloud_language)
+        .filter(|language| *language != "auto")
         .map(str::to_string);
 
     Ok(crate::cloud_stt::CloudSttRequest {
@@ -2633,7 +2631,20 @@ mod cloud_stt_request_tests {
     #[test]
     fn cloud_request_uses_the_visible_speech_language_and_shares_audio() {
         let audio = Arc::new(vec![0.0; 160]);
-        for (language, expected) in [("ru", Some("ru")), ("en", Some("en")), ("auto", None)] {
+        for (language, expected) in [
+            ("ru", Some("ru")),
+            ("en", Some("en")),
+            ("auto", None),
+            (" ar-EG ", Some("ar")),
+            ("apc", Some("ar")),
+            ("afb", Some("ar")),
+            ("kmr", Some("ku")),
+            ("ckb", Some("ku")),
+            ("sr-Latn", Some("sr")),
+            ("ja-Hira", Some("ja")),
+            ("zh-Hant", Some("zh")),
+            ("yue", Some("yue")),
+        ] {
             let mut config = cloud_config();
             config["language"] = json!(language);
             let request = cloud_stt_request_from_config(&config, &audio, |slot| {

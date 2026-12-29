@@ -656,6 +656,11 @@ export const en: Record<string, string | string[]> = {
   "Открыть папку логов": "Open the log folder",
 
   // ── Settings: language, device, microphone ─────────────────────────────
+  "Скачан": "Downloaded",
+  "Языковой пакет": "Language pack",
+  "Арабский (Левант)": "Arabic (Levantine)",
+  "Арабский (Персидский залив)": "Arabic (Gulf)",
+  "Выбран": "Selected",
   "Язык речи": "Speech language",
   "Язык, на котором вы диктуете: модель распознаёт речь именно как его. «Авто» определяет язык по самой записи — это чуть медленнее и иногда ошибается на коротких фразах. На язык интерфейса не влияет.":
     "The language you dictate in: the model transcribes speech as that language. “Auto” detects it from the recording itself — slightly slower, and sometimes wrong on short phrases. It does not affect the interface language.",

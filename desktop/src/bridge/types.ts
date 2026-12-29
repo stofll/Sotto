@@ -393,7 +393,7 @@ export interface ModelInfo {
   loaded?: boolean;
   /** The file was found in the models folder rather than downloaded from the catalog: there is nothing to download and nothing to delete. */
   local?: boolean;
-  /** Inference engine (`whisper.cpp` or `sherpa-onnx`). */
+  /** Inference engine (`whisper.cpp`, `sherpa-onnx` or `tinyasr`). */
   engine?: string;
   /** Actual compute backend reported by the engine registry. */
   compute_backend?: string;

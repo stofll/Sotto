@@ -1397,8 +1397,9 @@ fn stt_engine_wire(mode: &'static str, model: Option<&str>) -> &'static str {
     }
     match model.and_then(crate::model::catalog_model) {
         Some(model) if model.engine.is_sherpa() => "sherpa",
-        Some(_) => "whisper",
-        None => "other",
+        Some(model) if model.engine == crate::model::ModelEngine::TinyAsr => "tinyasr",
+        Some(model) if model.engine == crate::model::ModelEngine::Whisper => "whisper",
+        _ => "other",
     }
 }
 
@@ -2209,11 +2210,14 @@ mod tests {
                     "whisper",
                 )
             })
-            .chain(
-                crate::model::BUNDLE_MODEL_MANIFEST
-                    .iter()
-                    .map(|model| (model.public_id, model.label.to_string(), "sherpa")),
-            );
+            .chain(crate::model::BUNDLE_MODEL_MANIFEST.iter().map(|model| {
+                let engine = if model.engine == crate::model::ModelEngine::TinyAsr {
+                    "tinyasr"
+                } else {
+                    "sherpa"
+                };
+                (model.public_id, model.label.to_string(), engine)
+            }));
         for (id, label, engine) in models {
             for source in [Source::Microphone, Source::File] {
                 for mode in ["local", "hybrid"] {

@@ -410,8 +410,8 @@ impl OfflineRecognizer {
     ) -> Result<Self, String> {
         use crate::model::{ArtifactRole as R, ModelEngine};
         match engine {
-            ModelEngine::Whisper => {
-                Err("SHERPA_WRONG_ENGINE: whisper does not run through sherpa".to_string())
+            ModelEngine::Whisper | ModelEngine::TinyAsr => {
+                Err(format!("SHERPA_WRONG_ENGINE: {}", engine.wire_name()))
             }
             ModelEngine::SherpaNemoCtc => Self::nemo_ctc_with_profile(
                 files.path(R::Model)?,

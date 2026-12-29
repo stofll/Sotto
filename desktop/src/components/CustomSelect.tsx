@@ -3,12 +3,10 @@ import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { t } from "../i18n";
 import { useAnchoredMenu } from "./anchoredMenu";
-import { optionMatches } from "./selectSearch";
+import { matchingOptions, type SearchableOption } from "./selectSearch";
 
-export type SelectOption<T extends string | number | null> = {
+export type SelectOption<T extends string | number | null> = SearchableOption & {
   value: T;
-  label: string;
-  meta?: string;
   icon?: string;
   disabled?: boolean;
 };
@@ -52,7 +50,7 @@ export function useOutsideClose(
   }, [open, ref, onClose, alsoRef]);
 }
 
-export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, ariaLabel, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens" }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; ariaLabel?: string; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash" }) {
+export function CustomSelect<T extends string | number | null>({ value, options, onChange, onOpen, ariaLabel, className = "", disabled = false, searchable = false, inlineMeta = false, metaSeparator = "parens", wrapLabels = false }: { value: T; options: Array<SelectOption<T>>; onChange: (value: T) => void; onOpen?: () => void; ariaLabel?: string; className?: string; disabled?: boolean; searchable?: boolean; inlineMeta?: boolean; metaSeparator?: "parens" | "dash"; wrapLabels?: boolean }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -98,7 +96,7 @@ export function CustomSelect<T extends string | number | null>({ value, options,
   }, [open, searchable, placed, menuRef]);
 
   const visible = useMemo(
-    () => (searchable ? options.filter((option) => optionMatches(option, query)) : options),
+    () => (searchable ? matchingOptions(options, query) : options),
     [options, query, searchable],
   );
 
@@ -131,7 +129,7 @@ export function CustomSelect<T extends string | number | null>({ value, options,
         <Icon name="chev-down" size={14} className="custom-select__chev"/>
       </button>
       {open && createPortal((
-        <div className={`custom-select__menu${searchable ? " custom-select__menu--search" : ""}${inlineMeta ? " custom-select__menu--inline-meta" : ""}${metaMod ? ` custom-select__menu--${metaMod}` : ""}${menuHasIcons ? "" : " custom-select__menu--no-icons"}`} role="listbox" ref={menuRef} style={menuStyle}>
+        <div className={`custom-select__menu${searchable ? " custom-select__menu--search" : ""}${inlineMeta ? " custom-select__menu--inline-meta" : ""}${metaMod ? ` custom-select__menu--${metaMod}` : ""}${menuHasIcons ? "" : " custom-select__menu--no-icons"}`} data-wrap={wrapLabels || undefined} role="listbox" ref={menuRef} style={menuStyle}>
           {searchable && (
             <div className="custom-select__search">
               <Icon name="search" size={13}/>

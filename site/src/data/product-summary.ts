@@ -30,7 +30,8 @@ export const productSummary = (locale: Locale, site: URL): string => {
     '',
     ...models.map((model) => {
       const traits = [model.streaming && t.models.streaming, model.punctuation && t.models.punctuation].filter(Boolean);
-      return `- ${model.name} (${model.engine}): ${model.languages.join(', ')}, ${model.size}${traits.length ? `, ${traits.join(', ')}` : ''}`;
+      const packNote = model.packCount ? `. ${format(t.models.packNote, { count: model.packCount })}` : '';
+      return `- ${model.name} (${model.engine}): ${model.languages.join(', ')}, ${model.size}${traits.length ? `, ${traits.join(', ')}` : ''}${packNote}`;
     }),
     '',
     `## ${t.start.title}`,

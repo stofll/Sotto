@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-use crate::model::{manifest_entry, ModelManifestEntry};
+use crate::model::{manifest_entry, CheckedBundle, ModelManifestEntry};
 
 /// Errors surfaced by the downloader. The variants are deliberately
 /// `Clone + PartialEq` so the Tauri command layer can pattern
@@ -263,11 +263,7 @@ pub fn discard_partial(dir: &Path, spec: &DownloadSpec) {
 }
 
 /// The same for a bundle: its unfinished download is a whole folder.
-fn discard_bundle_partial(
-    stage: &Path,
-    spec: &BundleDownloadSpec,
-    pinned: crate::model::CheckedBundle,
-) {
+fn discard_bundle_partial(stage: &Path, spec: &BundleDownloadSpec, pinned: CheckedBundle) {
     // Re-enumerate the partial artifacts, while retaining the original
     // directory handle. A replacement must never become our cleanup target.
     if let Ok(fresh) = stage_files(stage, spec) {
@@ -387,7 +383,7 @@ fn resume_verdict(part_len: Option<u64>, expected_bytes: u64) -> u64 {
 /// `resume_verdict` on top of the disk: an unusable leftover is erased along
 /// the way, so it takes no space and is not considered again next time.
 fn resume_offset(part_path: &Path, expected_bytes: u64) -> u64 {
-    let part_len = std::fs::metadata(part_path)
+    let part_len = std::fs::symlink_metadata(part_path)
         .ok()
         .filter(|meta| meta.is_file())
         .map(|meta| meta.len());
@@ -445,11 +441,19 @@ async fn wait_download_io<T>(
     cancel_flag: &AtomicBool,
     timeout: std::time::Duration,
 ) -> Result<T, ModelDownloadError> {
+    wait_unless_cancelled(tokio::time::timeout(timeout, operation), cancel_flag)
+        .await?
+        .map_err(|_| {
+            ModelDownloadError::Network("download made no network progress before timeout".into())
+        })
+}
+
+async fn wait_unless_cancelled<T>(
+    operation: impl std::future::Future<Output = T>,
+    cancel_flag: &AtomicBool,
+) -> Result<T, ModelDownloadError> {
     tokio::pin!(operation);
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    // The public download registry uses AtomicBool. Poll it only while network
-    // I/O is pending; pinning the operation keeps this from restarting requests.
+    // Keep the same request or place in the lock queue while checking cancellation.
     let mut cancellation = tokio::time::interval(std::time::Duration::from_millis(100));
     loop {
         if cancel_flag.load(Ordering::Acquire) {
@@ -458,9 +462,6 @@ async fn wait_download_io<T>(
         tokio::select! {
             biased;
             _ = cancellation.tick() => {}
-            _ = &mut deadline => {
-                return Err(ModelDownloadError::Network("download made no network progress before timeout".into()));
-            }
             result = &mut operation => return Ok(result),
         }
     }
@@ -776,16 +777,24 @@ pub struct BundleDownloadOutcome {
     pub bytes: u64,
 }
 
-fn stage_files(
-    dir: &Path,
-    spec: &BundleDownloadSpec,
-) -> Result<crate::model::CheckedBundle, ModelDownloadError> {
+fn stage_files(dir: &Path, spec: &BundleDownloadSpec) -> Result<CheckedBundle, ModelDownloadError> {
     crate::model::checked_bundle_files(dir, |name| {
         spec.artifacts.iter().any(|a| {
             name == a.file_name || name.strip_suffix(".part") == Some(a.file_name.as_str())
         })
     })
     .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))
+}
+
+// Linux also lets path-based download and tempfile APIs use the held directory.
+fn bundle_work_dir(_path: &Path, _pinned: &CheckedBundle) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", _pinned.directory.as_raw_fd()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    _path.to_path_buf()
 }
 
 // Detect removal or replacement between download and publication without
@@ -826,6 +835,228 @@ async fn assemble_bundle(
     on_verifying: Option<&(dyn Fn() + Send + Sync)>,
     guard: Option<&crate::state::DownloadGuard>,
 ) -> Result<BundleDownloadOutcome, ModelDownloadError> {
+    if crate::model::catalog_model(&spec.model_id)
+        .is_some_and(|model| model.engine == crate::model::ModelEngine::TinyAsr)
+    {
+        return assemble_tinyasr(
+            client,
+            spec,
+            dir,
+            cancel_flag,
+            progress,
+            on_verifying,
+            guard,
+        )
+        .await;
+    }
+    assemble_private_bundle(
+        client,
+        spec,
+        dir,
+        cancel_flag,
+        progress,
+        on_verifying,
+        guard,
+    )
+    .await
+}
+
+// The first local build stored VAD and TinyLID inside the EN/RU/UK pack.
+// Copy verified bytes before that pack can be removed independently.
+async fn reuse_standalone_file(dir: &Path, shared: &Path, file: &DownloadSpec) -> Option<()> {
+    let original = dir.join("tinyasr-en-ru-uk").join(&file.file_name);
+    if !original
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == file.expected_bytes)
+    {
+        return None;
+    }
+    // The shared lock serializes writers. A crash must leave only a recognized
+    // .part file, and a bad standalone source must not cost a resumable download.
+    let destination = shared.join(&file.file_name);
+    if part_path_for(&destination).exists() {
+        verify_file(&original, file).await.ok()?;
+        discard_partial(shared, file);
+    }
+    let copy = tempfile::Builder::new()
+        .prefix(&file.file_name)
+        .rand_bytes(0)
+        .suffix(".part")
+        .tempfile_in(shared)
+        .ok()?;
+    tokio::fs::copy(original, copy.path()).await.ok()?;
+    verify_file(copy.path(), file).await.ok()?;
+    // The shared lock is still held and the destination failed verification.
+    copy.persist(destination).ok()?;
+    Some(())
+}
+
+async fn assemble_tinyasr(
+    client: &reqwest::Client,
+    spec: &BundleDownloadSpec,
+    dir: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
+    on_verifying: Option<&(dyn Fn() + Send + Sync)>,
+    guard: Option<&crate::state::DownloadGuard>,
+) -> Result<BundleDownloadOutcome, ModelDownloadError> {
+    let mut private = spec.clone();
+    private
+        .artifacts
+        .retain(|a| !crate::model::tinyasr_shared_file(&a.file_name));
+    let final_dir = dir.join(&spec.directory_name);
+    let stage = stage_dir_for(dir, &spec.directory_name);
+    let mut staged = None;
+    let installed = if final_dir
+        .try_exists()
+        .map_err(|e| ModelDownloadError::filesystem("stat package", e))?
+    {
+        let checked = crate::model::checked_bundle_files(&final_dir, |name| {
+            spec.artifacts.iter().any(|a| a.file_name == name)
+        })
+        .map_err(|e| ModelDownloadError::filesystem("inspect package", e))?;
+        for weight in &private.artifacts {
+            verify_file(&final_dir.join(&weight.file_name), weight).await?;
+        }
+        private.artifacts.clear();
+        Some(checked)
+    } else {
+        if stage
+            .try_exists()
+            .map_err(|e| ModelDownloadError::filesystem("stat staging dir", e))?
+        {
+            staged = Some(stage_files(&stage, &private)?);
+        }
+        None
+    };
+    let private_bytes = private
+        .artifacts
+        .iter()
+        .map(|a| a.expected_bytes)
+        .sum::<u64>();
+    let weights = if let Some(pinned) = &staged {
+        bundle_space_to_check(pinned, &private.artifacts).unwrap_or(0)
+    } else {
+        private_bytes
+    };
+    let mut cleanup_on_cancel = |error: &ModelDownloadError| {
+        if matches!(error, ModelDownloadError::Cancelled) {
+            if let Some(pinned) = staged.take() {
+                discard_bundle_partial(&stage, &private, pinned);
+            }
+        }
+    };
+    // Only the two shared transfers serialize. Pack weights can download concurrently.
+    static SHARED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let lock = wait_unless_cancelled(SHARED.lock(), cancel_flag)
+        .await
+        .inspect_err(&mut cleanup_on_cancel)?;
+    let shared_dir = dir.join(crate::model::TINYASR_SHARED_DIR);
+    std::fs::create_dir_all(&shared_dir)
+        .map_err(|e| ModelDownloadError::filesystem("mkdir shared", e))?;
+    let pinned = crate::model::checked_bundle_files(&shared_dir, |name| {
+        crate::model::tinyasr_shared_file(name.strip_suffix(".part").unwrap_or(name))
+    })
+    .map_err(|e| ModelDownloadError::filesystem("inspect shared directory", e))?;
+    let shared = bundle_work_dir(&shared_dir, &pinned);
+    let mut needed = Vec::new();
+    for file in spec
+        .artifacts
+        .iter()
+        .filter(|a| crate::model::tinyasr_shared_file(&a.file_name))
+    {
+        if verify_file(&shared.join(&file.file_name), file)
+            .await
+            .is_err()
+            && reuse_standalone_file(dir, &shared, file).await.is_none()
+        {
+            needed.push(file);
+        }
+    }
+    if !needed.is_empty() {
+        let common = needed
+            .iter()
+            .map(|file| missing_artifact_bytes(&pinned, file))
+            .sum::<u64>();
+        ensure_free_space(&shared, weights + common)?;
+    }
+    let total = private_bytes + needed.iter().map(|a| a.expected_bytes).sum::<u64>();
+    let mut completed = 0;
+    let report = |offset: u64| {
+        move |p: DownloadProgress| {
+            if let Some(send) = progress {
+                send(DownloadProgress {
+                    downloaded: offset + p.downloaded,
+                    total: Some(total),
+                });
+            }
+        }
+    };
+    for file in needed {
+        let result = download_spec_to_dir(
+            client,
+            file,
+            &shared,
+            cancel_flag,
+            Some(&report(completed)),
+            None,
+        )
+        .await;
+        if matches!(result, Err(ModelDownloadError::Cancelled))
+            && pinned.verify_location(&shared_dir).is_ok()
+        {
+            let _ = pinned.remove_file(&part_path_for(&shared.join(&file.file_name)));
+        }
+        result.inspect_err(&mut cleanup_on_cancel)?;
+        completed += file.expected_bytes;
+    }
+    pinned
+        .verify_location(&shared_dir)
+        .map_err(|e| ModelDownloadError::filesystem("shared directory changed", e))?;
+    drop(pinned);
+    drop(lock);
+    drop(staged);
+    if let Some(checked) = installed {
+        checked
+            .verify_location(&final_dir)
+            .map_err(|e| ModelDownloadError::filesystem("package changed", e))?;
+        if let Some(verify) = on_verifying {
+            verify();
+        }
+        if !guard.map_or_else(
+            || !cancel_flag.load(Ordering::Acquire),
+            crate::state::DownloadGuard::begin_publication,
+        ) {
+            return Err(ModelDownloadError::Cancelled);
+        }
+        return Ok(BundleDownloadOutcome {
+            path: final_dir,
+            bytes: total,
+        });
+    }
+    let mut outcome = assemble_private_bundle(
+        client,
+        &private,
+        dir,
+        cancel_flag,
+        Some(&report(completed)),
+        on_verifying,
+        guard,
+    )
+    .await?;
+    outcome.bytes = total;
+    Ok(outcome)
+}
+
+async fn assemble_private_bundle(
+    client: &reqwest::Client,
+    spec: &BundleDownloadSpec,
+    dir: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
+    on_verifying: Option<&(dyn Fn() + Send + Sync)>,
+    guard: Option<&crate::state::DownloadGuard>,
+) -> Result<BundleDownloadOutcome, ModelDownloadError> {
     if spec.artifacts.is_empty() {
         return Err(ModelDownloadError::Other(
             "bundle has no artifacts".to_string(),
@@ -849,13 +1080,7 @@ async fn assemble_bundle(
     }
 
     let pinned = stage_files(&stage_dir, spec)?;
-    #[cfg(target_os = "linux")]
-    let work_dir = {
-        use std::os::fd::AsRawFd;
-        PathBuf::from(format!("/proc/self/fd/{}", pinned.directory.as_raw_fd()))
-    };
-    #[cfg(not(target_os = "linux"))]
-    let work_dir = stage_dir.clone();
+    let work_dir = bundle_work_dir(&stage_dir, &pinned);
     let outcome = async {
         let mut verified = Vec::new();
         let total_bytes: u64 = spec
@@ -866,7 +1091,7 @@ async fn assemble_bundle(
         if cancel_flag.load(Ordering::Relaxed) {
             return Err(ModelDownloadError::Cancelled);
         }
-        if let Some(remaining_bytes) = bundle_space_to_check(&work_dir, &spec.artifacts) {
+        if let Some(remaining_bytes) = bundle_space_to_check(&pinned, &spec.artifacts) {
             ensure_free_space(&work_dir, remaining_bytes)?;
         }
         let completed = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -922,7 +1147,8 @@ async fn assemble_bundle(
         .map_err(|e| ModelDownloadError::filesystem("inspect staging dir", e))?;
     for file in stage_files(&stage_dir, spec)?.files {
         if file.extension().is_some_and(|ext| ext == "part") {
-            std::fs::remove_file(work_dir.join(file.file_name().unwrap()))
+            pinned
+                .remove_file(&file)
                 .map_err(|e| ModelDownloadError::filesystem("remove partial artifact", e))?;
         }
     }
@@ -959,7 +1185,7 @@ async fn assemble_bundle(
 }
 
 /// A fully staged bundle needs no additional download slack.
-fn bundle_space_to_check(dir: &Path, artifacts: &[DownloadSpec]) -> Option<u64> {
+fn bundle_space_to_check(dir: &CheckedBundle, artifacts: &[DownloadSpec]) -> Option<u64> {
     let remaining_bytes = artifacts
         .iter()
         .map(|artifact| remaining_download_bytes(dir, artifact))
@@ -973,14 +1199,27 @@ fn bundle_space_to_check(dir: &Path, artifacts: &[DownloadSpec]) -> Option<u64> 
 /// completed artifact twice, since `download_spec_to_dir` verifies it again.
 /// A same-sized but corrupt file is still re-downloaded there, behind that
 /// function's own free-space check.
-fn remaining_download_bytes(dir: &Path, spec: &DownloadSpec) -> u64 {
-    let final_path = dir.join(&spec.file_name);
-    let finished = std::fs::metadata(&final_path)
-        .is_ok_and(|meta| meta.is_file() && meta.len() == spec.expected_bytes);
+fn remaining_download_bytes(dir: &CheckedBundle, spec: &DownloadSpec) -> u64 {
+    let finished = dir
+        .file_with_size(&spec.file_name)
+        .is_some_and(|(_, len)| len == spec.expected_bytes);
     if finished {
         return 0;
     }
-    spec.expected_bytes - resume_offset(&part_path_for(&final_path), spec.expected_bytes)
+    missing_artifact_bytes(dir, spec)
+}
+
+// Reclaim non-resumable partials before measuring free space. Shared files
+// already failed verification, even when their size matches the manifest.
+fn missing_artifact_bytes(dir: &CheckedBundle, spec: &DownloadSpec) -> u64 {
+    let Some((partial, len)) = dir.file_with_size(&format!("{}.part", spec.file_name)) else {
+        return spec.expected_bytes;
+    };
+    let offset = resume_verdict(Some(len), spec.expected_bytes);
+    if offset == 0 {
+        let _ = dir.remove_file(partial);
+    }
+    spec.expected_bytes - offset
 }
 
 /// Download a model by id ("tiny", "base", "small", "medium", "large-v3", "turbo").
@@ -1034,7 +1273,7 @@ pub(crate) async fn download_model(
         return Err(crate::ui_text::t("Эта модель уже скачивается."));
     };
     let cancel = download.flag();
-    if crate::model::model_engine(&model)?.is_sherpa() {
+    if crate::model::model_engine(&model)?.is_bundle() {
         let entry = crate::model::bundle_manifest_entry(&model)?;
         let dir = crate::model::models_dir()?;
         let final_dir = dir.join(entry.directory_name);
@@ -1483,6 +1722,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tinyasr_waiting_for_shared_files_is_cancellable_without_a_network_deadline() {
+        let lock = tokio::sync::Mutex::new(());
+        let _held = lock.lock().await;
+        let cancel = AtomicBool::new(false);
+        let wait = wait_unless_cancelled(lock.lock(), &cancel);
+        tokio::pin!(wait);
+        assert!(tokio::time::timeout(RESPONSE_TIMEOUT * 2, &mut wait)
+            .await
+            .is_err());
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(wait.await, Err(ModelDownloadError::Cancelled)));
     }
 
     #[test]
@@ -1948,6 +2201,173 @@ mod tests {
     }
 
     #[test]
+    #[cfg(sotto_sherpa)]
+    fn standalone_tinyasr_files_are_verified_before_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("tinyasr-en-ru-uk");
+        let shared = dir.path().join(crate::model::TINYASR_SHARED_DIR);
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        let mut spec = tiny_spec(String::new(), b"lid");
+        spec.file_name = "tinylid.bin.gz".into();
+        std::fs::write(original.join(&spec.file_name), b"bad").unwrap();
+        assert!(block_on(reuse_standalone_file(dir.path(), &shared, &spec)).is_none());
+        assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+        let interrupted = part_path_for(&shared.join(&spec.file_name));
+        std::fs::write(&interrupted, b"l").unwrap();
+        assert!(block_on(reuse_standalone_file(dir.path(), &shared, &spec)).is_none());
+        assert_eq!(std::fs::read(&interrupted).unwrap(), b"l");
+        std::fs::write(original.join(&spec.file_name), b"lid").unwrap();
+        block_on(reuse_standalone_file(dir.path(), &shared, &spec)).unwrap();
+        assert_eq!(std::fs::read(shared.join(&spec.file_name)).unwrap(), b"lid");
+        assert!(!interrupted.exists());
+    }
+
+    #[test]
+    #[cfg(sotto_sherpa)]
+    fn tinyasr_repairs_only_missing_shared_files() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "tinyasr-fr-de";
+        let package = root.path().join(id);
+        std::fs::create_dir(&package).unwrap();
+        let weights = package.join("fr-de.tzf.gz");
+        std::fs::write(&weights, b"weights").unwrap();
+        let mut model = tiny_spec(String::new(), b"weights");
+        model.file_name = "fr-de.tzf.gz".into();
+        let mut vad = tiny_spec(serve_once(b"vad".to_vec(), None), b"vad");
+        vad.file_name = "silero_vad.onnx.gz".into();
+        let mut lid = tiny_spec(String::new(), b"lid");
+        lid.file_name = "tinylid.bin.gz".into();
+        let original = root.path().join("tinyasr-en-ru-uk");
+        let shared = root.path().join(crate::model::TINYASR_SHARED_DIR);
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(original.join(&lid.file_name), b"lid").unwrap();
+        let corrupt = shared.join(&lid.file_name);
+        std::fs::write(&corrupt, b"bad").unwrap();
+        let spec = BundleDownloadSpec {
+            model_id: id.into(),
+            directory_name: id.into(),
+            artifacts: vec![model, vad, lid],
+        };
+        let result = block_on(download_bundle_to_dir(
+            &crate::http_client::client(),
+            &spec,
+            root.path(),
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(result.bytes, 3);
+        assert_eq!(std::fs::read(weights).unwrap(), b"weights");
+        assert_eq!(std::fs::read(corrupt).unwrap(), b"lid");
+    }
+
+    #[test]
+    #[cfg(sotto_sherpa)]
+    fn tinyasr_cancel_before_private_download_cleans_up_only_unfinished_files() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "tinyasr-fr-de";
+        let stage = stage_dir_for(root.path(), id);
+        let shared = root.path().join(crate::model::TINYASR_SHARED_DIR);
+        std::fs::create_dir(&shared).unwrap();
+        let mut lid = tiny_spec(String::new(), b"lid");
+        lid.file_name = "tinylid.bin.gz".into();
+        let installed = shared.join(&lid.file_name);
+        std::fs::write(&installed, b"lid").unwrap();
+        let mut weights = tiny_spec(String::new(), b"weights");
+        weights.file_name = "fr-de.tzf.gz".into();
+        let body = b"speech detector";
+        let mut vad = tiny_spec(
+            serve_once(body.to_vec(), Some(Duration::from_millis(200))),
+            body,
+        );
+        vad.file_name = "silero_vad.onnx.gz".into();
+        let spec = BundleDownloadSpec {
+            model_id: id.into(),
+            directory_name: id.into(),
+            artifacts: vec![weights, lid, vad],
+        };
+        for already_cancelled in [false, true] {
+            std::fs::create_dir(&stage).unwrap();
+            std::fs::write(stage.join("fr-de.tzf.gz.part"), b"we").unwrap();
+            let cancel = Arc::new(AtomicBool::new(already_cancelled));
+            let stop = |_: DownloadProgress| cancel.store(true, Ordering::Release);
+            let result = block_on(download_bundle_to_dir(
+                &crate::http_client::client(),
+                &spec,
+                root.path(),
+                &cancel,
+                Some(&stop),
+                None,
+            ));
+            assert!(matches!(result, Err(ModelDownloadError::Cancelled)));
+            assert!(!stage.exists());
+            assert!(!shared.join("silero_vad.onnx.gz.part").exists());
+            assert_eq!(std::fs::read(&installed).unwrap(), b"lid");
+        }
+    }
+
+    #[test]
+    #[cfg(sotto_sherpa)]
+    fn simultaneous_tinyasr_downloads_reuse_verified_shared_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", dir.path());
+        let shared = dir.path().join(crate::model::TINYASR_SHARED_DIR);
+        let vad = b"vad".to_vec();
+        let lid = b"lid".to_vec();
+        // Each server accepts exactly one request. A second transfer must fail.
+        let vad_url = serve_once(vad.clone(), None);
+        let lid_url = serve_once(lid.clone(), None);
+        let spec = |id: &str| {
+            let files = crate::model::bundle_manifest_entry(id).unwrap().artifacts;
+            let artifacts = files
+                .iter()
+                .map(|file| {
+                    let mut spec = match file.role {
+                        crate::model::ArtifactRole::Vad => tiny_spec(vad_url.clone(), &vad),
+                        crate::model::ArtifactRole::LanguageId => tiny_spec(lid_url.clone(), &lid),
+                        _ => tiny_spec(serve_once(b"weights".to_vec(), None), b"weights"),
+                    };
+                    spec.file_name = file.file_name.to_string();
+                    spec.model_id = id.to_owned();
+                    spec
+                })
+                .collect();
+            BundleDownloadSpec {
+                model_id: id.into(),
+                directory_name: id.into(),
+                artifacts,
+            }
+        };
+        let first = spec("tinyasr-fr-de");
+        let second = spec("tinyasr-en-ru-uk");
+        let client = crate::http_client::client();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (a, b) = block_on(async {
+            tokio::join!(
+                download_bundle_to_dir(&client, &first, dir.path(), &cancel, None, None),
+                download_bundle_to_dir(&client, &second, dir.path(), &cancel, None, None)
+            )
+        });
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(a.bytes + b.bytes, 2 * 7 + 3 + 3);
+        assert_eq!(std::fs::read_dir(a.path).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(b.path).unwrap().count(), 1);
+        assert!(crate::model::delete_cached_model(&first.model_id).unwrap());
+        assert_eq!(std::fs::read(shared.join("tinylid.bin.gz")).unwrap(), lid);
+        assert_eq!(
+            std::fs::read(shared.join("silero_vad.onnx.gz")).unwrap(),
+            vad
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("tinyasr-en-ru-uk/en-ru-uk.tzf.gz")).unwrap(),
+            b"weights"
+        );
+    }
+
+    #[test]
     fn a_bundle_keeps_the_artifacts_the_previous_attempt_already_finished() {
         // The server is brought up only for the second artifact. If the resume
         // reaches for the first one it will have nowhere to knock — and the test
@@ -2123,36 +2543,90 @@ mod tests {
     }
 
     #[test]
+    fn bundle_preflight_only_reclaims_partials_in_the_checked_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        let moved = root.path().join("moved");
+        std::fs::create_dir(&dir).unwrap();
+        let mut weight = tiny_spec(String::new(), b"weights");
+        weight.file_name = "fr-de.tzf.gz".into();
+        let mut detector = tiny_spec(String::new(), b"lid");
+        detector.file_name = "tinylid.bin.gz".into();
+        let mut prefix = tiny_spec(String::new(), b"speech");
+        prefix.file_name = "silero_vad.onnx.gz".into();
+        let names = [
+            "fr-de.tzf.gz.part",
+            "tinylid.bin.gz.part",
+            "silero_vad.onnx.gz.part",
+        ];
+        for (name, contents) in names.into_iter().zip(["corrupt", "bad", "sp"]) {
+            std::fs::write(dir.join(name), contents).unwrap();
+        }
+        let pinned =
+            crate::model::checked_bundle_files(&dir, |name| names.contains(&name)).unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::rename(&dir, &moved).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), b"unrelated").unwrap();
+            }
+        }
+        #[cfg(windows)]
+        assert!(std::fs::rename(&dir, &moved).is_err());
+        assert_eq!(bundle_space_to_check(&pinned, &[weight]), Some(7));
+        assert_eq!(missing_artifact_bytes(&pinned, &detector), 3);
+        assert_eq!(missing_artifact_bytes(&pinned, &prefix), 4);
+        #[cfg(unix)]
+        for name in names {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"unrelated");
+        }
+        let original = if cfg!(unix) { moved } else { dir };
+        assert!(!original.join(names[0]).exists());
+        assert!(!original.join(names[1]).exists());
+        assert_eq!(std::fs::read(original.join(names[2])).unwrap(), b"sp");
+    }
+
+    #[test]
     fn a_fully_staged_bundle_skips_the_free_space_check() {
         let dir = tempfile::tempdir().unwrap();
         let spec = tiny_spec("http://127.0.0.1:1".into(), b"abcde");
         let file = dir.path().join(&spec.file_name);
         let artifacts = [spec];
+        let checked = || crate::model::checked_bundle_files(dir.path(), |_| true).unwrap();
         std::fs::write(part_path_for(&file), b"abcd").unwrap();
-        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), Some(1));
+        assert_eq!(bundle_space_to_check(&checked(), &artifacts), Some(1));
 
         std::fs::write(file, b"abcde").unwrap();
-        assert_eq!(bundle_space_to_check(dir.path(), &artifacts), None);
+        assert_eq!(bundle_space_to_check(&checked(), &artifacts), None);
     }
 
     #[test]
     fn remaining_space_accounts_for_finished_and_partial_artifacts() {
         let dir = tempfile::tempdir().unwrap();
         let spec = tiny_spec("http://127.0.0.1:1".into(), b"abcde");
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+        let checked = || crate::model::checked_bundle_files(dir.path(), |_| true).unwrap();
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
         let final_path = dir.path().join(&spec.file_name);
         let partial = part_path_for(&final_path);
         std::fs::write(&partial, b"ab").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 3);
-        std::fs::write(&partial, b"too long").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
-        assert!(!partial.exists());
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 3);
+        assert_eq!(std::fs::read(&partial).unwrap(), b"ab");
+        for unusable in ["", "wrong", "too long"] {
+            std::fs::write(&partial, unusable).unwrap();
+            assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
+            assert!(!partial.exists());
+        }
         std::fs::write(&final_path, b"abc").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 5);
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 5);
         // Size alone decides here; the download itself still verifies the
         // hash and re-fetches a corrupt file behind its own space check.
         std::fs::write(&final_path, b"wrong").unwrap();
-        assert_eq!(remaining_download_bytes(dir.path(), &spec), 0);
+        assert_eq!(remaining_download_bytes(&checked(), &spec), 0);
+        // A shared artifact known to have failed verification needs a full retry.
+        std::fs::write(&partial, b"wrong").unwrap();
+        assert_eq!(missing_artifact_bytes(&checked(), &spec), 5);
+        assert!(!partial.exists());
     }
 
     #[tokio::test]

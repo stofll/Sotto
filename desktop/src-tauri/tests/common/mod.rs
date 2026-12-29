@@ -1,5 +1,11 @@
 //! Pinned public 16 kHz mono PCM fixtures, fetched into memory without user data.
 
+#[allow(dead_code)]
+pub const UKRAINIAN_SPEECH: (&str, &str) = (
+    "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/test_wavs/uk.wav",
+    "e9c007687c3fb78fbd5382ab654093cb3c90989472607324faf487ae01de198f",
+);
+
 pub async fn speech_sample(client: &reqwest::Client, url: &str, sha256: &str) -> Vec<f32> {
     use sha2::{Digest, Sha256};
     let bytes = client

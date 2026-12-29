@@ -55,6 +55,7 @@ const featured = ['GigaAM v3', 'Nemotron 3.5', 'Parakeet TDT v3', 'Whisper turbo
           </div>
           <span class="model-size mono">{model.size}</span>
         </div>
+        {model.packCount && <p class="model-pack-note">{format(m.packNote, { count: model.packCount })}</p>}
         <div class="model-tags mono">
           {model.languages.map((language) => <span class="tag">{language}</span>)}
           {model.streaming && <span class="tag tag-outline">{m.streaming}</span>}
