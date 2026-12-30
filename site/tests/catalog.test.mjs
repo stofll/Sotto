@@ -112,12 +112,34 @@ test('Multilingual GigaAM cards do not promise punctuation', () => {
   }
 });
 
-test('TinyASR drafts follow the published engine, even when main is ahead', () => {
+test('published catalog follows the stable manifest even when main is ahead', () => {
+  const withoutTinyAsrStream = native.replace('Self::SherpaStreamingTransducer | Self::TinyAsr', 'Self::SherpaStreamingTransducer');
+  const withTinyAsrStream = withoutTinyAsrStream.replace('Self::SherpaStreamingTransducer', 'Self::SherpaStreamingTransducer | Self::TinyAsr');
   const hasDraft = (source) => Boolean(publishedModels(source).find((model) => model.engine === 'tinyasr').streaming);
   assert.equal(hasDraft(), false);
-  assert.equal(hasDraft('fn is_streaming(self) -> bool { matches!(self, Self::SherpaStreamingTransducer) }'), false);
-  assert.equal(hasDraft('fn is_streaming(self) -> bool { matches!(self, Self::SherpaStreamingTransducer | Self::TinyAsr) }'), true);
+  assert.equal(hasDraft(withoutTinyAsrStream), false);
+  assert.equal(hasDraft(withTinyAsrStream), true);
   assert.throws(() => publishedModels(''), /streaming support/);
+
+  // Simulate main adding unreleased models and resizing existing ones ahead of the stable tag.
+  const ahead = [
+    ...models.map((model) => {
+      if (model.name === 'GigaAM v3') return { ...model, size: '999 MB', streaming: true };
+      if (model.name === 'Whisper tiny') return { ...model, size: '≈999 MB' };
+      if (model.engine === 'tinyasr') return { ...model, packCount: 99, size: '1–2 MB' };
+      return model;
+    }),
+    { name: 'Whisper future', engine: 'whisper.cpp', languages: ['99+'], groups: ['en'], size: '≈100 MB' },
+    { name: 'Future Sherpa', engine: 'sherpa-onnx · transducer', languages: ['en'], groups: ['en'], size: '100 MB' },
+  ];
+  const published = publishedModels(withoutTinyAsrStream, ahead);
+  assert.equal(published.length, models.length);
+  assert.equal(published.some((model) => model.name === 'Whisper future' || model.name === 'Future Sherpa'), false);
+  assert.equal(published.find((model) => model.name === 'GigaAM v3').size, '214 MB');
+  assert.equal(Boolean(published.find((model) => model.name === 'GigaAM v3').streaming), false);
+  assert.equal(published.find((model) => model.name === 'Whisper tiny').size, '≈75 MB');
+  assert.equal(published.find((model) => model.engine === 'tinyasr').packCount, 38);
+  assert.equal(published.find((model) => model.engine === 'tinyasr').size, '36–46 MB');
 });
 
 test('the site covers desktop provider presets in the correct roles', async () => {
