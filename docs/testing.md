@@ -64,7 +64,7 @@ SOTTO_CORPUS=corpus.txt SOTTO_FORMAT_CONFIG=cfg.json SOTTO_FORMATTED=out.jsonl c
 
 ## Native verification before release
 
-Compiled builds and browser mocks never prove native audio, hotkeys, focus, clipboard, Accessibility, or installer behavior. Always test on each affected OS with isolated data (`SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, `SOTTO_LOG_DIR`, or a disposable portable folder; on Linux also set `XDG_CONFIG_HOME` to a temporary directory or use a separate test user so `config.json` stays isolated) — never reset live user data.
+Compiled builds and browser mocks never prove native audio, hotkeys, focus, clipboard, Accessibility, or installer behavior. Always test on each affected OS with isolated data (`SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, `SOTTO_LOG_DIR`, or a disposable portable folder; on Linux use a separate test user — temporary `XDG_CONFIG_HOME` and `XDG_DATA_HOME` overrides still share Secret Service credentials and Wayland AppImage portal sessions) — never reset live user data.
 
 Opt-in native hardware/window tests from `desktop/src-tauri` (run each in a separate invocation because Tauri allows one event loop per process):
 

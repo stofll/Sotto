@@ -19,7 +19,7 @@ assignees: ''
 - [ ] Windows, macOS and Linux draft release jobs and the artifact path checks pass.
 - [ ] Draft contains all [required assets](https://github.com/stofll/Sotto/blob/main/docs/RELEASE.md#draft-contents), including update signatures, checksums, the portable ZIP, and dependency/license reports.
 - [ ] Windows and macOS installers tested with isolated data; model loading, recording, stop/cancel, and paste/copy checked. Record OS versions, models, and results below.
-- [ ] Linux x86_64 Debian package and AppImage checked with isolated profiles (separate test user, or temporary `XDG_CONFIG_HOME` alongside `SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, and `SOTTO_LOG_DIR`). Record X11 and Wayland results for shortcuts, portal permissions, audio, overlay, copy/paste and manual upgrades.
+- [ ] Linux x86_64 Debian package and AppImage checked in an isolated profile: use a separate test user (required for cloud-provider Secret Service checks and Wayland AppImage portal launchers; temporary `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, and `SOTTO_LOG_DIR` overrides do not isolate the keyring or desktop portal session). Record X11 and Wayland results for shortcuts, portal permissions, audio, overlay, copy/paste and manual upgrades.
 - [ ] Windows portable ZIP tested, including manual update while preserving its data folder.
 
 ## Publish
