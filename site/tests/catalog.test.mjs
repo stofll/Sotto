@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'bun:test';
-import { publishedModels } from '../src/data/published-models.ts';
+import { catalog, featuredModels, publishedModels } from '../src/data/published-models.ts';
 import { models, llmProviders, speechProviders } from '../src/data/product.ts';
 
 const guide = await readFile(new URL('../../docs/models.md', import.meta.url), 'utf8');
@@ -112,7 +112,7 @@ test('Multilingual GigaAM cards do not promise punctuation', () => {
   }
 });
 
-test('published catalog follows the stable manifest even when main is ahead', () => {
+test('TinyASR drafts follow the stable manifest and default to off offline', () => {
   const withoutTinyAsrStream = native.replace('Self::SherpaStreamingTransducer | Self::TinyAsr', 'Self::SherpaStreamingTransducer');
   const withTinyAsrStream = withoutTinyAsrStream.replace('Self::SherpaStreamingTransducer', 'Self::SherpaStreamingTransducer | Self::TinyAsr');
   const hasDraft = (source) => Boolean(publishedModels(source).find((model) => model.engine === 'tinyasr').streaming);
@@ -120,26 +120,46 @@ test('published catalog follows the stable manifest even when main is ahead', ()
   assert.equal(hasDraft(withoutTinyAsrStream), false);
   assert.equal(hasDraft(withTinyAsrStream), true);
   assert.throws(() => publishedModels(''), /streaming support/);
+});
 
-  // Simulate main adding unreleased models and resizing existing ones ahead of the stable tag.
-  const ahead = [
-    ...models.map((model) => {
-      if (model.name === 'GigaAM v3') return { ...model, size: '999 MB', streaming: true };
-      if (model.name === 'Whisper tiny') return { ...model, size: '≈999 MB' };
-      if (model.engine === 'tinyasr') return { ...model, packCount: 99, size: '1–2 MB' };
-      return model;
-    }),
-    { name: 'Whisper future', engine: 'whisper.cpp', languages: ['99+'], groups: ['en'], size: '≈100 MB' },
-    { name: 'Future Sherpa', engine: 'sherpa-onnx · transducer', languages: ['en'], groups: ['en'], size: '100 MB' },
-  ];
-  const published = publishedModels(withoutTinyAsrStream, ahead);
-  assert.equal(published.length, models.length);
-  assert.equal(published.some((model) => model.name === 'Whisper future' || model.name === 'Future Sherpa'), false);
-  assert.equal(published.find((model) => model.name === 'GigaAM v3').size, '214 MB');
-  assert.equal(Boolean(published.find((model) => model.name === 'GigaAM v3').streaming), false);
-  assert.equal(published.find((model) => model.name === 'Whisper tiny').size, '≈75 MB');
-  assert.equal(published.find((model) => model.engine === 'tinyasr').packCount, 38);
-  assert.equal(published.find((model) => model.engine === 'tinyasr').size, '36–46 MB');
+test('published sizes and streaming follow the manifest even when main is ahead', () => {
+  const ahead = models.map((model) => ({
+    ...model,
+    size: '999 MB',
+    streaming: !model.streaming,
+    ...(model.packCount && { packCount: 999 }),
+  }));
+  ahead.push(
+    { name: 'Whisper future', engine: 'whisper.cpp' },
+    { name: 'Future Sherpa', engine: 'sherpa-onnx · transducer' },
+  );
+  const published = publishedModels(native, ahead);
+  assert.deepEqual(published.map((model) => model.name), models.map((model) => model.name));
+  for (const [index, model] of published.entries()) {
+    const expected = models[index];
+    assert.equal(model.size, expected.size, model.name);
+    assert.equal(model.packCount, expected.packCount, model.name);
+    if (model.engine !== 'tinyasr') assert.equal(Boolean(model.streaming), Boolean(expected.streaming), model.name);
+  }
+});
+
+test('models removed from main remain available in the stable catalog', () => {
+  const published = publishedModels(native, []);
+  assert.deepEqual(published.map((model) => model.name).sort(), models.map((model) => model.name).sort());
+  for (const model of published) {
+    const expected = models.find((item) => item.name === model.name);
+    assert.equal(model.size, expected.size, model.name);
+    assert.equal(model.packCount, expected.packCount, model.name);
+    assert.equal(model.engine, expected.engine, model.name);
+    assert.equal(Boolean(model.punctuation), Boolean(expected.punctuation), model.name);
+    assert.deepEqual(model.groups, expected.groups, model.name);
+    assert.ok(model.languages.length, model.name);
+  }
+});
+
+test('featured cards replace retired picks without repeating a model', () => {
+  const picks = featuredModels(['Retired', catalog[0].name, catalog[2].name]);
+  assert.deepEqual(picks, [catalog[0], catalog[2], catalog[1]]);
 });
 
 test('the site covers desktop provider presets in the correct roles', async () => {
