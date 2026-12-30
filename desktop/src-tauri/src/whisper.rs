@@ -900,6 +900,15 @@ impl Engine {
             }
             return;
         }
+        // A replacement discards the live session. Keep the same decoder through
+        // the final pass, including the gap between stopping and queuing audio.
+        if self.tinyasr.is_some()
+            && reason == ModelLoadReason::Requested
+            && self.app.state::<crate::state::AppState>().dictation_id() != 0
+        {
+            let _ = reply.send(Err(crate::engine_busy_message()));
+            return;
+        }
         // Queue before hashing so a concurrent restore cannot start a second
         // read. Keep the resident model until the files and route are checked.
         #[cfg(sotto_sherpa)]

@@ -1319,6 +1319,61 @@ mod tests {
         )
     }
 
+    #[cfg(all(windows, sotto_sherpa))]
+    #[test]
+    #[ignore = "requires an isolated SOTTO_MODELS_DIR with TinyASR EN/RU/UK and Zipformer RU streaming"]
+    fn tinyasr_dictation_keeps_its_decoder_until_delivery() {
+        use crate::whisper::{engine_thread_main, EngineCommand, ModelLoadReason};
+        use tauri::Manager;
+        use tokio::sync::{mpsc, oneshot};
+
+        const CURRENT: &str = "tinyasr-en-ru-uk";
+        const NEXT: &str = "zipformer-ru-streaming";
+        assert!(std::env::var_os("SOTTO_MODELS_DIR").is_some());
+        let mut context = tauri::generate_context!();
+        context.config_mut().identifier = "com.sotto.model-switch-test".into();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .unwrap();
+        let mut state = test_state();
+        let (tx, rx) = mpsc::channel(8);
+        state.engine_cmd_tx = tx.clone();
+        app.manage(state.clone());
+        let handle = app.handle().clone();
+        let current = state.engine_current_model.clone();
+        let (events, _out) = mpsc::channel(16);
+        let worker = std::thread::spawn(move || engine_thread_main(rx, events, handle, current));
+        let select = |name: &str| {
+            let (reply, result) = oneshot::channel();
+            tx.blocking_send(EngineCommand::SetModel {
+                name: name.into(),
+                spec: crate::model::model_load_spec(name, false).unwrap(),
+                reason: ModelLoadReason::Requested,
+                reply,
+            })
+            .unwrap();
+            result.blocking_recv().unwrap()
+        };
+        select(CURRENT).unwrap();
+        let session_id = state.try_begin_dictation().unwrap();
+        tx.blocking_send(EngineCommand::PreviewReset {
+            session_id,
+            language: Some("ru".into()),
+        })
+        .unwrap();
+        assert_eq!(select(NEXT), Err(crate::engine_busy_message()));
+        assert!(state.claim_live_session(session_id));
+        assert_eq!(select(NEXT), Err(crate::engine_busy_message()));
+        assert_eq!(state.loaded_model_id().as_deref(), Some(CURRENT));
+        state.finish_session(session_id);
+        select(NEXT).unwrap();
+        assert_eq!(state.loaded_model_id().as_deref(), Some(NEXT));
+        tx.blocking_send(EngineCommand::Shutdown).unwrap();
+        worker.join().unwrap();
+    }
+
     #[test]
     fn cancelling_a_download_reaches_the_flag_the_downloader_is_watching() {
         let state = test_state();

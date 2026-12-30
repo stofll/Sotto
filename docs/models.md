@@ -6,7 +6,7 @@ Sotto recognizes speech locally using three engines:
 - **sherpa-onnx**: a closed catalog of verified bundles on Windows x64, macOS arm64, and Linux x86_64 (glibc), running on ONNX Runtime CPU. Arbitrary ONNX files are ignored because incompatible graphs can crash inside C++ FFI.
 - **[TinyASR](https://github.com/dkaraush/tinyasr)** (CPU) offers [38 INT4 language packs](https://huggingface.co/TelegramMessenger/TinyASR) in one catalog card. Search by language in the pack selector, then download or select a pack. Auto chooses a language within the active pack for each recording. At the start of dictation, Sotto enables live recognition only if the active overlay shows a draft, word count or speaking rate. When you stop, Sotto always transcribes the full recording, even if the draft missed audio. File transcription uses only the offline decoder. The library and models are GPL-3.0-or-later.
 
-Select a TinyASR pack to choose its dialect or script in Speech Language. If Auto picks the wrong language for short commands, select the language explicitly. The catalog filter and cloud transcription use the base language (for example, `ar` for `ar-EG`). Switching to cloud transcription preserves the saved local variant.
+Wait for the current TinyASR dictation to finish before switching models. Select a TinyASR pack to choose its dialect or script in Speech Language. If Auto picks the wrong language for short commands, select the language explicitly. The catalog filter and cloud transcription use the base language (for example, `ar` for `ar-EG`). Switching to cloud transcription preserves the saved local variant.
 
 ## Sherpa families
 
