@@ -136,6 +136,10 @@ pub enum EngineCommand {
     /// Forget the accumulated hypothesis before a new dictation.
     PreviewReset {
         session_id: u64,
+        language: Option<String>,
+    },
+    PreviewEnd {
+        session_id: u64,
     },
     /// Drop the loaded model and free its memory. The reply fires only after
     /// the contexts are gone, so a caller about to delete the model files
@@ -419,7 +423,17 @@ pub fn engine_thread_main(
                 offset,
                 samples,
             } => engine.preview_chunk(session_id, offset, &samples),
-            EngineCommand::PreviewReset { session_id } => engine.preview_reset(session_id),
+            EngineCommand::PreviewReset {
+                session_id,
+                language,
+            } => engine.preview_reset(session_id, language.as_deref()),
+            EngineCommand::PreviewEnd { session_id } => {
+                if engine.preview_session == Some(session_id) {
+                    if let Some(asr) = &mut engine.tinyasr {
+                        asr.stop_preview();
+                    }
+                }
+            }
             EngineCommand::UnloadModel { reply } => {
                 engine.unload("delete");
                 let _ = reply.send(());
@@ -599,6 +613,10 @@ impl Engine {
         initial_prompt: Option<&str>,
     ) {
         let session_id = job.session_id;
+        // The tap may still be draining. Refine the complete recording independently.
+        if let Some(asr) = &mut self.tinyasr {
+            asr.stop_preview();
+        }
         // Taken in any case: whichever way the final pass goes, it ends the
         // preview's stream.
         let preview_fed = self
@@ -1084,27 +1102,29 @@ impl Engine {
     }
 
     fn preview_chunk(&mut self, session_id: u64, offset: usize, samples: &[f32]) {
-        let Some(recognizer) = self.sherpa.as_mut() else {
-            self.preview_fed = None;
-            return;
-        };
         match preview_action(self.preview_session, session_id) {
             PreviewAction::Skip => return,
-            PreviewAction::Restart => {
-                self.preview_session = Some(session_id);
-                self.last_preview.clear();
-                self.preview_fed = Some(0);
-                self.preview_gap_count = 0;
-                self.preview_fallback_count = 0;
-                recognizer.reset_preview();
-            }
+            // Without the reset we lack the language and must not reuse an old session.
+            PreviewAction::Restart if self.tinyasr.is_some() => return,
+            PreviewAction::Restart => self.preview_reset(session_id, None),
             PreviewAction::Continue => {}
         }
         let fed = self.preview_fed.take();
         if fed.is_some_and(|expected| expected != offset) {
             self.preview_gap_count = self.preview_gap_count.saturating_add(1);
         }
-        let preview = recognizer.feed_preview(16_000, samples);
+        let preview = if let Some(asr) = &mut self.tinyasr {
+            // Pending draft work must not delay the independent final pass.
+            let state = self.app.state::<crate::state::AppState>();
+            if !state.owns_dictation(session_id) || !state.recorder.is_recording() {
+                return;
+            }
+            asr.feed_preview(samples)
+        } else if let Some(recognizer) = &mut self.sherpa {
+            recognizer.feed_preview(16_000, samples)
+        } else {
+            return;
+        };
         if fed == Some(offset) && preview.is_ok() {
             self.preview_fed = Some(offset + samples.len());
         }
@@ -1126,7 +1146,7 @@ impl Engine {
         }
     }
 
-    fn preview_reset(&mut self, session_id: u64) {
+    fn preview_reset(&mut self, session_id: u64, language: Option<&str>) {
         // The session is remembered even without a recognizer: it decides the
         // fate of late chunks, not just state cleanup.
         self.preview_session = Some(session_id);
@@ -1134,7 +1154,11 @@ impl Engine {
         self.preview_fed = Some(0);
         self.preview_gap_count = 0;
         self.preview_fallback_count = 0;
-        if let Some(recognizer) = self.sherpa.as_mut() {
+        if let Some(asr) = &mut self.tinyasr {
+            if let Err(error) = asr.start_preview(language) {
+                log::warn!("session {session_id}: live preview failed: {error}");
+            }
+        } else if let Some(recognizer) = self.sherpa.as_mut() {
             recognizer.reset_preview();
         }
     }

@@ -585,8 +585,11 @@ mod model_restore_tests {
         // if validation/loading has not begun when recording stops, restoration
         // already owns the first queue slot.
         queue_model_restore(&tx, "tiny", unloaded_spec()).unwrap();
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         tx.try_send(EngineCommand::PreviewChunk {
             session_id: 1,
             offset: 0,
@@ -630,8 +633,11 @@ mod model_restore_tests {
     #[test]
     fn failed_enqueue_does_not_report_a_pending_restore() {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
         drop(rx);
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
@@ -1275,10 +1281,17 @@ pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureResto
     crate::sounds::play(app, crate::sounds::Cue::Start);
     // Ducking skips our own audio session, so the cue stays audible even
     // though it is still playing when this lands.
-    if let Some(cfg) = config {
+    if let Some(cfg) = &config {
         crate::output_volume::duck(cfg.as_value());
     }
-    let armed = start_live_preview(&state, session_id, model.as_deref());
+    let armed = start_live_preview(
+        &state,
+        session_id,
+        model.as_deref(),
+        config
+            .as_ref()
+            .and_then(|cfg| crate::config::explicit_language(cfg.as_value())),
+    );
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
     // word: otherwise the window changes shape mid-phrase.
@@ -1353,11 +1366,14 @@ fn preview_has_room(capacity: usize) -> bool {
     capacity > PREVIEW_QUEUE_RESERVE
 }
 
-fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) -> bool {
-    let streams = model
-        .and_then(|model| crate::model::model_engine(model).ok())
-        .is_some_and(|engine| engine.is_streaming());
-    if !streams {
+fn start_live_preview(
+    state: &AppState,
+    session_id: u64,
+    model: Option<&str>,
+    language: Option<&str>,
+) -> bool {
+    let engine = model.and_then(|model| crate::model::model_engine(model).ok());
+    if !engine.is_some_and(|engine| engine.is_streaming()) {
         log::debug!(
             "session {session_id}: live preview off, model {:?} is not streaming",
             model.unwrap_or("<none>")
@@ -1372,7 +1388,10 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
     // chunk per call.
     let rx = state.recorder.attach_live_tap(48);
     let engine_tx = state.engine_cmd_tx.clone();
-    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset { session_id });
+    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset {
+        session_id,
+        language: language.map(str::to_owned),
+    });
     std::thread::spawn(move || {
         // The channel breaks when the recording stops and the tap is detached —
         // that is exactly the exit condition.
@@ -1394,6 +1413,11 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
             {
                 log::debug!("session {session_id}: preview chunk dropped, engine busy");
             }
+        }
+        if engine == Some(crate::model::ModelEngine::TinyAsr) {
+            // Cancel and empty recordings have no final decode to release the session.
+            let _ =
+                engine_tx.blocking_send(crate::whisper::EngineCommand::PreviewEnd { session_id });
         }
         log::debug!("session {session_id}: live preview tap closed");
     });

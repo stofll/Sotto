@@ -84,6 +84,7 @@ def test_tinyasr_loaded_pack_layout(app, page, theme, output_path):
     picker = card.get_by_role("button", name="Языковой пакет")
     status = card.get_by_text("В памяти", exact=True)
     expect(status).to_be_visible()
+    expect(card.get_by_text("Потоковая", exact=True)).to_be_visible()
     card_width = card.bounding_box()["width"]
     assert card_width <= 700
     picker.click()
