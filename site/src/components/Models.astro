@@ -1,5 +1,6 @@
 ---
-import { LINKS, engines, llmProviders, models } from '../data/product';
+import { LINKS, engines, llmProviders, speechProviders } from '../data/product';
+import { catalog as models } from '../data/published-models';
 import { format } from '../i18n';
 import { translationsFor } from '../i18n/context';
 
@@ -73,7 +74,7 @@ const featured = ['GigaAM v3', 'Nemotron 3.5', 'Parakeet TDT v3', 'Whisper turbo
     <dl>
       <div><dt>{m.providers.local}</dt><dd><ul class="pill-list">{engines.map((name) => <li>{name}</li>)}</ul></dd></div>
       <div><dt>{m.providers.llm}</dt><dd><ul class="pill-list">{[...llmProviders, m.providers.compatible].map((name) => <li>{name}</li>)}</ul></dd></div>
-      <div><dt>{m.providers.cloud}</dt><dd><ul class="pill-list"><li>{m.providers.compatible}</li></ul></dd></div>
+      <div><dt>{m.providers.cloud}</dt><dd><ul class="pill-list">{[...speechProviders, m.providers.compatible].map((name) => <li>{name}</li>)}</ul></dd></div>
     </dl>
   </div>
 </section>

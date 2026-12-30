@@ -1,28 +1,38 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'bun:test';
-import { models } from '../src/data/product.ts';
+import { publishedModels } from '../src/data/published-models.ts';
+import { models, llmProviders, speechProviders } from '../src/data/product.ts';
 
-const native = await readFile(new URL('../../desktop/src-tauri/src/model.rs', import.meta.url), 'utf8');
+const guide = await readFile(new URL('../../docs/models.md', import.meta.url), 'utf8');
+const native = await readFile(process.env.SOTTO_STABLE_MODEL_RS ||
+  new URL('../../desktop/src-tauri/src/model.rs', import.meta.url), 'utf8');
 
-test('Whisper download sizes match the artifacts the application downloads', () => {
+test('Whisper sizes match desktop cards and the corresponding download artifacts', () => {
   const manifest = native.split('pub const MODEL_MANIFEST:')[1]?.split('\n];')[0];
   assert.ok(manifest, 'Native Whisper manifest is missing');
   const artifacts = new Map([...manifest.matchAll(/public_id: "([^"]+)"[\s\S]*?expected_bytes: ([\d_]+)/g)]
     .map(([, id, bytes]) => [id, Number(bytes.replaceAll('_', ''))]));
+  const labels = new Map([...native.matchAll(/label: "(Whisper [^"]+)",\s*size: "([^"]+)"/g)]
+    .map(([, name, size]) => [name, size]));
   const whisper = models.filter((model) => model.engine === 'whisper.cpp');
   assert.deepEqual(whisper.map((model) => model.name.replace('Whisper ', '')).sort(), [...artifacts.keys()].sort());
   for (const model of whisper) {
     const id = model.name.replace('Whisper ', '');
     const bytes = artifacts.get(id);
     assert.ok(bytes > 0, `Missing native artifact for ${id}`);
-    const expected = bytes >= 1e9 ? `≈${(bytes / 1e9).toFixed(1)} GB` : `≈${Math.round(bytes / 1e6)} MB`;
-    assert.equal(model.size, expected, `${id}: use the shipped artifact, including its quantization`);
+    const size = labels.get(model.name);
+    assert.equal(model.size, '≈' + size, id);
+    const row = guide.split('\n').find((line) => line.startsWith('| ' + model.name + ' |'));
+    assert.ok(row?.includes('| ' + size + ' |'), id + ' is missing or outdated in docs/models.md');
+    // Desktop labels use whole MiB estimates, except for large-v3 (decimal GB).
+    if (bytes >= 1e9) assert.equal(size, (bytes / 1e9).toFixed(1) + ' GB', id);
+    else assert.ok(size.endsWith(' MB') && Math.abs(parseInt(size) - bytes / 2 ** 20) < 1, id);
   }
 });
 
 test('Bundle models match the native catalog: names, sizes, languages and streaming', () => {
-  // The first manifest is the Windows/macOS one; the other platforms ship none.
+  // The first manifest is shared by the three supported desktop targets.
   const manifest = native.split('pub const BUNDLE_MODEL_MANIFEST:')[1]?.split('\n];')[0];
   assert.ok(manifest, 'Native bundle manifest is missing');
   const constant = (name) => native.match(new RegExp(`const ${name}: &\\[&str\\] = &\\[([\\s\\S]*?)\\];`))?.[1];
@@ -85,7 +95,12 @@ test('TinyASR card shows separate packs and their first-download sizes', () => {
     // The model byte count follows the display label in tinyasr_pack!.
     const weight = pack.split(')')[0].match(/\],\s*"[^"]*",\s*([\d_]+),/)?.[1];
     assert.ok(weight, 'Missing TinyASR model bytes');
-    return Math.round((bytes(weight) + sharedBytes) / 1e6);
+    const size = Math.round((bytes(weight) + sharedBytes) / 1e6);
+    const [, label, codes] = pack.match(/^\s*"[^"]+",\s*"([^"]+)",\s*\[([^\]]+)\]/);
+    const languages = [...codes.matchAll(/"([^"]+)"/g)].map(([, code]) => code);
+    const row = ['|', label, '|', languages.join(', '), '|', size, 'MB |'].join(' ');
+    assert.ok(guide.includes(row), 'Update docs/models.md for ' + label);
+    return size;
   });
   assert.equal(card.size, `${Math.min(...sizes)}–${Math.max(...sizes)} MB`);
 });
@@ -95,5 +110,27 @@ test('Multilingual GigaAM cards do not promise punctuation', () => {
     const model = models.find((item) => item.name === name);
     assert.ok(model, `${name}: missing card`);
     assert.equal(Boolean(model.punctuation), false, `${name}: no punctuation guarantee`);
+  }
+});
+
+test('TinyASR drafts follow the published engine, even when main is ahead', () => {
+  const hasDraft = (source) => Boolean(publishedModels(source).find((model) => model.engine === 'tinyasr').streaming);
+  assert.equal(hasDraft(), false);
+  assert.equal(hasDraft('fn is_streaming(self) -> bool { matches!(self, Self::SherpaStreamingTransducer) }'), false);
+  assert.equal(hasDraft('fn is_streaming(self) -> bool { matches!(self, Self::SherpaStreamingTransducer | Self::TinyAsr) }'), true);
+  assert.throws(() => publishedModels(''), /streaming support/);
+});
+
+test('the site covers desktop provider presets in the correct roles', async () => {
+  const source = await readFile(new URL('../../desktop/src/pages/aiShared.ts', import.meta.url), 'utf8');
+  const presets = source.split('export const PROVIDERS:')[1].split('];')[0];
+  const names = [...presets.matchAll(/id: "([^"]+)", name: "([^"]+)"/g)];
+  assert.ok(names.length);
+  for (const [_, id, name] of names) {
+    if (id === 'compatible') continue;
+    const label = name.replace('Google ', '');
+    const present = (list) => list.some((item) => item.startsWith(label));
+    assert.equal(present(llmProviders), !['elevenlabs', 'azure-speech'].includes(id), name);
+    if (['openai', 'gemini', 'elevenlabs', 'azure-speech'].includes(id)) assert.ok(present(speechProviders), name);
   }
 });

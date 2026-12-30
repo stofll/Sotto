@@ -30,7 +30,7 @@ English · [Русский](README.ru.md)
 | **Windows x64 · installer** | `Sotto-vX.Y.Z-windows-x64-setup.exe` |
 | **Windows x64 · portable** | `Sotto-vX.Y.Z-windows-x64-portable.zip` — [portable instructions](docs/portable.md) |
 | **macOS · Apple Silicon** | `Sotto_X.Y.Z_aarch64.dmg` |
-| **Linux x86_64 · glibc** | Debian package (`.deb`) or AppImage (`.AppImage`) |
+| **Linux x86_64 · glibc** | `Sotto_X.Y.Z_amd64.deb` or `Sotto_X.Y.Z_amd64.AppImage` |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-en-dark.png" />
@@ -49,14 +49,16 @@ Start and stop recording with a hotkey, or hold it for push-to-talk. Send the re
 
 Download a model once and recognize speech on your computer, even without an internet connection. Local dictation is free, with no per-minute limits.
 
-The catalog includes Whisper, TinyASR, GigaAM, Omnilingual, Nemotron, Canary, Moonshine, SenseVoice, Zipformer, and Parakeet. Search by name, filter by language or downloaded models, and compare languages, download size, estimated memory, and speed indicators before choosing.
+The catalog includes Whisper, TinyASR, GigaAM, Omnilingual, Nemotron, Canary, Moonshine, SenseVoice, Zipformer, Parakeet, and Qwen3 ASR. Search by name, filter by language or downloaded models, and compare languages, download size, estimated memory, and speed indicators before choosing.
 
 See the [model guide](docs/models.md) for languages and download sizes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-en-dark.png" />
-  <img src="docs/images/models-en-light.png" width="1200" alt="Sotto model catalog with search, language filters, GigaAM, Omnilingual, Nemotron, and Canary; Whisper is collapsed and more models are available by scrolling" />
+  <img src="docs/images/models-en-light.png" width="1200" alt="Sotto model catalog with search, language filters, TinyASR language packs, Parakeet and GigaAM; Whisper is collapsed and more models are available by scrolling" />
 </picture>
+
+*The screenshot shows `main`. In [v0.5.2](https://github.com/stofll/Sotto/releases/tag/v0.5.2), TinyASR returns text after you stop. Live drafts arrived on `main` after this release.*
 
 ### See words as you speak
 
@@ -85,7 +87,7 @@ Enable built-in term dictionaries or create your own sets for names, brands, and
 
 ### Add AI processing when you need it
 
-Connect an optional LLM for punctuation and formatting, and save your instructions as reusable profiles. The LLM tidies what you said rather than rewriting it: an answer that drops a negation, a number or a name, or loses a large part of the text, is replaced by the local result. Long texts are processed in parts, and each profile chooses how much a reasoning model may think. Use OpenAI, Anthropic, Gemini, or an OpenAI-compatible service, including local Ollama and LM Studio. Apply a profile to dictation, process pasted text manually, or reprocess a history entry and review the changes before accepting them.
+Connect an optional LLM for punctuation and formatting, and save your instructions as reusable profiles. The LLM tidies what you said rather than rewriting it: an answer that drops a negation, a number or a name, or loses a large part of the text, is replaced by the local result. Long texts are processed in parts, and each profile chooses how much a reasoning model may think. Use OpenAI, Anthropic, Gemini, OpenCode Go, or an OpenAI-compatible service, including local Ollama and LM Studio. Apply a profile to dictation, process pasted text manually, or reprocess a history entry and review the changes before accepting them.
 
 Cloud speech recognition is also available through configured provider profiles: any OpenAI-compatible transcription endpoint such as OpenAI or Groq, ElevenLabs Scribe, MAI-Transcribe on Azure Speech, or Gemini Transcribe. ElevenLabs and Azure Speech profiles only transcribe and cannot process text. Gemini sends audio inline, which limits one recording to about seven minutes. Local recognition and cleanup work without these integrations; external providers may charge for usage.
 
@@ -110,7 +112,7 @@ Statistics show usage over selected periods and estimate typing time saved using
 
 ### Fit dictation into your day
 
-Choose and test your microphone, configure the hotkey and recording mode, and use optional audio ducking during recording. Sound cues mark the start and end of a recording, the inserted text and errors: pick a set of sounds, take any cue from another set or from your own audio file, and set each cue's volume or silence it. A configurable recording limit stops and transcribes a forgotten session; idle model unloading frees memory between sessions. Choose from [18 interface languages](docs/onboarding.md#interface-language), light and dark themes and a custom accent color independent of the overlay.
+Choose and test your microphone, configure the hotkey and recording mode. On **Windows**, you can lower other apps’ volume during dictation and enable sound cues. Cues mark the start and end of a recording, the inserted text and errors: pick a set of sounds, take any cue from another set or from your own audio file, and set each cue's volume or silence it. A configurable recording limit stops and transcribes a forgotten session; idle model unloading frees memory between sessions. Choose from [18 interface languages](docs/onboarding.md#interface-language), light and dark themes and a custom accent color independent of the overlay.
 
 ## Get started
 
@@ -130,7 +132,7 @@ Builds currently lack a publisher certificate, so Windows or macOS may warn on f
 
 See [verifying a download](docs/verifying-downloads.md) for file checks and first-launch instructions, or [troubleshooting](docs/troubleshooting.md) if installation fails.
 
-Installed builds support automatic updates with signature verification; portable copies are updated manually.
+Installed Windows and macOS builds verify signed updates in the app. For Linux, install the new .deb or replace the AppImage. For portable Windows, replace the program files and keep the data folder.
 
 ### 2. Choose a model
 

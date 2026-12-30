@@ -1,6 +1,5 @@
+import type { Platform } from '../data/platforms';
 import type { Behaviour, Runtime } from './runtime';
-
-type Platform = 'windows' | 'macos' | 'mobile';
 
 interface UserAgentData {
   platform?: string;
@@ -14,7 +13,7 @@ interface UserAgentData {
  * reliably (Safari reports Intel on both), so a Mac is offered the only build
  * there is and the setup dialog says which one it is.
  */
-const detect = (): Platform | null => {
+const detect = (): Platform | 'mobile' | null => {
   const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
   const platform = data?.platform || navigator.platform || '';
   const agent = navigator.userAgent;
@@ -22,13 +21,13 @@ const detect = (): Platform | null => {
   if (/Mac/i.test(platform) && navigator.maxTouchPoints > 1) return 'mobile';
   if (/Win/i.test(platform)) return 'windows';
   if (/Mac/i.test(platform)) return 'macos';
+  if (/^Linux\b/i.test(platform) && !/CrOS|arm|aarch|i[3-6]86/i.test(agent + ' ' + navigator.platform)) return 'linux';
   return null;
 };
 
 /**
  * Points the download buttons at the reader's own system. Every button starts
- * out leading to the section with both platforms, which is also what a reader
- * on Linux, on a phone, or without JavaScript gets.
+ * out leading to the section with all platforms, including on mobile and without JS.
  *
  * Must run before the download dialog binds its `[data-download]` links.
  */
@@ -61,7 +60,7 @@ export const initPlatform = ({ query, all, strings }: Runtime): Behaviour => {
     button.dataset.download = platform;
     if (release) button.href = release;
     if (button.dataset.platformCta === 'long') {
-      button.textContent = platform === 'windows' ? strings.downloadWindows : strings.downloadMac;
+      button.textContent = strings.downloadFor[platform];
     }
   });
   return {};

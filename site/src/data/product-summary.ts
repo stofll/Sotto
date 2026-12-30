@@ -1,5 +1,6 @@
 import { capabilities } from './capabilities';
-import { LINKS, llmProviders, models } from './product';
+import { LINKS, llmProviders, speechProviders } from './product';
+import { catalog as models } from './published-models';
 import { format, localePath, useTranslations, type Locale } from '../i18n';
 
 /** Optional agent entry point, generated from the same facts as the HTML. */
@@ -19,7 +20,8 @@ export const productSummary = (locale: Locale, site: URL): string => {
     `## ${t.faq.factsLabel}`,
     '',
     ...t.faq.facts.map(([label, value]) => `- ${label}: ${format(value, { total })}`),
-    `- ${t.features.items.profile.name}: ${llmProviders.join(', ')}`,
+    `- ${t.models.providers.llm}: ${[...llmProviders, t.models.providers.compatible].join(', ')}`,
+    `- ${t.models.providers.cloud}: ${[...speechProviders, t.models.providers.compatible].join(', ')}`,
     '',
     `## ${t.features.eyebrow}`,
     '',
@@ -39,6 +41,7 @@ export const productSummary = (locale: Locale, site: URL): string => {
     ...t.start.steps.map((step, index) => `${index + 1}. ${step.title}: ${step.text}`),
     '',
     t.start.note,
+    `[${t.start.linuxGuide}](${LINKS.linux})`,
     '',
     `## ${t.faq.eyebrow}`,
     '',

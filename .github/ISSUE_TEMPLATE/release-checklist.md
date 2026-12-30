@@ -16,20 +16,22 @@ assignees: ''
 
 ## Build and verify
 
-- [ ] Windows and macOS draft release jobs and the artifact path checks pass.
+- [ ] Windows, macOS and Linux draft release jobs and the artifact path checks pass.
 - [ ] Draft contains all [required assets](https://github.com/stofll/Sotto/blob/main/docs/RELEASE.md#draft-contents), including update signatures, checksums, the portable ZIP, and dependency/license reports.
 - [ ] Windows and macOS installers tested with isolated data; model loading, recording, stop/cancel, and paste/copy checked. Record OS versions, models, and results below.
+- [ ] Linux x86_64 Debian package and AppImage checked with isolated profiles. Record X11 and Wayland results for shortcuts, portal permissions, audio, overlay, copy/paste and manual upgrades.
 - [ ] Windows portable ZIP tested, including manual update while preserving its data folder.
 
 ## Publish
 
 - [ ] Release description follows the [release notes template](https://github.com/stofll/Sotto/blob/main/docs/RELEASE.md#whats-new-template); placeholders and empty sections removed, changelog link checked.
 - [ ] Required user actions and known limitations documented; release blockers resolved.
-- [ ] Draft published after verification. A stable release reaches all existing installations; a beta keeps its GitHub prerelease flag and reaches only copies that opted into beta builds.
+- [ ] Draft published after verification. Betas retain the GitHub prerelease flag. Check the update channel on installed Windows and macOS builds.
 
 ## Follow up
 
-- [ ] Update from the previous version offered and applied successfully.
+- [ ] Signed updates tested on installed Windows and macOS builds.
+- [ ] EN/RU site, platform links, model filters, FAQ and summaries agree with the latest stable release. Review GitHub About and topics when platform support changes.
 - [ ] Release health and new issues reviewed during the first 24 hours; use the [rollback procedure](https://github.com/stofll/Sotto/blob/main/docs/RELEASE.md#rollback-procedure) if needed.
 
 ## Results and blockers

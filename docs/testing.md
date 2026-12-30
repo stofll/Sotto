@@ -1,6 +1,6 @@
 # Testing
 
-Run `bun install --frozen-lockfile` in `desktop/`. For `--all`, install the dependencies in `site/` the same way and make sure `sh` is on `PATH` (Git Bash on Windows).
+Run `bun install --frozen-lockfile` in `desktop/`. For `--all`, install the dependencies in `site/` the same way and make sure `sh` and `bash` are on `PATH`. On Windows put Git Bash ahead of the WSL launcher for this shell (`$env:PATH = "C:\Program Files\Git\bin;$env:PATH"`).
 
 ## Frontend and documentation checks
 
@@ -79,4 +79,4 @@ Manual pre-release checklist on packaged builds:
 - Cancel during capture, inference, and LLM processing; confirm nothing is pasted or saved as a completed entry.
 - Test 44.1/48 kHz mics, disconnect recovery, and paste in native editors + browsers under Latin and Cyrillic layouts (on macOS verify Accessibility on the installed bundle; on Wayland verify Global Shortcuts and Remote Desktop portals on GNOME and KDE, plus overlay non-focus).
 - Verify file transcription while an editor has focus: no auto-paste, no dictation history entry, and mutual exclusion with active dictation.
-- Exercise local Whisper and Sherpa models, cloud STT/LLM fallbacks, and GPU inference where supported. Report the exact OS, build, checks run, and any unverified areas.
+- Exercise Whisper, offline and streaming Sherpa, TinyASR, cloud STT/LLM fallbacks and supported GPU paths. For TinyASR, check a language pack switch and file transcription. On builds with live preview, compare an overlay with draft text against one without any live metrics and verify the full final pass. Report the exact OS, build, checks run, and any unverified areas.

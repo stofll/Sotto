@@ -1,12 +1,16 @@
+import { platformLabels, platformNames } from '../data/platforms';
 import type { Dictionary } from './types';
+
+const systems = platformNames('en');
+const supported = platformLabels.join(', ');
 
 export const en: Dictionary = {
   meta: {
     locale: 'en',
     htmlLang: 'en',
-    title: 'Sotto: offline voice typing for Windows and macOS',
+    title: `Sotto: offline voice typing for ${systems}`,
     description:
-      'Free, open-source voice typing for Windows and macOS. Speech is recognized on your computer without the internet, and the text goes into any app.',
+      `Free, open-source voice typing for ${systems}. Speech is recognized on your computer without the internet, and you can paste the result into your app.`,
     ogTitle: 'Sotto — Speak. Get more done.',
     ogDescription: 'Free, open-source desktop dictation. Local by default.',
     ogImageAlt: 'The name Sotto above the headline “Speak. Get more done.”',
@@ -34,12 +38,11 @@ export const en: Dictionary = {
     titleLine1: 'Speak.',
     titleLine2: 'Get more done.',
     subtitle:
-      'Sotto turns speech into text and drops it into whatever app you’re using.',
+      'Sotto turns speech into text right where you’re writing.',
     download: 'Download free',
-    downloadWindows: 'Download for Windows',
-    downloadMac: 'Download for macOS',
-    mobileNote: 'Sotto runs on computers with Windows or macOS.',
-    meta: 'Windows and macOS, open source, MIT',
+    downloadFor: { windows: 'Download for Windows', macos: 'Download for macOS', linux: 'Download for Linux' },
+    mobileNote: `Sotto runs on computers with ${systems}.`,
+    meta: `${systems}, open source, MIT`,
     version: 'Version {version}',
     demo: {
       app: 'Messenger',
@@ -68,7 +71,7 @@ export const en: Dictionary = {
       pasted: 'Running ten minutes late, start without me. I’ll send the notes after.',
       steps: [
         'Put the cursor in a field and press the hotkey.',
-        'Speak as you normally would. The words show up while you talk.',
+        'Speak naturally. Streaming models show a live draft.',
         'Press it again: Sotto cleans the text and pastes it.',
       ],
       stepCount: 'Step {n} of {total}',
@@ -118,11 +121,11 @@ export const en: Dictionary = {
     title: 'What Sotto does on your computer',
     listLabel: 'Sotto features',
     items: {
-      voice: { name: 'Voice', text: 'Press the hotkey and speak. The words show up in the overlay while you talk.' },
+      voice: { name: 'Voice', text: 'Press the hotkey and speak. Streaming models can show a draft in the overlay.' },
       cleanup: { name: 'Cleanup', text: 'Dictionaries, your replacements and no more ums. All on your computer, without an LLM.' },
       models: { name: 'Models', text: 'Pick a local model for your language. Size and languages are visible before you download.' },
       profile: { name: 'LLM', text: 'A profile with your own prompt: a cloud model, or a local one in Ollama or LM Studio.' },
-      history: { name: 'History', text: 'Everything you said stays on your computer. Find it, copy it or process it again.' },
+      history: { name: 'History', text: 'Search saved dictations on your computer, copy them or process them again.' },
       file: { name: 'File', text: 'Open a recording and a local model turns it into text. It is not added to history.' },
     },
     draft: 'the meeting moves to Thursday at three',
@@ -164,13 +167,13 @@ export const en: Dictionary = {
     streaming: 'streaming',
     punctuation: 'punctuation',
     packNote: '{count} separate language packs. Size shown for the first download, including shared files.',
-    note: 'Whisper sizes are approximate. Details:',
+    note: 'Sizes are estimates from the app catalog. See',
     providers: {
       title: 'Engines and providers',
       local: 'Recognition on your computer',
       llm: 'LLM formatting, optional',
       cloud: 'Cloud recognition, optional',
-      compatible: 'any OpenAI-compatible API',
+      compatible: 'OpenAI-compatible endpoints',
     },
   },
 
@@ -181,14 +184,12 @@ export const en: Dictionary = {
   start: {
     title: 'Three steps to your first phrase',
     steps: [
-      { title: 'Download', text: 'Windows: .exe installer or portable ZIP. macOS: open the .dmg and drag Sotto into Applications.' },
+      { title: 'Download', text: 'Choose the installer or portable ZIP for Windows, the .dmg for Mac, or the .deb or AppImage for Linux.' },
       { title: 'Pick a model', text: 'Open Models and download one: GigaAM v3 for Russian, Whisper or Parakeet TDT v3 for many languages.' },
       { title: 'Say something', text: 'Put the cursor in a text field. Press the hotkey, speak, then press it again to stop and insert the text. In push-to-talk mode, hold the key while speaking and release it to finish.' },
     ],
-    windows: 'Windows x64',
-    windowsFormats: '.exe or portable .zip',
-    mac: 'macOS, Apple Silicon',
-    note: 'Builds don’t have a publisher certificate yet, so Windows or macOS may warn on first launch.',
+    linuxGuide: 'Linux setup and permissions',
+    note: 'Windows or macOS may warn on first launch because the builds lack a publisher certificate.',
   },
 
   faq: {
@@ -196,7 +197,7 @@ export const en: Dictionary = {
     title: 'What people ask about Sotto',
     factsLabel: 'Sotto in brief',
     facts: [
-      ['Platforms', 'Windows x64, macOS on Apple Silicon'],
+      ['Platforms', supported],
       ['Price', 'Free, no subscription or account'],
       ['License', 'Open source, MIT'],
       ['Recognition', 'On your computer, with whisper.cpp, sherpa-onnx and TinyASR'],
@@ -207,7 +208,7 @@ export const en: Dictionary = {
       {
         id: 'offline',
         question: 'Does Sotto work without the internet?',
-        answer: 'Yes. Once a model is downloaded, speech is recognized on your computer. The internet is only needed to download the app and the models, and for cloud providers if you set one up.',
+        answer: 'Yes. Download a local model once to dictate offline. Update checks and telemetry use the network when available. Cloud recognition and cloud text formatting are optional.',
       },
       {
         id: 'price',
@@ -217,22 +218,22 @@ export const en: Dictionary = {
       {
         id: 'platforms',
         question: 'Which systems does it run on?',
-        answer: 'Windows x64 and macOS on Apple Silicon. Windows requires a processor with AVX2, FMA and F16C support, including when using GPU acceleration. Intel Macs and Linux are not currently supported release targets.',
+        answer: `${supported}. Linux supports X11 and Wayland. On Wayland, shortcuts and automatic paste depend on desktop permissions. Whisper requires AVX2, FMA and F16C on Windows and Linux. Intel Macs are unsupported.`,
       },
       {
         id: 'languages',
         question: 'Which languages does it recognize?',
-        answer: 'That depends on the model. Whisper covers about a hundred languages, TinyASR offers 38 compact language packs, and Omnilingual covers more than 1600 languages. GigaAM v3 is built for Russian; GigaAM Multilingual and GigaAM Multilingual Large support Russian, English, Kazakh, Kyrgyz and Uzbek. Nemotron 3.5 supports 28 languages, including Russian, English, Chinese, Japanese and Korean; Parakeet TDT v3 and Parakeet Ultra support 25 European languages. Qwen3 ASR 0.6B supports 30 languages, including Russian, English, Chinese, Japanese and Korean. Parakeet TDT v2, Parakeet unified, Canary and Moonshine are English-only in Sotto. SenseVoice supports Chinese, English, Japanese, Korean and Cantonese.',
+        answer: 'For Russian try GigaAM v3 or Zipformer. GigaAM v4 also recognizes English. GigaAM Multilingual v2 covers 21 languages, Nemotron 3.5 covers 28, Qwen3 ASR covers 30 and multilingual Whisper covers about 100. TinyASR offers 38 language packs. For less common languages, check Omnilingual 300M (1,600+). The catalog lists languages for each model.',
       },
       {
         id: 'hardware',
         question: 'Do I need a powerful graphics card?',
-        answer: 'No. Every model runs on the processor. Whisper can also use the graphics card where the build supports it.',
+        answer: 'No. All local models run on CPU. Whisper can also use Vulkan on Windows or Metal on Apple Silicon.',
       },
       {
         id: 'privacy',
         question: 'Where does my voice go?',
-        answer: 'By default it stays on your computer. Audio is sent to the cloud only if you connect a cloud recognition provider yourself. De-identified usage statistics stay off until you allow them, and never include audio or text.',
+        answer: 'Local recognition keeps audio on your computer. If you choose cloud recognition, the provider receives audio. A cloud LLM receives text only if you enable it. Product telemetry is on by default and excludes audio and transcripts. Turn it off in Settings → Advanced → Telemetry.',
       },
       {
         id: 'audio-files',
@@ -242,7 +243,7 @@ export const en: Dictionary = {
       {
         id: 'comparison',
         question: 'How is Sotto different from built-in voice typing?',
-        answer: 'You choose the recognition model and it runs on your computer. Sotto works in any app with your own hotkey, keeps a local history, transcribes audio files, applies your replacements for names and terms, and can hand the text to an LLM for punctuation and formatting.',
+        answer: 'You choose the recognition model and it runs on your computer. Sotto starts dictation with your own hotkey, keeps a local history, transcribes audio files, applies your replacements for names and terms, and can hand the text to an LLM for punctuation and formatting.',
       },
     ],
   },
@@ -257,34 +258,51 @@ export const en: Dictionary = {
   dialog: {
     eyebrow: 'Setup',
     closeAria: 'Close download details',
-    titleMac: 'Sotto for macOS',
-    titleWindows: 'Sotto for Windows',
-    descriptionMac: 'Choose the Apple Silicon .dmg from the latest GitHub release.',
-    descriptionWindows: 'Choose the x64 .exe installer from the latest GitHub release. A portable ZIP is also available.',
-    stepsMac: [
-      'Open the .dmg and drag Sotto into Applications.',
-      'If macOS will not open Sotto: System Settings → Privacy & Security → Open Anyway.',
-      'Grant microphone and Accessibility permissions when prompted.',
-      'Download a model, select it, and set your dictation shortcut.',
-    ],
-    stepsWindows: [
-      'Run the x64 .exe installer, or unpack the portable ZIP.',
-      'If “Windows protected your PC” appears: More info → Run anyway.',
-      'Allow microphone access when prompted.',
-      'Download a model, select it, and set your dictation shortcut.',
-    ],
-    notice:
-      'Builds lack a publisher certificate yet, so the system warns about an unknown publisher. You can check the file against SHA256SUMS.txt from the same release.',
+    setup: {
+      windows: {
+        title: 'Sotto for Windows',
+        description: 'Choose the x64 .exe installer from the latest GitHub release. A portable ZIP is also available.',
+        steps: [
+          'Run the x64 .exe installer, or unpack the portable ZIP.',
+          'If “Windows protected your PC” appears: More info → Run anyway.',
+          'Allow microphone access when prompted.',
+          'Download a model, select it, and set your dictation shortcut.',
+        ],
+      },
+      macos: {
+        title: 'Sotto for macOS',
+        description: 'Choose the Apple Silicon .dmg from the latest GitHub release.',
+        steps: [
+          'Open the .dmg and drag Sotto into Applications.',
+          'If macOS will not open Sotto: System Settings → Privacy & Security → Open Anyway.',
+          'Grant microphone and Accessibility permissions when prompted.',
+          'Download a model, select it, and set your dictation shortcut.',
+        ],
+      },
+      linux: {
+        title: 'Sotto for Linux',
+        description: 'For x86_64 desktops with glibc. Choose one package.',
+        steps: [
+          'Install the .deb on Debian or Ubuntu, or make the AppImage executable and run it.',
+          'Choose a microphone, download a model and set a shortcut.',
+          'On Wayland, allow shortcuts and automatic paste when prompted. If unavailable, paste manually from History.',
+        ],
+      },
+    },
+    notice: 'Check the file against SHA256SUMS.txt from the same release.',
     noticeLink: 'Read the verification and first-launch guide.',
     openRelease: 'Open GitHub release',
-    directMac: 'Download .dmg for Apple Silicon',
-    directWindows: 'Download .exe for Windows x64',
+    direct: {
+      dmg: 'Download .dmg for Apple Silicon',
+      setup: 'Download .exe for Windows x64',
+      deb: 'Download .deb',
+      appimage: 'Download AppImage',
+    },
     hostedOnGitHub: 'Official downloads are hosted on GitHub.',
     checking: 'Checking for the latest official installer…',
     resolved: '{version}, official release asset on GitHub',
     choosePlatform: 'Choose the installer for your platform on the GitHub release page.',
     lookupFailed: 'Direct-link lookup unavailable. The GitHub release page still works.',
-    latestRelease: 'Latest release',
     allReleases: 'All releases and other installation options',
   },
 

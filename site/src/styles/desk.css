@@ -4,17 +4,20 @@
 .desk-shell { padding-bottom: clamp(40px, 6vw, 72px); }
 .desk { --radius: 22px; position: relative; aspect-ratio: 16 / 10; border-radius: var(--radius); overflow: hidden; background: #a9b8c9 var(--wall) center / cover no-repeat; box-shadow: 0 40px 90px -40px rgba(20, 32, 48, .5); }
 
-/* Two chromes share one window: Windows (title bar, taskbar) and macOS (menu
+/* Linux uses the same window controls without a desktop-specific panel.
+   Two chromes share one window: Windows (title bar, taskbar) and macOS (menu
    bar, lights, Dock). `--floor` is the height the system keeps at the bottom,
    which the hotkey, overlay and caption sit above. The bars along the desk's
    edges are not blurred: Chrome draws a dark rim where a backdrop filter meets
    a rounded corner, whatever the bar's own rounding. The taskbar is dark, as
    in Windows' dark mode: a light one shows the desk's shadow through the
    antialiased curve as a dark line. */
+.desk[data-os="linux"] { --floor: 0px; --top: 5%; }
+.desk[data-os="linux"] :is(.desk-menubar, .desk-lights, .desk-dock, .desk-taskbar),
+.desk[data-os="macos"] :is(.desk-titlebar, .desk-taskbar) { display: none; }
 .desk[data-os="windows"] { --floor: 44px; --top: 5%; }
 .desk[data-os="macos"] { --floor: 70px; --top: 9%; }
-.desk[data-os="windows"] :is(.desk-menubar, .desk-lights, .desk-dock),
-.desk[data-os="macos"] :is(.desk-titlebar, .desk-taskbar) { display: none; }
+.desk[data-os="windows"] :is(.desk-menubar, .desk-lights, .desk-dock) { display: none; }
 
 .desk-menubar { position: absolute; inset: 0 0 auto; z-index: 2; display: flex; align-items: center; justify-content: space-between; height: 30px; padding-inline: 16px; background: rgba(28, 34, 44, .42); color: rgba(255, 255, 255, .92); font-size: 12px; }
 .desk-menus { display: flex; gap: 18px; }
@@ -48,7 +51,7 @@
 .desk-lights i { width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; }
 .desk-lights i:nth-child(2) { background: #febc2e; }
 .desk-lights i:nth-child(3) { background: #28c840; }
-.desk[data-os="windows"] .desk-search { margin-top: 12px; }
+.desk:not([data-os="macos"]) .desk-search { margin-top: 12px; }
 .desk-search { display: flex; align-items: center; gap: 6px; margin: 0 12px 10px; padding: 6px 10px; border-radius: 8px; background: #eaebee; color: var(--app-muted); font-size: 12px; }
 .desk-chat { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 1px 10px; margin: 0 6px; padding: 8px; border-radius: 10px; }
 .desk-chat.is-open { background: var(--app-open); }

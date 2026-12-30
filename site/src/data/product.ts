@@ -19,6 +19,7 @@ export const LINKS = {
   releases: RELEASES,
   docs: `${DOCS}/README.md`,
   models: `${DOCS}/models.md`,
+  linux: `${DOCS}/platforms.md#linux-desktop-integration`,
   privacy: `${DOCS}/privacy.md`,
   install: `${DOCS}/verifying-downloads.md`,
   license: `${REPO}/blob/main/LICENSE`,
@@ -26,7 +27,7 @@ export const LINKS = {
 } as const;
 
 /** Release assets the download dialog is allowed to link to directly. */
-export const ASSET_PREFIX = '/stofll/sotto/releases/download/';
+export const ASSET_PREFIX = `${REPO}/releases/download/`;
 export const RELEASES_API = 'https://api.github.com/repos/stofll/Sotto/releases/latest';
 
 /** Language groups the model filter offers. `cjk` covers Chinese, Japanese and Korean. */
@@ -69,7 +70,7 @@ export const models: Model[] = [
   { name: 'Parakeet Ultra', engine: 'sherpa-onnx · transducer', languages: ['ru', 'en', 'de', 'fr', '+'], groups: ['ru', 'en'], size: '600 MB', punctuation: true },
   { name: 'Qwen3 ASR 0.6B', engine: 'sherpa-onnx · Qwen3 ASR', languages: ['ru', 'en', 'zh', 'ja', 'ko', '+'], groups: ['ru', 'en', 'cjk'], size: '941 MB', punctuation: true },
   multilingualWhisper('Whisper large-v3', '≈3.1 GB'),
-  multilingualWhisper('Whisper turbo', '≈874 MB'),
+  multilingualWhisper('Whisper turbo', '≈834 MB'),
   { name: 'TinyASR', engine: 'tinyasr', packCount: 38, languages: ['ru', 'en', 'zh', 'ja', 'ko', '+'], groups: ['ru', 'en', 'cjk'], size: '36–46 MB' },
   { name: 'Omnilingual 300M', engine: 'sherpa-onnx · Omnilingual CTC', languages: ['1600+'], groups: ['ru', 'en', 'cjk'], size: '348 MB' },
   { name: 'Zipformer', engine: 'sherpa-onnx · transducer', languages: ['ru'], groups: ['ru'], size: '70 MB' },
@@ -79,18 +80,20 @@ export const models: Model[] = [
   { name: 'Parakeet TDT v2', engine: 'sherpa-onnx · transducer', languages: ['en'], groups: ['en'], size: '631 MB' },
   { name: 'Canary 180M Flash', engine: 'sherpa-onnx · Canary', languages: ['en'], groups: ['en'], size: '198 MB' },
   { name: 'Moonshine base', engine: 'sherpa-onnx · Moonshine', languages: ['en'], groups: ['en'], size: '274 MB' },
-  multilingualWhisper('Whisper medium', '≈823 MB'),
-  multilingualWhisper('Whisper small', '≈488 MB'),
-  multilingualWhisper('Whisper base', '≈148 MB'),
-  multilingualWhisper('Whisper tiny', '≈78 MB'),
-  englishWhisper('Whisper medium.en', '≈823 MB'),
-  englishWhisper('Whisper small.en', '≈264 MB'),
-  englishWhisper('Whisper base.en', '≈82 MB'),
-  englishWhisper('Whisper tiny.en', '≈44 MB'),
+  multilingualWhisper('Whisper medium', '≈785 MB'),
+  multilingualWhisper('Whisper small', '≈466 MB'),
+  multilingualWhisper('Whisper base', '≈142 MB'),
+  multilingualWhisper('Whisper tiny', '≈75 MB'),
+  englishWhisper('Whisper medium.en', '≈785 MB'),
+  englishWhisper('Whisper small.en', '≈252 MB'),
+  englishWhisper('Whisper base.en', '≈78 MB'),
+  englishWhisper('Whisper tiny.en', '≈42 MB'),
 ];
 
-/** LLM providers the formatting step ships presets for. */
-export const llmProviders = ['OpenAI', 'Anthropic', 'Gemini', 'Ollama', 'LM Studio'];
+/** Formatting providers and common compatible servers. */
+export const llmProviders = ['OpenAI', 'Anthropic', 'Gemini', 'OpenCode Go', 'Ollama', 'LM Studio'];
+
+export const speechProviders = ['OpenAI', 'Groq', 'ElevenLabs Scribe', 'Azure Speech (MAI-Transcribe)', 'Gemini Transcribe'];
 
 /** Local recognition runtimes, as `engine` names them in the catalog above. */
 export const engines = ['whisper.cpp', 'sherpa-onnx', 'tinyasr'];

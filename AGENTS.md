@@ -1,6 +1,6 @@
 # Working in Sotto
 
-Sotto is a local-first desktop speech-to-text app for Windows x64, macOS arm64, and Linux x86_64 (X11 and Wayland). A Tauri/Rust backend (`desktop/src-tauri/`) owns audio capture, local Whisper and Sherpa-ONNX engines, optional cloud STT/LLM adapters, clipboard/paste integration, settings, history, telemetry, and the `sottoctl` CLI; a React/TypeScript frontend (`desktop/src/`) renders the Settings and Overlay windows over a thin IPC bridge (`desktop/src/bridge/`).
+Sotto is a local-first desktop speech-to-text app for Windows x64, macOS arm64, and Linux x86_64 (X11 and Wayland). A Tauri/Rust backend (`desktop/src-tauri/`) owns audio capture, local Whisper, Sherpa-ONNX and TinyASR engines, optional cloud STT/LLM adapters, clipboard/paste integration, settings, history, telemetry, and the `sottoctl` CLI; a React/TypeScript frontend (`desktop/src/`) renders the Settings and Overlay windows over a thin IPC bridge (`desktop/src/bridge/`).
 
 Keep this file focused on durable product principles, traps, and workflow defaults; detailed guides live in `docs/`.
 
@@ -31,7 +31,7 @@ The most common defect is a fix that works on the single path tested and breaks 
 
 - **Windows & flows:** Settings, Recording Overlay, native system tray, and File Transcription (must stay independent of focused-window paste and dictation history).
 - **Platforms:** Windows x64, macOS arm64, and Linux x86_64 (X11 and Wayland portals/layer-shell); verify claims against [docs/platforms.md](docs/platforms.md).
-- **Engines & states:** Local Whisper, local Sherpa (offline and streaming), and optional cloud providers; cover `start`, `stop`, `cancel`, `loading`, `empty`, `error`, and `retry` states.
+- **Engines & states:** Local Whisper, Sherpa (offline and streaming), TinyASR (language packs and preview), and optional cloud providers; cover `start`, `stop`, `cancel`, `loading`, `empty`, `error`, and `retry` states.
 - **UI consistency:** Reuse `desktop/src/styles.css` tokens and `desktop/src/components/` primitives (`Card`, `Modal`, etc.) instead of ad-hoc CSS. Verify dark/light themes, keyboard focus, and localization.
 
 ## Engineering, testing, and verification
@@ -40,4 +40,4 @@ The most common defect is a fix that works on the single path tested and breaks 
 - **Code & IPC:** Keep comments concise and focused on *why* (constraints, contracts), not *what*. When changing an IPC contract, update Rust, `desktop/src/bridge/`, and bridge tests together.
 - **Language & i18n:** Write code, comments, commits, and PRs in English. UI localization is gettext-style (`desktop/src/i18n/`): `t("...")` calls use the Russian string as the lookup key, with translations in `desktop/src/i18n/en.ts` and `desktop/src/i18n/locales/*.json` (18 locales, verified by `i18n:check`).
 - **Checks:** Run `cargo xtask check` from the repo root (`--all` adds Windows setup, `site/`, `scripts/` tests, and `docs gate`), which enforces typecheck, lint, unit + architectural tests (`desktop/src/architecture.test.ts`), i18n parity, bundle budgets, and doc/repo hygiene. For Rust edits, also run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo test --locked --workspace` in `desktop/src-tauri/`.
-- **Reporting & docs:** Update public guides only when user-facing behavior, config, commands, platform support, or privacy changes. Never open a PR unless asked. Report the exact checks run, their outcomes, and any unverified native behavior.
+- **Reporting & docs:** Update public guides only when user-facing behavior, config, commands, platform support, or privacy changes. Site claims follow the latest stable release. Mark unreleased behavior in main-branch guides. Never open a PR unless asked. Report the exact checks run, their outcomes, and any unverified native behavior.

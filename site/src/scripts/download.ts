@@ -1,3 +1,4 @@
+import { filenames, platforms, type Platform } from '../data/platforms';
 import { format, type Behaviour, type Runtime } from './runtime';
 
 interface ReleaseAsset {
@@ -25,7 +26,7 @@ export const initDownload = (runtime: Runtime, config: Config): Behaviour => {
   const s = strings.dialog;
 
   const dialog = query<HTMLDialogElement>('[data-download-dialog]');
-  const target = query<HTMLAnchorElement>('[data-download-target]');
+  const actions = query('[data-download-actions]');
   const status = query('[data-download-resolution]');
   const installSteps = query('[data-install-steps]');
 
@@ -34,30 +35,16 @@ export const initDownload = (runtime: Runtime, config: Config): Behaviour => {
   let sequence = 0;
   let returnFocus: HTMLElement | null = null;
 
-  /** Only ever links to an asset served from this repository's release path. */
-  const officialAssetURL = (value: string): string | null => {
-    try {
-      const url = new URL(value);
-      return url.protocol === 'https:' &&
-        url.hostname === 'github.com' &&
-        url.pathname.toLowerCase().startsWith(config.assetPrefix)
-        ? url.href
-        : null;
-    } catch {
-      return null;
-    }
+  const button = (href: string, label: string) => {
+    const link = document.createElement('a');
+    link.className = 'button button-primary dialog-download';
+    link.dataset.downloadTarget = '';
+    link.href = href;
+    link.textContent = label;
+    return link;
   };
 
-  const getAsset = (release: Release, platform: 'macos' | 'windows') =>
-    release.assets.find((asset) => {
-      if (typeof asset.name !== 'string' || typeof asset.browser_download_url !== 'string') return false;
-      if (!officialAssetURL(asset.browser_download_url)) return false;
-      return platform === 'macos'
-        ? /\.dmg$/i.test(asset.name) && /(aarch64|arm64)/i.test(asset.name)
-        : /\.exe$/i.test(asset.name) && /(x64|x86_64)/i.test(asset.name);
-    });
-
-  const resolve = async (platform: 'macos' | 'windows', current: number) => {
+  const resolve = async (platform: Platform, current: number) => {
     downloadAbort?.abort();
     const controller = new AbortController();
     downloadAbort = controller;
@@ -78,23 +65,28 @@ export const initDownload = (runtime: Runtime, config: Config): Behaviour => {
         if (!data || typeof data !== 'object' || !('assets' in data) || !Array.isArray(data.assets)) {
           throw new Error('Unrecognized release response');
         }
+        if (signal.aborted || current !== sequence || controller.signal.aborted) return;
         release = data as Release;
         cachedRelease = release;
       }
 
       if (signal.aborted || current !== sequence || !dialog?.open) return;
 
-      const asset = getAsset(release, platform);
-      const url = asset && typeof asset.browser_download_url === 'string'
-        ? officialAssetURL(asset.browser_download_url)
-        : null;
-
-      if (target && url) {
-        target.href = url;
-        // Text nodes only: remote release metadata is never interpreted as markup.
-        target.replaceChildren(document.createTextNode(platform === 'macos' ? s.directMac : s.directWindows));
-        const version = typeof release.tag_name === 'string' ? release.tag_name.slice(0, 40) : s.latestRelease;
-        text(status, format(s.resolved, { version }));
+      const links = [];
+      const tag = release.tag_name;
+      if (typeof tag === 'string' && /^v\d+\.\d+\.\d+$/.test(tag)) {
+        const names = filenames(tag.slice(1));
+        for (const kind of platforms[platform].assets) {
+          const name = names[kind];
+          const url = `${config.assetPrefix}${tag}/${name}`;
+          if (release.assets.some((asset) => asset?.name === name && asset.browser_download_url === url)) {
+            links.push(button(url, s.direct[kind]));
+          }
+        }
+      }
+      if (links.length) {
+        actions?.replaceChildren(...links);
+        text(status, format(s.resolved, { version: String(tag) }));
       } else {
         text(status, s.choosePlatform);
       }
@@ -116,15 +108,15 @@ export const initDownload = (runtime: Runtime, config: Config): Behaviour => {
           return;
         }
 
+        const platform = link.dataset.download as Platform | undefined;
+        if (!platform || !Object.hasOwn(platforms, platform)) return;
         event.preventDefault();
-        const platform = link.dataset.download === 'windows' ? 'windows' : 'macos';
         returnFocus = link;
         sequence += 1;
 
-        text(query('#download-dialog-heading'), platform === 'macos' ? s.titleMac : s.titleWindows);
-        text(query('[data-download-description]'), platform === 'macos' ? s.descriptionMac : s.descriptionWindows);
-
-        const steps = platform === 'macos' ? s.stepsMac : s.stepsWindows;
+        const { title, description, steps } = s.setup[platform];
+        text(query('#download-dialog-heading'), title);
+        text(query('[data-download-description]'), description);
         installSteps?.replaceChildren(
           ...steps.map((step) => {
             const item = document.createElement('li');
@@ -133,11 +125,7 @@ export const initDownload = (runtime: Runtime, config: Config): Behaviour => {
           }),
         );
 
-        if (target) {
-          target.href = config.releases;
-          target.textContent = s.openRelease;
-        }
-
+        actions?.replaceChildren(button(config.releases, s.openRelease));
         text(status, s.checking);
         if (!dialog.open) dialog.showModal();
         document.body.classList.add('dialog-open');
