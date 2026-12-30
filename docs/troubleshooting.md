@@ -8,6 +8,16 @@ Expected: builds do not carry a publisher certificate yet. Follow [Verifying a d
 
 Ad-hoc / unsigned builds are identified by code hash, so an update looks like a new app to macOS TCC while the old Accessibility switch still appears enabled. Grant microphone access, then **remove** Sotto from **Privacy & Security → Accessibility** and re-add the updated `/Applications/Sotto.app` (toggling the switch alone does not clear a stale entry). See [code signing](RELEASE.md#code-signing-checklist).
 
+## Linux installation, shortcuts and paste
+
+- **AppImage will not start.** Check the executable bit and the x86_64 glibc requirement. If FUSE is missing, try `APPIMAGE_EXTRACT_AND_RUN=1 ./Sotto_X.Y.Z_amd64.AppImage` with the actual filename. See [host libraries](platforms.md#linux-packages).
+- **No microphone.** Try System default microphone. Check the desktop input route and [ALSA integration](platforms.md#linux-desktop-integration).
+- **Wayland.** Check Global Shortcuts and Remote Desktop permissions separately. For a missing shortcut portal, bind `Sotto --toggle-dictation` in desktop settings while Sotto is running. Mixed keyboard layouts can prevent automatic paste. Recover text from History. Notifications can replace the overlay when layer-shell is unavailable. See [Wayland](platforms.md#wayland).
+- **X11.** Check that the keymap has a Latin V without Shift and that XTest is available. Extra mouse buttons and right modifiers need XInput 2.1.
+- **Provider keys will not save.** Check that a Secret Service keyring is running and unlocked.
+
+Include your distribution, package format and X11 or Wayland session when reporting the issue.
+
 ## The hotkey, microphone, or paste action does not work
 
 1. Confirm OS permissions and check that no other app owns the hotkey.

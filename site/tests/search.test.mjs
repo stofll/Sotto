@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'bun:test';
 import { en } from '../src/i18n/en.ts';
 import { ru } from '../src/i18n/ru.ts';
-import { models } from '../src/data/product.ts';
+import { catalog as models } from '../src/data/published-models.ts';
+import { platforms } from '../src/data/platforms.ts';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const origin = 'https://sotto.today';
@@ -102,12 +103,25 @@ for (const [locale, t] of Object.entries({ en, ru })) {
       assert.ok(summary.includes(item.answer), `${item.id}: text summary must use the visible answer`);
       assert.ok(summary.includes(`${origin}/${prefix}#faq-${item.id}`));
     }
+    assert.deepEqual(Object.keys(platforms).sort(), ['linux', 'macos', 'windows']);
+    for (const [id, { name, label }] of Object.entries(platforms)) {
+      assert.ok(app.operatingSystem.includes(label));
+      assert.ok(page.name.includes(name) && page.description.includes(name));
+      assert.ok(tags(html, 'a').some((a) => a['data-download'] === id && a.href === app.downloadUrl));
+      assert.ok(summary.includes(label) && t.faq.items.find((i) => i.id === 'platforms').answer.includes(label));
+    }
+    const privacy = await read(prefix + 'privacy/index.html');
+    const enabled = locale === 'en' ? /telemetry is (on|enabled) by default/i : /телеметрия включена по умолчанию/i;
+    assert.match(t.faq.items.find((i) => i.id === 'privacy').answer, enabled);
+    assert.match(privacy, enabled);
     for (const model of models) {
       const line = summary.split('\n').find((line) => line.startsWith(`- ${model.name} (${model.engine}):`));
       assert.ok(line?.includes(model.size), `${model.name}: summary size differs from the catalog`);
+      const card = html.split('<strong>' + model.name + '</strong>')[1]?.split('</li>')[0];
+      assert.equal(card?.includes(t.models.streaming), !!model.streaming, model.name);
+      assert.equal(line.includes(t.models.streaming), !!model.streaming, model.name);
       if (model.packCount) {
         const note = t.models.packNote.replace('{count}', String(model.packCount));
-        const card = html.split(`<strong>${model.name}</strong>`)[1]?.split('</li>')[0];
         assert.ok(card?.includes(note), `${model.name}: missing pack details on the card`);
         assert.ok(line.includes(note), `${model.name}: missing pack details in the summary`);
       }
@@ -129,4 +143,12 @@ test('conventional crawler paths redirect to files the build emits', async () =>
     await assert.rejects(stat(join(dist, from.slice(1))), `${from}: a real file would shadow the redirect`);
     assert.ok((await stat(join(dist, to.slice(1)))).size > 0, `${from}: target ${to} is missing from the build`);
   }
+});
+
+test('the opt-out notice tracks the native default and privacy guide', async () => {
+  const source = await readFile(new URL('../../desktop/src-tauri/src/telemetry.rs', import.meta.url), 'utf8');
+  const defaultSetting = source.split('pub fn enabled_from_value(')[1]?.split('}')[0];
+  assert.match(defaultSetting, /\.unwrap_or\(true\)/, 'Review the FAQ and privacy pages when telemetry defaults change');
+  const guide = await readFile(new URL('../../docs/privacy.md', import.meta.url), 'utf8');
+  assert.match(guide, /enabled by default \(opt-out\)/);
 });

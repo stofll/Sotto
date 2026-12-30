@@ -95,10 +95,11 @@ def test_capture_readme_screenshot(app, page, locale, theme, screen):
             )
         ).to_be_visible()
         cards = page.locator(".model-card2")
-        expect(cards).to_have_count(len(MODELS))
+        single_models = [model for model in MODELS if model["engine"] != "tinyasr"]
+        expect(cards).to_have_count(len(single_models) + 1)
         assert {card.get_attribute("data-testid") for card in cards.all()} == {
-            f"model-{model['id']}" for model in MODELS
-        }
+            f"model-{model['id']}" for model in single_models
+        } | {"tinyasr-packs"}
         # Keep a normal window; leave the remaining catalog available by scrolling.
         page.get_by_role("button", name="Whisper", exact=True).click()
         page.locator(".win__main").evaluate("element => { element.scrollTop = 0; }")

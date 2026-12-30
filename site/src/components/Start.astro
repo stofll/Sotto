@@ -1,4 +1,5 @@
 ---
+import { platforms } from '../data/platforms';
 import { LINKS } from '../data/product';
 import { translationsFor } from '../i18n/context';
 
@@ -25,14 +26,12 @@ const s = t.start;
       modified click, the link simply goes to the release page. The reader's
       own platform is moved first and filled by scripts/platform.ts. */}
   <div class="platforms" data-reveal="80" data-platforms>
-    <a class="platform" href={LINKS.releases} data-download="windows">
-      <strong>{s.windows}</strong>
-      <span class="mono">{s.windowsFormats}</span>
-    </a>
-    <a class="platform" href={LINKS.releases} data-download="macos">
-      <strong>{s.mac}</strong>
-      <span class="mono">.dmg</span>
-    </a>
+    {Object.entries(platforms).map(([id, platform]) => (
+      <a class="platform" href={LINKS.releases} data-download={id}>
+        <strong>{platform.label}</strong>
+        <span class="mono">{platform.formats}</span>
+      </a>
+    ))}
   </div>
-  <span class="section-note">{s.note}</span>
+  <span class="section-note">{s.note}{' '}<a href={LINKS.linux}>{s.linuxGuide} ↗</a></span>
 </section>

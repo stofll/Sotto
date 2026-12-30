@@ -40,6 +40,102 @@ def fits_width(page):
 
 
 @pytest.mark.parametrize("locale", ["ru", "en"])
+def test_linux_downloads_and_platform_switch(browser, locale):
+    page = browser.new_page(
+        viewport={"width": 390, "height": 850}, reduced_motion="reduce"
+    )
+    page.add_init_script("""
+        Object.defineProperty(navigator, "userAgentData", {value: {platform: "Linux"}});
+        Object.defineProperty(navigator, "platform", {value: "Linux x86_64"});
+    """)
+    names = [
+        "Sotto_0.5.2_amd64.deb",
+        "Sotto_0.5.2_amd64.AppImage",
+        "Sotto_0.5.2_aarch64.dmg",
+        "Sotto-v0.5.2-windows-x64-setup.exe",
+        "Sotto_0.5.2_arm64.deb",
+    ]
+    base = "https://github.com/stofll/Sotto/releases/download/v0.5.2/"
+    assets = [{"name": name, "browser_download_url": base + name} for name in names]
+    page.route(
+        "https://api.github.com/**",
+        lambda route: route.fulfill(json={"tag_name": "v0.5.2", "assets": assets}),
+    )
+    page.goto(site_url(locale))
+    expect(page.locator(".platform").first).to_have_attribute("data-download", "linux")
+    hero = page.locator(".hero [data-platform-cta]")
+    expect(hero).to_contain_text("Linux")
+    links = page.locator("[data-download-target]")
+    for button, expected in [
+        (hero, names[:2]),
+        (page.locator('.platform[data-download="macos"]'), names[2:3]),
+        (page.locator('.platform[data-download="windows"]'), names[3:4]),
+    ]:
+        button.focus()
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("dialog")).to_be_visible()
+        expect(links.first).to_have_attribute("href", base + expected[0])
+        assert [link.get_attribute("href") for link in links.all()] == [
+            base + name for name in expected
+        ]
+        assert fits_width(page)
+        page.keyboard.press("Escape")
+        expect(button).to_be_focused()
+    page.context.close()
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_untrusted_or_unavailable_download_falls_back_to_releases(browser, status):
+    page = browser.new_page(reduced_motion="reduce")
+    page.route(
+        "https://api.github.com/**",
+        lambda route: route.fulfill(
+            status=status,
+            json={
+                "tag_name": "v0.5.2",
+                "assets": [
+                    {
+                        "name": "Sotto_0.5.2_amd64.deb",
+                        "browser_download_url": "https://example.org/file.deb",
+                    }
+                ],
+            },
+        ),
+    )
+    page.goto(site_url("en"))
+    page.locator('.platform[data-download="linux"]').click()
+    expect(page.locator("[data-download-resolution]")).to_contain_text("release page")
+    expect(page.locator("[data-download-target]")).to_have_attribute(
+        "href", "https://github.com/stofll/Sotto/releases/latest"
+    )
+    page.context.close()
+
+
+@pytest.mark.parametrize(
+    "platform,agent",
+    [
+        ("Linux armv8l", "Android"),
+        ("Linux aarch64", "Linux aarch64"),
+        ("Linux aarch64", "Mozilla/5.0 (X11; Linux x86_64)"),
+        ("Linux ppc64le", "Mozilla/5.0 (X11; Linux ppc64le)"),
+        ("Linux", "Mozilla/5.0 (X11; Linux)"),
+    ],
+)
+def test_no_linux_shortcut_on_mobile_or_arm(browser, platform, agent):
+    page = browser.new_page(user_agent=agent, reduced_motion="reduce")
+    page.add_init_script(f"""
+        Object.defineProperty(navigator, "userAgentData", {{value: undefined}});
+        Object.defineProperty(navigator, "platform", {{value: "{platform}"}});
+    """)
+    page.goto(site_url("en"))
+    expect(page.locator(".hero [data-platform-cta]")).to_have_attribute(
+        "href", "#start"
+    )
+    expect(page.locator(".platform")).to_have_count(3)
+    page.context.close()
+
+
+@pytest.mark.parametrize("locale", ["ru", "en"])
 @pytest.mark.parametrize("width", [390, 1440])
 @pytest.mark.parametrize("appearance", ["light", "dark"])
 def test_layout_features_and_catalog(browser, locale, width, appearance):
@@ -345,6 +441,13 @@ def test_without_javascript(browser, locale):
     page = context.new_page()
     page.goto(site_url(locale))
     desk = page.locator("[data-desk]")
+    expect(page.locator(".platform")).to_have_count(3)
+    linux = page.locator('.platform[data-download="linux"]')
+    expect(linux).to_be_visible()
+    expect(linux).to_have_attribute(
+        "href", "https://github.com/stofll/Sotto/releases/latest"
+    )
+    expect(linux).to_contain_text(".deb / AppImage")
     expect(desk).to_have_attribute("data-phase", "done")
     expect(desk.locator("[data-desk-text]")).not_to_have_text("")
     expect(desk.locator(".ov-done")).to_be_visible()

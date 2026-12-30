@@ -1,5 +1,6 @@
 ---
 import { capabilities } from '../data/capabilities';
+import { platformLabels } from '../data/platforms';
 import { AUTHOR, LINKS, OG_IMAGE, REPO } from '../data/product';
 import { latestRelease } from '../data/release';
 import { translationsFor } from '../i18n/context';
@@ -32,7 +33,7 @@ const application = {
   image: new URL(OG_IMAGE.path(locale), Astro.site).href,
   applicationCategory: 'UtilitiesApplication',
   applicationSubCategory: 'Speech recognition',
-  operatingSystem: ['Windows x64', 'macOS arm64 (Apple Silicon)'],
+  operatingSystem: platformLabels,
   inLanguage: ['en', 'ru'],
   isAccessibleForFree: true,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },

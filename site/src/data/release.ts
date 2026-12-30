@@ -1,3 +1,4 @@
+import { filenames } from './platforms.ts';
 import { RELEASES_API } from './product.ts';
 
 /**
@@ -20,8 +21,16 @@ const parseRelease = (data: unknown): Release | null => {
 const resolveRelease = async (): Promise<Release | null> => {
   const metadata = process.env.SOTTO_RELEASE_METADATA;
   if (metadata !== undefined) {
-    const release = parseRelease(JSON.parse(metadata));
+    const data = JSON.parse(metadata);
+    const release = parseRelease(data);
     if (!release) throw new Error('Invalid SOTTO_RELEASE_METADATA');
+    if (data.asset_names !== undefined) {
+      for (const name of Object.values(filenames(release.version.replace(/^v/, '')))) {
+        if (!Array.isArray(data.asset_names) || !data.asset_names.includes(name)) {
+          throw new Error(`Missing stable release download: ${name}`);
+        }
+      }
+    }
     return release;
   }
 

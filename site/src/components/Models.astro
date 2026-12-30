@@ -1,5 +1,6 @@
 ---
-import { LINKS, engines, llmProviders, models } from '../data/product';
+import { LINKS, engines, llmProviders, speechProviders } from '../data/product';
+import { catalog as models, featuredModels } from '../data/published-models';
 import { format } from '../i18n';
 import { translationsFor } from '../i18n/context';
 
@@ -7,7 +8,7 @@ const { t } = translationsFor(Astro.currentLocale);
 const m = t.models;
 const total = models.length;
 const filters = Object.entries(m.filters) as [keyof typeof m.filters, string][];
-const featured = ['GigaAM v3', 'Nemotron 3.5', 'Parakeet TDT v3', 'Whisper turbo'].map((name) => models.find((model) => model.name === name)!);
+const featured = featuredModels(['GigaAM v3', 'Nemotron 3.5', 'Parakeet TDT v3', 'Whisper turbo']);
 ---
 
 <section id="models" class="section container" data-screen-label="05 Models">
@@ -73,7 +74,7 @@ const featured = ['GigaAM v3', 'Nemotron 3.5', 'Parakeet TDT v3', 'Whisper turbo
     <dl>
       <div><dt>{m.providers.local}</dt><dd><ul class="pill-list">{engines.map((name) => <li>{name}</li>)}</ul></dd></div>
       <div><dt>{m.providers.llm}</dt><dd><ul class="pill-list">{[...llmProviders, m.providers.compatible].map((name) => <li>{name}</li>)}</ul></dd></div>
-      <div><dt>{m.providers.cloud}</dt><dd><ul class="pill-list"><li>{m.providers.compatible}</li></ul></dd></div>
+      <div><dt>{m.providers.cloud}</dt><dd><ul class="pill-list">{[...speechProviders, m.providers.compatible].map((name) => <li>{name}</li>)}</ul></dd></div>
     </dl>
   </div>
 </section>

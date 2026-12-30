@@ -28,8 +28,7 @@ export interface Behaviour {
 
 export interface RuntimeStrings {
   /** Download button labels once the reader's system is known. */
-  downloadWindows: string;
-  downloadMac: string;
+  downloadFor: Dictionary['hero']['downloadFor'];
   /** `{shown}` of `{total}`, for the model filter. */
   modelCount: string;
   /** The shape comes from the dictionary. An approximate Record would hide a
