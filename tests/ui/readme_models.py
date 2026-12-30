@@ -72,7 +72,7 @@ def catalog(tinyasr_installed: tuple[str, ...] = ()):
                         "engine": "tinyasr",
                         "compute_backend": "CPU",
                         "cpu_only": True,
-                        "streaming": False,
+                        "streaming": True,
                         "quantization": "int4",
                         "recommended": False,
                         "downloaded": model_id in tinyasr_installed,

@@ -189,6 +189,15 @@ function DownloadSpaceWarning({ assessment }: { assessment: ModelAssessment }) {
   );
 }
 
+function StreamingBadge() {
+  return (
+    <Hint asChild text={t("Показывает текст по ходу диктовки, не дожидаясь конца записи.")}><span className="model-card2__param">
+      <Icon name="spark" size={11}/>
+      {t("Потоковая")}
+    </span></Hint>
+  );
+}
+
 function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onDownload, onDelete }: {
   packs: ModelInfo[];
   model: ModelInfo;
@@ -214,6 +223,7 @@ function PackCard({ packs, model, onChange, active, busy, assessment, onUse, onD
     <article data-testid="tinyasr-packs" className={`model-card2 model-packs ${state}`}>
       <div className="model-packs__head">
         <span className="model-card2__name">{t("Языковой пакет")}</span>
+        {model.streaming && <StreamingBadge/>}
         <ModelMeters value={assessment}/>
       </div>
       <div className="model-packs__row">
@@ -384,12 +394,7 @@ function ModelCard({ model, assessment, active, busy, onSelect, onDownload, onDe
           <Icon name="globe" size={11}/>
           {summary}
         </span></Hint>
-        {model.streaming && (
-          <Hint asChild text={t("Показывает текст по ходу диктовки, не дожидаясь конца записи.")}><span className="model-card2__param">
-            <Icon name="spark" size={11}/>
-            {t("Потоковая")}
-          </span></Hint>
-        )}
+        {model.streaming && <StreamingBadge/>}
         </div>
         <ModelMeters value={assessment}/>
       </div>

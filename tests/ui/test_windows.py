@@ -217,8 +217,12 @@ def test_overlay_streaming_preview(app, page):
     ui.emit("live-preview-armed", {"session_id": 1, "armed": True})
     ui.emit("transcription-delta", {"session_id": 1, "text": "Synthetic live preview"})
     expect(page.get_by_test_id("overlay")).to_contain_text("Synthetic live preview")
-    ui.emit("recording-stopped", 1)
+    ui.emit("transcription-delta", {"session_id": 1, "text": ""})
     expect(page.get_by_test_id("overlay")).not_to_contain_text("Synthetic live preview")
+    ui.emit("transcription-delta", {"session_id": 1, "text": "Updated draft"})
+    expect(page.get_by_test_id("overlay")).to_contain_text("Updated draft")
+    ui.emit("recording-stopped", 1)
+    expect(page.get_by_test_id("overlay")).not_to_contain_text("Updated draft")
 
 
 @pytest.mark.parametrize("phase", ["recording", "processing", "loading", "done"])
@@ -337,6 +341,18 @@ def test_overlay_timer_stops_after_recording_and_reset(app, page):
     page.clock.run_for(5000)
     ui.emit("recording-started", 2)
     expect(page.locator(".overlay-timer")).to_have_text("00:00")
+
+
+def test_mini_word_counter_tracks_retracted_draft(app, page):
+    recipe = {"shell": "mini", "slots": {"start": "timer", "end": "words"}}
+    ui = app("overlay", config={"overlay": {"recipe": recipe}})
+    ui.emit("recording-started", 1)
+    ui.emit("live-preview-armed", {"session_id": 1, "armed": True})
+    counter = page.locator('[data-filled="words"] b')
+    ui.emit("transcription-delta", {"session_id": 1, "text": "Two words"})
+    expect(counter).to_have_text("2")
+    ui.emit("transcription-delta", {"session_id": 1, "text": ""})
+    expect(counter).to_have_text("0")
 
 
 def test_glow_hides_placeholder_without_live_preview(app, page):

@@ -1607,8 +1607,7 @@ pub enum ModelEngine {
     SherpaOmnilingualCtc,
     SherpaQwen3Asr,
     SherpaGigaamRnnt,
-    /// A streaming transducer: the only family that can return text as speech
-    /// goes rather than after the recording stops.
+    /// A Sherpa transducer that can reuse its live stream for the final result.
     SherpaStreamingTransducer,
 }
 
@@ -1632,7 +1631,7 @@ impl ModelEngine {
     /// Whether the engine returns text as speech goes. The live preview picks a
     /// model only among these; the rest stay silent until the recording ends.
     pub const fn is_streaming(self) -> bool {
-        matches!(self, Self::SherpaStreamingTransducer)
+        matches!(self, Self::SherpaStreamingTransducer | Self::TinyAsr)
     }
 
     /// The files without which a family will not load. The single place this
@@ -3232,7 +3231,7 @@ mod tests {
     /// live preview picks a model by exactly this trait.
     #[cfg(sotto_sherpa)]
     #[test]
-    fn only_the_streaming_family_is_marked_streaming() {
+    fn catalog_marks_live_preview_engines_as_streaming() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::test_support::EnvGuard::set("SOTTO_MODELS_DIR", root.path());
         assert!(ModelEngine::SherpaStreamingTransducer.is_streaming());
@@ -3246,6 +3245,9 @@ mod tests {
             .unwrap();
         let offline = models.iter().find(|m| m.id == "zipformer-ru").unwrap();
         assert!(streaming.streaming);
+        assert!(models
+            .iter()
+            .any(|m| m.id == "tinyasr-en-ru-uk" && m.streaming));
         assert!(!offline.streaming);
         // Both Russian, both in one family — only the engine tells them apart.
         assert_eq!(streaming.family.as_deref(), Some("Zipformer"));

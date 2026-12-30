@@ -585,8 +585,11 @@ mod model_restore_tests {
         // if validation/loading has not begun when recording stops, restoration
         // already owns the first queue slot.
         queue_model_restore(&tx, "tiny", unloaded_spec()).unwrap();
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         tx.try_send(EngineCommand::PreviewChunk {
             session_id: 1,
             offset: 0,
@@ -630,8 +633,11 @@ mod model_restore_tests {
     #[test]
     fn failed_enqueue_does_not_report_a_pending_restore() {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tx.try_send(EngineCommand::PreviewReset { session_id: 1 })
-            .unwrap();
+        tx.try_send(EngineCommand::PreviewReset {
+            session_id: 1,
+            language: None,
+        })
+        .unwrap();
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
         drop(rx);
         assert!(queue_model_restore(&tx, "tiny", unloaded_spec()).is_err());
@@ -1275,10 +1281,18 @@ pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureResto
     crate::sounds::play(app, crate::sounds::Cue::Start);
     // Ducking skips our own audio session, so the cue stays audible even
     // though it is still playing when this lands.
-    if let Some(cfg) = config {
+    if let Some(cfg) = &config {
         crate::output_volume::duck(cfg.as_value());
     }
-    let armed = start_live_preview(&state, session_id, model.as_deref());
+    let armed = start_live_preview(
+        &state,
+        session_id,
+        model.as_deref(),
+        config
+            .as_ref()
+            .map(|cfg| cfg.as_value())
+            .unwrap_or(&Value::Null),
+    );
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
     // word: otherwise the window changes shape mid-phrase.
@@ -1353,13 +1367,58 @@ fn preview_has_room(capacity: usize) -> bool {
     capacity > PREVIEW_QUEUE_RESERVE
 }
 
-fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) -> bool {
-    let streams = model
-        .and_then(|model| crate::model::model_engine(model).ok())
-        .is_some_and(|engine| engine.is_streaming());
-    if !streams {
+fn preview_enabled(engine: model::ModelEngine, config: &Value) -> bool {
+    // Sherpa reuses the live stream on stop. TinyASR uses it only for display.
+    match engine {
+        model::ModelEngine::TinyAsr => overlay_preferences::uses_live_text(config),
+        _ => engine.is_streaming(),
+    }
+}
+
+#[test]
+fn tinyasr_preview_follows_the_active_overlay() {
+    use model::ModelEngine::{SherpaStreamingTransducer, TinyAsr, Whisper};
+    use serde_json::json;
+    let recipe = |shell: &str, slots: Value| json!({"recipe": {"shell": shell, "slots": slots}});
+    for (overlay, expected) in [
+        (json!({}), true),
+        (json!({"form":"glow"}), true),
+        (json!({"form":"bead"}), false),
+        (
+            recipe("mini", json!({"start":"timer","end":"level"})),
+            false,
+        ),
+        (recipe("mini", json!({"below":"draft"})), false),
+        (recipe("pill", json!({"center":"words"})), false),
+        (recipe("card", json!({"body":"level"})), false),
+        (recipe("bead", json!({"core":"level"})), false),
+        (recipe("stack", json!({"top":"timer"})), false),
+        (recipe("pill", json!({"below":"draft"})), true),
+        (recipe("island", json!({"below":"draft"})), true),
+        (recipe("card", json!({"body":"draft"})), true),
+        (recipe("caps", json!({"lines":"draft"})), true),
+        (recipe("mini", json!({"end":"words"})), true),
+        (recipe("ring", json!({"hole":"pace"})), true),
+        (recipe("split", json!({"start":"words"})), true),
+        (recipe("notch", json!({"earL":"pace"})), true),
+    ] {
+        let config = json!({"overlay":overlay});
+        assert_eq!(preview_enabled(TinyAsr, &config), expected, "{config}");
+        assert!(preview_enabled(SherpaStreamingTransducer, &config));
+        assert!(!preview_enabled(Whisper, &config));
+    }
+}
+
+fn start_live_preview(
+    state: &AppState,
+    session_id: u64,
+    model: Option<&str>,
+    config: &Value,
+) -> bool {
+    let engine = model.and_then(|model| crate::model::model_engine(model).ok());
+    if !engine.is_some_and(|engine| preview_enabled(engine, config)) {
         log::debug!(
-            "session {session_id}: live preview off, model {:?} is not streaming",
+            "session {session_id}: live preview off, model {:?}",
             model.unwrap_or("<none>")
         );
         return false;
@@ -1372,7 +1431,10 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
     // chunk per call.
     let rx = state.recorder.attach_live_tap(48);
     let engine_tx = state.engine_cmd_tx.clone();
-    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset { session_id });
+    let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset {
+        session_id,
+        language: crate::config::explicit_language(config).map(str::to_owned),
+    });
     std::thread::spawn(move || {
         // The channel breaks when the recording stops and the tap is detached —
         // that is exactly the exit condition.
@@ -1394,6 +1456,11 @@ fn start_live_preview(state: &AppState, session_id: u64, model: Option<&str>) ->
             {
                 log::debug!("session {session_id}: preview chunk dropped, engine busy");
             }
+        }
+        if engine == Some(crate::model::ModelEngine::TinyAsr) {
+            // Cancel and empty recordings have no final decode to release the session.
+            let _ =
+                engine_tx.blocking_send(crate::whisper::EngineCommand::PreviewEnd { session_id });
         }
         log::debug!("session {session_id}: live preview tap closed");
     });
