@@ -66,6 +66,26 @@ fn choice(
         .unwrap_or(default)
 }
 
+/// Only text and small regions accept draft-dependent elements (overlayRecipe.ts).
+/// Ignore stale slots from another shell, just as the editor does.
+pub fn uses_live_text(config: &Value) -> bool {
+    let prefs = OverlayPreferences::from_config(config);
+    let slots = &config["overlay"]["recipe"]["slots"];
+    let draft = |key: &str| slots[key].as_str() == Some("draft");
+    let counter = |key: &str| matches!(slots[key].as_str(), Some("words" | "pace"));
+    match prefs.shell {
+        None => prefs.form != "bead",
+        Some("pill" | "island") => prefs.draft_row || counter("start") || counter("end"),
+        Some("card") => draft("body") || counter("footL") || counter("footR"),
+        Some("caps") => draft("lines") || counter("c1") || counter("c2"),
+        Some("mini") => counter("start") || counter("end"),
+        Some("split") => counter("start"),
+        Some("ring") => counter("hole"),
+        Some("notch") => counter("earL") || counter("earR"),
+        _ => false,
+    }
+}
+
 impl OverlayPreferences {
     pub fn from_config(config: &Value) -> Self {
         let value = &config["overlay"];

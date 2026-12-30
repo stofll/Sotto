@@ -46,7 +46,8 @@ fn preview_text(committed: &mut String, events: Vec<Event>) -> Option<String> {
             Event::Language(_) | Event::Eou { .. } => {}
         }
     }
-    draft.filter(|s| !s.is_empty())
+    // An empty Partial retracts a previous guess. None means nothing changed.
+    draft
 }
 
 #[test]
@@ -82,6 +83,24 @@ fn live_drafts_replace_unstable_words_and_keep_committed_sentences() {
         None
     );
     assert_eq!(committed, "First.");
+}
+
+#[test]
+fn tinyasr_preview_retraction_clears_only_the_unstable_text() {
+    let retract = || {
+        vec![Event::Partial {
+            open: vec![],
+            tail: vec![],
+        }]
+    };
+    let mut committed = String::new();
+    assert_eq!(preview_text(&mut committed, vec![]), None);
+    assert_eq!(preview_text(&mut committed, retract()).as_deref(), Some(""));
+    committed.push_str("First.");
+    assert_eq!(
+        preview_text(&mut committed, retract()).as_deref(),
+        Some("First.")
+    );
 }
 
 pub struct Recognizer {

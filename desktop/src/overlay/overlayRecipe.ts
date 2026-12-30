@@ -3,8 +3,8 @@ import { MATRIX_DENSITIES, MATRIX_PROCESS, MATRIX_SPEECH, type MatrixDensity, ty
 // A recipe is what the overlay constructor builds: a shell, which element sits
 // in each of its regions and how each is drawn, plus the style and motion.
 // Colour, size and position stay the overlay's own preferences. The native
-// side reads only the shell and whether the draft row is used (see
-// overlay_preferences.rs); everything else is normalised here.
+// side also checks draft and counter slots for live preview (see
+// overlay_preferences.rs). Keep their allowed regions in sync.
 
 export const SHELLS = ["pill", "card", "bead", "stack", "island", "caps", "mini", "split", "ring", "notch"] as const;
 export type Shell = typeof SHELLS[number];

@@ -1129,10 +1129,7 @@ impl Engine {
             self.preview_fed = Some(offset + samples.len());
         }
         match preview {
-            // A non-streaming model returns no hypothesis, and a streaming one
-            // none while a chunk decodes nothing new — we stay silent rather
-            // than send empty text: an empty string would wipe what the overlay
-            // already shows.
+            // Only an explicit empty update clears the previous hypothesis.
             Ok(None) => {}
             Ok(Some(text)) => {
                 if text != self.last_preview {

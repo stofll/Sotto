@@ -1290,7 +1290,8 @@ pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureResto
         model.as_deref(),
         config
             .as_ref()
-            .and_then(|cfg| crate::config::explicit_language(cfg.as_value())),
+            .map(|cfg| cfg.as_value())
+            .unwrap_or(&Value::Null),
     );
     // The overlay sized for live text looks different, and it must know that
     // from the start of the recording rather than from the first recognised
@@ -1366,16 +1367,58 @@ fn preview_has_room(capacity: usize) -> bool {
     capacity > PREVIEW_QUEUE_RESERVE
 }
 
+fn preview_enabled(engine: model::ModelEngine, config: &Value) -> bool {
+    // Sherpa reuses the live stream on stop. TinyASR uses it only for display.
+    match engine {
+        model::ModelEngine::TinyAsr => overlay_preferences::uses_live_text(config),
+        _ => engine.is_streaming(),
+    }
+}
+
+#[test]
+fn tinyasr_preview_follows_the_active_overlay() {
+    use model::ModelEngine::{SherpaStreamingTransducer, TinyAsr, Whisper};
+    use serde_json::json;
+    let recipe = |shell: &str, slots: Value| json!({"recipe": {"shell": shell, "slots": slots}});
+    for (overlay, expected) in [
+        (json!({}), true),
+        (json!({"form":"glow"}), true),
+        (json!({"form":"bead"}), false),
+        (
+            recipe("mini", json!({"start":"timer","end":"level"})),
+            false,
+        ),
+        (recipe("mini", json!({"below":"draft"})), false),
+        (recipe("pill", json!({"center":"words"})), false),
+        (recipe("card", json!({"body":"level"})), false),
+        (recipe("bead", json!({"core":"level"})), false),
+        (recipe("stack", json!({"top":"timer"})), false),
+        (recipe("pill", json!({"below":"draft"})), true),
+        (recipe("island", json!({"below":"draft"})), true),
+        (recipe("card", json!({"body":"draft"})), true),
+        (recipe("caps", json!({"lines":"draft"})), true),
+        (recipe("mini", json!({"end":"words"})), true),
+        (recipe("ring", json!({"hole":"pace"})), true),
+        (recipe("split", json!({"start":"words"})), true),
+        (recipe("notch", json!({"earL":"pace"})), true),
+    ] {
+        let config = json!({"overlay":overlay});
+        assert_eq!(preview_enabled(TinyAsr, &config), expected, "{config}");
+        assert!(preview_enabled(SherpaStreamingTransducer, &config));
+        assert!(!preview_enabled(Whisper, &config));
+    }
+}
+
 fn start_live_preview(
     state: &AppState,
     session_id: u64,
     model: Option<&str>,
-    language: Option<&str>,
+    config: &Value,
 ) -> bool {
     let engine = model.and_then(|model| crate::model::model_engine(model).ok());
-    if !engine.is_some_and(|engine| engine.is_streaming()) {
+    if !engine.is_some_and(|engine| preview_enabled(engine, config)) {
         log::debug!(
-            "session {session_id}: live preview off, model {:?} is not streaming",
+            "session {session_id}: live preview off, model {:?}",
             model.unwrap_or("<none>")
         );
         return false;
@@ -1390,7 +1433,7 @@ fn start_live_preview(
     let engine_tx = state.engine_cmd_tx.clone();
     let _ = engine_tx.try_send(crate::whisper::EngineCommand::PreviewReset {
         session_id,
-        language: language.map(str::to_owned),
+        language: crate::config::explicit_language(config).map(str::to_owned),
     });
     std::thread::spawn(move || {
         // The channel breaks when the recording stops and the tap is detached —
