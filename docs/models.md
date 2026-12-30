@@ -103,7 +103,7 @@ The engine is chosen from each bundle's manifest in `desktop/src-tauri/src/model
 | SenseVoice | SenseVoice small | SenseVoice | zh, en, ja, ko, yue | 229 MB | 717 |
 | Zipformer | Zipformer / Zipformer small | transducer / streaming | ru | 70 / 27 MB | 410 / 307 |
 | Parakeet | Parakeet unified | streaming transducer | en | 632 MB | 1434 |
-| Parakeet | Parakeet TDT v2 / v3 / Ultra | transducer | en / 25 languages / 25 languages | 631 / 639 / 600 MB | 1434 each |
+| Parakeet | Parakeet TDT v2 / v3 / Ultra | transducer | en / 25 languages / 25 languages | 631 / 639 / 600 MB | 1434 / 1434 / 1536 |
 | Qwen3 | Qwen3 ASR 0.6B | Qwen3 ASR | 30 languages (incl. ru/en; no uk) | 941 MB | 4096 |
 
 Key behavior and limits:

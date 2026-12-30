@@ -21,7 +21,8 @@ const detect = (): Platform | 'mobile' | null => {
   if (/Mac/i.test(platform) && navigator.maxTouchPoints > 1) return 'mobile';
   if (/Win/i.test(platform)) return 'windows';
   if (/Mac/i.test(platform)) return 'macos';
-  if (/^Linux\b/i.test(platform) && !/CrOS|arm|aarch|i[3-6]86/i.test(agent + ' ' + navigator.platform)) return 'linux';
+  const arch = agent + ' ' + navigator.platform;
+  if (/^Linux\b/i.test(platform) && /x86_64|amd64/i.test(arch) && !/CrOS|arm|aarch|i[3-6]86/i.test(arch)) return 'linux';
   return null;
 };
 

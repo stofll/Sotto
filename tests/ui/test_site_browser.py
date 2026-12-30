@@ -112,7 +112,14 @@ def test_untrusted_or_unavailable_download_falls_back_to_releases(browser, statu
 
 
 @pytest.mark.parametrize(
-    "platform,agent", [("Linux armv8l", "Android"), ("Linux aarch64", "Linux aarch64")]
+    "platform,agent",
+    [
+        ("Linux armv8l", "Android"),
+        ("Linux aarch64", "Linux aarch64"),
+        ("Linux aarch64", "Mozilla/5.0 (X11; Linux x86_64)"),
+        ("Linux ppc64le", "Mozilla/5.0 (X11; Linux ppc64le)"),
+        ("Linux", "Mozilla/5.0 (X11; Linux)"),
+    ],
 )
 def test_no_linux_shortcut_on_mobile_or_arm(browser, platform, agent):
     page = browser.new_page(user_agent=agent, reduced_motion="reduce")

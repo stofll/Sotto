@@ -185,8 +185,8 @@ jobs:
       - run: bun run build
         env:
           SOTTO_RELEASE_METADATA: ${{ steps.release.outputs.metadata }}
-      # Verify the exact production HTML and catalog against the published app.
-      - run: bun run test
+      # Verify the exact production HTML, CSP headers, and release metadata against the published app.
+      - run: bun test tests/headers.test.mjs tests/release.test.mjs tests/search.test.mjs
       - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
