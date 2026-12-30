@@ -4,7 +4,10 @@ import { test } from 'bun:test';
 import { publishedModels } from '../src/data/published-models.ts';
 import { models, llmProviders, speechProviders } from '../src/data/product.ts';
 
-const guide = await readFile(new URL('../../docs/models.md', import.meta.url), 'utf8');
+// docs/models.md follows main; compare it only against the working-tree manifest.
+const guide = process.env.SOTTO_STABLE_MODEL_RS
+  ? null
+  : await readFile(new URL('../../docs/models.md', import.meta.url), 'utf8');
 const native = await readFile(process.env.SOTTO_STABLE_MODEL_RS ||
   new URL('../../desktop/src-tauri/src/model.rs', import.meta.url), 'utf8');
 
@@ -23,8 +26,10 @@ test('Whisper sizes match desktop cards and the corresponding download artifacts
     assert.ok(bytes > 0, `Missing native artifact for ${id}`);
     const size = labels.get(model.name);
     assert.equal(model.size, '≈' + size, id);
-    const row = guide.split('\n').find((line) => line.startsWith('| ' + model.name + ' |'));
-    assert.ok(row?.includes('| ' + size + ' |'), id + ' is missing or outdated in docs/models.md');
+    if (guide) {
+      const row = guide.split('\n').find((line) => line.startsWith('| ' + model.name + ' |'));
+      assert.ok(row?.includes('| ' + size + ' |'), id + ' is missing or outdated in docs/models.md');
+    }
     // Desktop labels use whole MiB estimates, except for large-v3 (decimal GB).
     if (bytes >= 1e9) assert.equal(size, (bytes / 1e9).toFixed(1) + ' GB', id);
     else assert.ok(size.endsWith(' MB') && Math.abs(parseInt(size) - bytes / 2 ** 20) < 1, id);
@@ -96,10 +101,12 @@ test('TinyASR card shows separate packs and their first-download sizes', () => {
     const weight = pack.split(')')[0].match(/\],\s*"[^"]*",\s*([\d_]+),/)?.[1];
     assert.ok(weight, 'Missing TinyASR model bytes');
     const size = Math.round((bytes(weight) + sharedBytes) / 1e6);
-    const [, label, codes] = pack.match(/^\s*"[^"]+",\s*"([^"]+)",\s*\[([^\]]+)\]/);
-    const languages = [...codes.matchAll(/"([^"]+)"/g)].map(([, code]) => code);
-    const row = ['|', label, '|', languages.join(', '), '|', size, 'MB |'].join(' ');
-    assert.ok(guide.includes(row), 'Update docs/models.md for ' + label);
+    if (guide) {
+      const [, label, codes] = pack.match(/^\s*"[^"]+",\s*"([^"]+)",\s*\[([^\]]+)\]/);
+      const languages = [...codes.matchAll(/"([^"]+)"/g)].map(([, code]) => code);
+      const row = ['|', label, '|', languages.join(', '), '|', size, 'MB |'].join(' ');
+      assert.ok(guide.includes(row), 'Update docs/models.md for ' + label);
+    }
     return size;
   });
   assert.equal(card.size, `${Math.min(...sizes)}–${Math.max(...sizes)} MB`);
