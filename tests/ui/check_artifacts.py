@@ -6,19 +6,31 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+
+def _browsers_path():
+    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if override or sys.platform == "win32":
+        return override
+    if sys.platform == "darwin":
+        cache = Path.home() / "Library/Caches"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return str(cache / "ms-playwright")
+
+
 # Capture the real browser cache path before pytester overrides HOME on POSIX.
-_DEFAULT_BROWSERS_PATH = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or (
-    str(
-        Path.home()
-        / (
-            "Library/Caches/ms-playwright"
-            if sys.platform == "darwin"
-            else ".cache/ms-playwright"
-        )
-    )
-    if sys.platform != "win32"
-    else None
-)
+_DEFAULT_BROWSERS_PATH = _browsers_path()
+
+
+def test_linux_browser_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    assert _browsers_path() == str(Path.home() / ".cache/ms-playwright")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert _browsers_path() == str(tmp_path / "ms-playwright")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+    assert _browsers_path() == "0"
 
 
 def test_failure_artifacts(pytester, monkeypatch, browser_name):
