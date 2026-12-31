@@ -904,7 +904,9 @@ _CSP_LISTENER_SCRIPT = """window.addEventListener('securitypolicyviolation', eve
 @pytest.fixture
 def app(page, context, ui_server, pytestconfig, monkeypatch, browser_name):
     url, harness = ui_server
-    page.set_default_timeout(7000)
+    # WebKit's software WebGL shader compile for the overlay glow tile can take
+    # >7s under 3-worker CPU load on Linux CI; give WebKit action timeouts extra headroom.
+    page.set_default_timeout(12000 if browser_name == "webkit" else 7000)
     page.set_default_navigation_timeout(30000)
     errors = []
     asset_failures = []
