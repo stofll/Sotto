@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      ui: ${{ steps.filter.outputs.app }}
+      ui: ${{ steps.filter.outputs.ui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -52,7 +52,7 @@ jobs:
   browser-tests:
     name: browser-tests (${{ matrix.mode }}, ${{ matrix.browser }}, ${{ matrix.shard }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.ui != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.ui != 'skip' && needs.changes.outputs.ui != 'collect' }}
     runs-on: ubuntu-24.04
     # Separate step limits: a slow apt mirror once spent 9.5 minutes installing
     # browser dependencies and left too little of a shared limit for the tests.
@@ -76,31 +76,54 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Cache uv packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-ui-${{ runner.os }}-${{ hashFiles('tests/ui/uv.lock') }}
+          restore-keys: |
+            uv-ui-${{ runner.os }}-
       - name: Install frontend dependencies
         working-directory: desktop
         run: bun install --frozen-lockfile
+      - name: Install uv
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv@0.13.5
       - name: Install Python test environment
-        run: |
-          python3 -m venv "$RUNNER_TEMP/ui-bootstrap"
-          "$RUNNER_TEMP/ui-bootstrap/bin/pip" install uv==0.13.5
-          echo "$RUNNER_TEMP/ui-bootstrap/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/ui-bootstrap/bin/uv" sync --locked --project tests/ui --python 3.12
-      - name: Install browsers
-        timeout-minutes: 15
-        run: uv run --locked --project tests/ui playwright install --with-deps ${{ matrix.browser }}
-      - name: Check Python tests
-        run: |
+        run: uv sync --locked --project tests/ui --python 3.12
+      # Keep these commands in the workflow so release retries can check older tags.
+      - name: Check Python tests, collection and failure reporting
+        if: matrix.shard == 'all'
+        run: &check_harness |
           uv run --locked --project tests/ui ruff check tests/ui
           uv run --locked --project tests/ui ruff format --check tests/ui
-      - name: Verify UI shards and bundled dev collect the full suite
-        if: matrix.shard == 'all'
-        run: |
           uv run --locked --project tests/ui python tests/ui/check_shards.py
           uv run --locked --project tests/ui pytest -p pytester tests/ui/check_reporting.py --strict-ui
+      - name: Cache Playwright browser binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('tests/ui/uv.lock') }}
+      - name: Install browsers
+        timeout-minutes: 15
+        run: uv run --locked --project tests/ui playwright install --with-deps ${{ matrix.browser == 'chromium' && '--only-shell' || '' }} ${{ matrix.browser }}
+      # A release retry may check out a tag from before the recorder test.
+      - name: Verify Playwright failure artifacts
+        if: matrix.shard == 'all' && (inputs.ref == '' || hashFiles('tests/ui/check_artifacts.py') != '')
+        run: uv run --locked --project tests/ui pytest -p pytester tests/ui/check_artifacts.py --strict-ui
       - name: Test ${{ matrix.mode }} UI in ${{ matrix.browser }}
         timeout-minutes: 22
         run: >-
-          uv run --locked --project tests/ui pytest tests/ui --strict-ui -rs -n 2 --dist loadfile
+          uv run --locked --project tests/ui pytest tests/ui --strict-ui -rs
+          -n ${{ matrix.browser == 'webkit' && '3' || '4' }} --dist worksteal
           --browser ${{ matrix.browser }} --ui-mode ${{ matrix.mode }}
           --ui-build-platform ${{ matrix.browser == 'webkit' && 'macos' || 'windows' }}
           --ui-shard ${{ matrix.shard }} --durations=15 --junitxml=test-results/junit.xml
@@ -118,15 +141,32 @@ jobs:
     if: always()
     needs: [changes, browser-tests]
     runs-on: ubuntu-24.04
-    timeout-minutes: 1
+    timeout-minutes: 5
     steps:
+      # The site and README modules are excluded from the desktop suite.
+      # Still lint and collect them, including the explicit invocation checks.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.ui == 'collect'
+        with:
+          persist-credentials: false
+      - name: Install uv
+        if: needs.changes.outputs.ui == 'collect'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv@0.13.5
+      - name: Install Python test environment
+        if: needs.changes.outputs.ui == 'collect'
+        run: uv sync --locked --project tests/ui --python 3.12
+      - name: Check Python tests, collection and failure reporting
+        if: needs.changes.outputs.ui == 'collect'
+        run: *check_harness
       - name: Require both browsers and build modes to pass
         env:
-          UI_NEEDED: ${{ needs.changes.outputs.ui }}
+          UI_SCOPE: ${{ needs.changes.outputs.ui }}
           BROWSER_RESULT: ${{ needs.browser-tests.result }}
         run: |
-          if [ "$UI_NEEDED" = 'false' ]; then
-            echo 'Docs/site-only changes — UI tests not needed.'
-            exit 0
+          if [ "$UI_SCOPE" = skip ] || [ "$UI_SCOPE" = collect ]; then
+            test "$BROWSER_RESULT" = skipped
+          else
+            test "$BROWSER_RESULT" = success
           fi
-          test "$BROWSER_RESULT" = success

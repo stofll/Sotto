@@ -23,8 +23,31 @@ function devOnlyHarness(): Plugin {
   };
 }
 
+function testImmutableDevCache(): Plugin {
+  return {
+    name: "test-immutable-dev-cache",
+    apply: "serve",
+    configureServer(server) {
+      if (process.env.SOTTO_VITE_IMMUTABLE_DEV !== "1") return;
+      server.middlewares.use((req, res, next) => {
+        const path = req.url?.split("?")[0] ?? "";
+        if (path && path !== "/" && !path.endsWith(".html")) {
+          const origWriteHead = res.writeHead.bind(res);
+          res.writeHead = ((statusCode: number, ...args: unknown[]) => {
+            if (statusCode >= 200 && statusCode < 400) {
+              res.setHeader("Cache-Control", "public, max-age=3600");
+            }
+            return (origWriteHead as (...a: unknown[]) => typeof res)(statusCode, ...args);
+          }) as typeof res.writeHead;
+        }
+        next();
+      });
+    },
+  };
+}
+
 export default defineConfig(async () => ({
-  plugins: [devOnlyHarness(), react()],
+  plugins: [devOnlyHarness(), testImmutableDevCache(), react()],
   // Browser tests give each dev server its own dependency cache.
   cacheDir: process.env.SOTTO_VITE_CACHE_DIR,
   clearScreen: false,

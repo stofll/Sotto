@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from conftest import (
     ROOT,
-    _vite_server,
+    _shared_vite_dev_server,
+    _static_csp_server,
     build_env,
     shared_build,
     vite_build,
@@ -27,12 +28,23 @@ def setup_server(tmp_path_factory, pytestconfig, browser):
             "sotto-setup-dist",
             lambda out: vite_build(out, args, env=env),
         )
-        args = ["preview", *args, "--outDir", str(dist)]
-    with _vite_server(
-        work, args, pytestconfig, env=env, log_prefix="setup-vite"
+        setup_csp = json.loads(
+            (ROOT / "desktop/setup/src-tauri/tauri.conf.json").read_text(
+                encoding="utf-8"
+            )
+        )["app"]["security"]["csp"]
+        with _static_csp_server(dist, csp=setup_csp) as url:
+            yield url
+        return
+    with _shared_vite_dev_server(
+        tmp_path_factory,
+        work,
+        args,
+        pytestconfig,
+        env=env,
+        log_prefix="setup-vite",
+        warm=lambda u: warm_dev_server(browser, u, ["/"]),
     ) as url:
-        if dev:
-            warm_dev_server(browser, url, ["/"])
         yield url
 
 
@@ -85,22 +97,9 @@ MOCK = r"""
 
 
 @pytest.fixture
-def setup_app(page, setup_server, pytestconfig):
+def setup_app(page, setup_server):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    if pytestconfig.getoption("--ui-mode") == "production":
-        csp = json.loads(
-            (ROOT / "desktop/setup/src-tauri/tauri.conf.json").read_text()
-        )["app"]["security"]["csp"]
-
-        def headers(route):
-            response = route.fetch()
-            route.fulfill(
-                response=response,
-                headers={**response.headers, "Content-Security-Policy": csp},
-            )
-
-        page.route(setup_server + "/", headers)
     page.add_init_script(MOCK)
     page.set_viewport_size({"width": 760, "height": 580})
 
