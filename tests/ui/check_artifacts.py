@@ -1,11 +1,29 @@
 """Exercise the real Playwright recorder on a synthetic, offline page."""
 
+import os
+import sys
 from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+# Capture the real browser cache path before pytester overrides HOME on POSIX.
+_DEFAULT_BROWSERS_PATH = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or (
+    str(
+        Path.home()
+        / (
+            "Library/Caches/ms-playwright"
+            if sys.platform == "darwin"
+            else ".cache/ms-playwright"
+        )
+    )
+    if sys.platform != "win32"
+    else None
+)
 
-def test_failure_artifacts(pytester, browser_name):
+
+def test_failure_artifacts(pytester, monkeypatch, browser_name):
+    if _DEFAULT_BROWSERS_PATH:
+        monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", _DEFAULT_BROWSERS_PATH)
     root = Path(__file__).parent
     pytester.makeconftest((root / "conftest.py").read_text(encoding="utf-8"))
     pytester.makepyfile("""

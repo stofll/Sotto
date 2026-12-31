@@ -892,9 +892,8 @@ class App:
         )
 
 
-_CSP_LISTENER_SCRIPT = """window.__sottoCspViolations = [];
-window.addEventListener('securitypolicyviolation', event => {
-    window.__sottoCspViolations.push({
+_CSP_LISTENER_SCRIPT = """window.addEventListener('securitypolicyviolation', event => {
+    window.__sottoReportCspViolation?.({
         directive: event.effectiveDirective,
         blocked: event.blockedURI,
         sample: event.sample,
@@ -910,6 +909,7 @@ def app(page, context, ui_server, pytestconfig, monkeypatch, browser_name):
     errors = []
     asset_failures = []
     allowed_asset_failures = []
+    csp_violations = []
     production = pytestconfig.getoption("--ui-mode") == "production"
     if production:
         # Playwright's wait_for_function uses eval on animation frames; WebKit
@@ -934,6 +934,20 @@ def app(page, context, ui_server, pytestconfig, monkeypatch, browser_name):
 
         monkeypatch.setattr(page, "wait_for_function", wait_for_function)
     page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def report_csp_violation(violation):
+        # Playwright's WebKit screenshot preparation inserts this empty rule
+        # to synchronize animations. Ignore only that known tooling violation.
+        if (
+            browser_name == "webkit"
+            and violation.get("directive") == "style-src-elem"
+            and violation.get("blocked") == "inline"
+            and violation.get("sample") == "body {}"
+        ):
+            return
+        csp_violations.append(violation)
+
+    page.expose_function("__sottoReportCspViolation", report_csp_violation)
 
     external = []
     if context not in _harness_installed_contexts:
@@ -999,8 +1013,8 @@ def app(page, context, ui_server, pytestconfig, monkeypatch, browser_name):
 
     try:
         yield open_app
-        unknown, raw_csp = page.evaluate("""() => {
-            const out = [window.__sottoTest?.unknown ?? [], window.__sottoCspViolations ?? []];
+        unknown = page.evaluate("""() => {
+            const out = window.__sottoTest?.unknown ?? [];
             try { localStorage.clear(); } catch {}
             return out;
         }""")
@@ -1010,16 +1024,6 @@ def app(page, context, ui_server, pytestconfig, monkeypatch, browser_name):
         except PlaywrightError:
             pass
         raise
-    csp_violations = [
-        v
-        for v in raw_csp
-        if not (
-            browser_name == "webkit"
-            and v.get("directive") == "style-src-elem"
-            and v.get("blocked") == "inline"
-            and v.get("sample") == "body {}"
-        )
-    ]
     assert not unknown, f"Unhandled IPC commands: {unknown}"
     assert not errors, f"Uncaught browser errors: {errors}"
     assert not external, f"Unexpected external requests: {external}"
