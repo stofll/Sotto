@@ -33,44 +33,47 @@ function git(args, capture = false) {
   })?.trim();
 }
 
-mkdirSync(source, { recursive: true });
-if (!existsSync(join(source, '.git'))) git(['init']);
-if (git(['status', '--porcelain'], true)) throw new Error(`Modified GigaAM runtime source at ${source}`);
-const head = spawnSync('git', ['-C', source, 'rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' });
-if (head.error || ![0, 1].includes(head.status)) throw head.error ?? new Error(head.stderr);
-if (head.stdout.trim() !== revision) {
-  git(['fetch', '--depth=1', url, revision]);
-  git(['checkout', '--detach', revision]);
-}
+function buildRuntime() {
+  mkdirSync(source, { recursive: true });
+  if (!existsSync(join(source, '.git'))) git(['init']);
+  if (git(['status', '--porcelain'], true)) throw new Error(`Modified GigaAM runtime source at ${source}`);
+  const head = spawnSync('git', ['-C', source, 'rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' });
+  if (head.error || ![0, 1].includes(head.status)) throw head.error ?? new Error(head.stderr);
+  if (head.stdout.trim() !== revision) {
+    git(['fetch', '--depth=1', url, revision]);
+    git(['checkout', '--detach', revision]);
+  }
 
-const env = { ...process.env };
-// Cargo's toolchain file selects the Whisper CPU baseline only.
-delete env.CMAKE_TOOLCHAIN_FILE;
-// The fork selects its Windows ONNX Runtime using the Visual Studio platform.
-// Let CMake pick the installed Visual Studio version.
-if (windows) delete env.CMAKE_GENERATOR;
-const cmake = (args) => execFileSync('cmake', args, { stdio: 'inherit', env });
-cmake([
-  '-S', source, '-B', build,
-  ...(windows ? ['-A', 'x64'] : ['-DCMAKE_POSITION_INDEPENDENT_CODE=ON']),
-  // Match the app minimum. The fork defaults to 10.14, before std::filesystem.
-  ...(process.platform === 'darwin' ? [
-    '-DCMAKE_OSX_ARCHITECTURES=arm64',
-    '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
-  ] : []),
-  `-DCMAKE_PROJECT_INCLUDE=${join(crate, 'native/gigaam/target.cmake')}`,
-  '-DCMAKE_BUILD_TYPE=Release',
-  `-DBUILD_SHARED_LIBS=${windows ? 'ON' : 'OFF'}`,
-  '-DSHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE=OFF',
-  '-DSHERPA_ONNX_ENABLE_TTS=OFF',
-  '-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF',
-  '-DSHERPA_ONNX_ENABLE_BINARY=OFF',
-  '-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF',
-  '-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF',
-  '-DSHERPA_ONNX_ENABLE_C_API=OFF',
-  '-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF',
-]);
-cmake(['--build', build, '--config', 'Release', '--target', 'sotto-gigaam-runtime', '--parallel', linux ? '3' : '8']);
+  const env = { ...process.env };
+  // Cargo's toolchain file selects the Whisper CPU baseline only.
+  delete env.CMAKE_TOOLCHAIN_FILE;
+  // The fork selects its Windows ONNX Runtime using the Visual Studio platform.
+  // Let CMake pick the installed Visual Studio version.
+  if (windows) delete env.CMAKE_GENERATOR;
+  const cmake = (args) => execFileSync('cmake', args, { stdio: 'inherit', env });
+  cmake([
+    '-S', source, '-B', build,
+    ...(windows ? ['-A', 'x64'] : ['-DCMAKE_POSITION_INDEPENDENT_CODE=ON']),
+    // Match the app minimum. The fork defaults to 10.14, before std::filesystem.
+    ...(process.platform === 'darwin' ? [
+      '-DCMAKE_OSX_ARCHITECTURES=arm64',
+      '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0',
+    ] : []),
+    `-DCMAKE_PROJECT_INCLUDE=${join(crate, 'native/gigaam/target.cmake')}`,
+    '-DCMAKE_BUILD_TYPE=Release',
+    `-DBUILD_SHARED_LIBS=${windows ? 'ON' : 'OFF'}`,
+    '-DSHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE=OFF',
+    '-DSHERPA_ONNX_ENABLE_TTS=OFF',
+    '-DSHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION=OFF',
+    '-DSHERPA_ONNX_ENABLE_BINARY=OFF',
+    '-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF',
+    '-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF',
+    '-DSHERPA_ONNX_ENABLE_C_API=OFF',
+    '-DSHERPA_ONNX_BUILD_C_API_EXAMPLES=OFF',
+  ]);
+  cmake(['--build', build, '--config', 'Release', '--target', 'sotto-gigaam-runtime', '--parallel', linux ? '3' : '8']);
+  return { library: readFileSync(join(build, 'sotto', filename)), notices: collectNotices() };
+}
 
 function stageFile(bytes, filename, directories) {
   for (const dir of directories) {
@@ -106,30 +109,33 @@ function onnxNotice(filename, sha256) {
   return bytes.toString('utf8');
 }
 
-const notices = [
-  readFileSync(join(source, 'LICENSE'), 'utf8'),
-  ...[
-    'eigen-src/COPYING.README',
-    'eigen-src/COPYING.MPL2',
-    'eigen-src/COPYING.APACHE',
-    'eigen-src/COPYING.BSD',
-    'eigen-src/COPYING.MINPACK',
-    'json-src/LICENSE.MIT',
-    'kaldi_decoder-src/LICENSE',
-    'kaldi_hmm_gmm-src/LICENSE',
-    'kaldi_native_fbank-src/LICENSE',
-    'kaldi_native_io-src/LICENSE',
-    'kaldifst-src/LICENSE',
-    'kissfft-src/COPYING',
-    'kissfft-src/LICENSES/BSD-3-Clause',
-    'openfst-src/COPYING',
-    'simple-sentencepiece-src/LICENSE',
-    'utf8proc-src/LICENSE.md',
-  ].map((file) => `${file}\n\n${readFileSync(join(build, '_deps', file), 'utf8')}`),
-  'ONNX Runtime',
-  onnxNotice('LICENSE', '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c'),
-  onnxNotice('ThirdPartyNotices.txt', '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2'),
-].join('\n\n');
+function collectNotices() {
+  const notices = [
+    readFileSync(join(source, 'LICENSE'), 'utf8'),
+    ...[
+      'eigen-src/COPYING.README',
+      'eigen-src/COPYING.MPL2',
+      'eigen-src/COPYING.APACHE',
+      'eigen-src/COPYING.BSD',
+      'eigen-src/COPYING.MINPACK',
+      'json-src/LICENSE.MIT',
+      'kaldi_decoder-src/LICENSE',
+      'kaldi_hmm_gmm-src/LICENSE',
+      'kaldi_native_fbank-src/LICENSE',
+      'kaldi_native_io-src/LICENSE',
+      'kaldifst-src/LICENSE',
+      'kissfft-src/COPYING',
+      'kissfft-src/LICENSES/BSD-3-Clause',
+      'openfst-src/COPYING',
+      'simple-sentencepiece-src/LICENSE',
+      'utf8proc-src/LICENSE.md',
+    ].map((file) => `${file}\n\n${readFileSync(join(build, '_deps', file), 'utf8')}`),
+    'ONNX Runtime',
+    onnxNotice('LICENSE', '2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c'),
+    onnxNotice('ThirdPartyNotices.txt', '0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2'),
+  ].join('\n\n');
+  return Buffer.from(notices);
+}
 
 if (linux) {
   const libraries = process.env.SHERPA_ONNX_LIB_DIR;
@@ -145,7 +151,28 @@ if (linux) {
 }
 
 const staging = join(crate, '.tauri-native/gigaam');
-stageFile(readFileSync(join(build, 'sotto', filename)), filename, [
-  staging, profile, join(profile, 'deps'), join(profile, 'examples'),
-]);
-stageFile(Buffer.from(notices), 'GIGAAM-RUNTIME-LICENSE.txt', [staging, profile]);
+const license = 'GIGAAM-RUNTIME-LICENSE.txt';
+const stamp = join(staging, 'runtime.sha256');
+// Only rust-ci opts in. Local builds and release packaging always use CMake.
+const ciKey = process.env.GITHUB_ACTIONS === 'true' && process.env.PROFILE === 'debug'
+  && process.env.SOTTO_CI_GIGAAM_KEY;
+
+function fingerprint({ library, notices }) {
+  return createHash('sha256').update(`${ciKey}:${target}:${library.length}:`)
+    .update(library).update(notices).digest('hex');
+}
+
+function restoredRuntime() {
+  if (!ciKey || !existsSync(stamp)) return;
+  const binary = join(staging, filename);
+  const notice = join(staging, license);
+  if (!existsSync(binary) || !existsSync(notice)) return;
+  const cached = { library: readFileSync(binary), notices: readFileSync(notice) };
+  if (readFileSync(stamp, 'utf8') === fingerprint(cached)) return cached;
+}
+
+const restored = restoredRuntime();
+const runtime = restored ?? buildRuntime();
+stageFile(runtime.library, filename, [staging, profile, join(profile, 'deps'), join(profile, 'examples')]);
+stageFile(runtime.notices, license, [staging, profile]);
+if (ciKey && !restored) writeFileSync(stamp, fingerprint(runtime));

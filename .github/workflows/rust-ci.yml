@@ -1,8 +1,8 @@
 name: Rust CI
 
-# All changes enter main through pull requests. PRs, manual runs and calls from
-# Prepare Release (pinned to the release source commit) execute the full
-# checks; pushes to main only run Clippy and build the app and test
+# All changes enter main through pull requests. PRs run affected checks.
+# Manual runs and Prepare Release calls check the full source revision.
+# Pushes to main only run Clippy and build the app and test
 # dependencies to warm the shared Cargo cache on all three operating systems.
 # Verified version-only release pushes already have a warm source cache.
 #
@@ -24,6 +24,13 @@ on:
       - 'site/**'
       - 'docs/**'
       - '*.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/ui-tests.yml'
+      - 'tests/ui/**'
+      - 'desktop/src/**/*.test.ts'
+      - 'desktop/src/**/*.test.tsx'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -77,7 +84,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      app: ${{ steps.preparation.outputs.prepared == 'true' && 'false' || steps.filter.outputs.app }}
+      app: ${{ steps.filter.outputs.app }}
+      native: ${{ steps.preparation.outputs.prepared == 'true' && 'false' || steps.filter.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -172,10 +180,10 @@ jobs:
       SOTTO_MAC_CPUINFO: "1"
     name: ${{ github.event_name == 'push' && 'Build shared cache' || 'Build + test' }} (${{ matrix.os }})
     needs: changes
-    # Expand the required per-OS check names on every PR. Site-only PRs use
+    # Expand the required per-OS check names on every PR. Unaffected PRs use
     # Ubuntu for each check and skip the application steps.
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.app != 'false') }}
-    runs-on: ${{ needs.changes.outputs.app == 'false' && 'ubuntu-24.04' || matrix.os }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.native != 'false') }}
+    runs-on: ${{ needs.changes.outputs.native == 'false' && 'ubuntu-24.04' || matrix.os }}
     # Allow time for the Clippy pass that runs before the build.
     timeout-minutes: 60
     strategy:
@@ -183,22 +191,22 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
-      - name: Report the required check for docs/site-only changes
-        if: needs.changes.outputs.app == 'false'
-        run: echo 'Docs/site-only changes — the application build is not needed.'
+      - name: Report the required check when native inputs did not change
+        if: needs.changes.outputs.native == 'false'
+        run: echo 'No native build inputs changed.'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         with:
           ref: ${{ inputs.ref || github.ref }}
 
       # The version comes from rust-toolchain.toml — see the lint job.
       - name: Install Rust toolchain
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87  # stable branch as of 2026-09-03
 
       - name: Install Linux system dependencies
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Linux'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -214,6 +222,7 @@ jobs:
             libjavascriptcoregtk-4.1-dev \
             pkg-config \
             build-essential \
+            lld \
             curl \
             wget \
             libasound2-dev \
@@ -222,19 +231,31 @@ jobs:
             libxkbcommon-dev
 
       - name: Setup Bun
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
 
       - name: Compute native build cache key
         id: native-cache
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         shell: bash
-        run: bun scripts/native-cache-key.mjs >> "$GITHUB_OUTPUT"
+        run: bun scripts/native-cache-key.mjs --gigaam >> "$GITHUB_OUTPUT"
+
+      # Export RUSTFLAGS before Swatinem/rust-cache so the cache key includes
+      # the Linux lld flag and never restores a stale GNU-ld cache on main.
+      - name: Configure native builds
+        if: needs.changes.outputs.native != 'false'
+        shell: bash
+        run: |
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
+          echo "SOTTO_CI_GIGAAM_KEY=${{ steps.native-cache.outputs.gigaam }}" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          fi
 
       - name: Cache cargo registry & target
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           # The Windows setup is a separate crate with its own target directory;
@@ -254,38 +275,52 @@ jobs:
           # it changed the lockfile and a prefix restore when it did.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # build.rs also builds a C++ adapter outside Cargo's dependency graph.
+      # Reuse only its staged library and notices, never the CMake build tree.
+      - name: Restore GigaAM adapter
+        id: gigaam
+        if: needs.changes.outputs.native != 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.native-cache.outputs.gigaam }}
+          path: desktop/src-tauri/.tauri-native/gigaam
+
       - name: Install cargo-nextest
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
 
-      - name: Configure CMake parallelism
-        if: needs.changes.outputs.app != 'false'
-        shell: bash
-        run: echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)" >> "$GITHUB_ENV"
+      - name: Cache Bun packages
+        if: needs.changes.outputs.native != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
 
       - name: Test xtask
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         run: cargo test --locked --manifest-path xtask/Cargo.toml
 
       - name: Install frontend deps
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         working-directory: desktop
         run: bun install --frozen-lockfile
 
       - name: Build frontend (produces desktop/dist for Tauri macro)
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         working-directory: desktop
         run: bun run build
 
       - name: Build Windows setup frontend
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Windows'
         working-directory: desktop
         run: bun run setup:build
 
       - name: Check Windows setup
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Windows'
         working-directory: desktop/setup/src-tauri
         shell: bash
         run: |
@@ -294,43 +329,65 @@ jobs:
           cargo test --locked
 
       - name: Windows packaging regressions
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: bun test --timeout 30000 ./scripts/build-portable.test.mjs ./scripts/build-windows-installer.test.mjs ./scripts/build-setup.test.mjs ./scripts/finalize-windows-updater.test.mjs
 
       - name: Compile Windows installer and test native options
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'Windows'
         run: bun scripts/test-nsis-bundle.mjs
 
       - name: Test stock and optional Apple Silicon runtime preparation
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         run: bun test --timeout 30000 ./scripts/generate-native-inventory.test.mjs
+
+      - name: Install uv (macOS DMG check)
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv@0.13.5
+
+      - name: Cache uv packages (macOS DMG check)
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-macos-dmg-${{ hashFiles('scripts/macos-dmg/uv.lock') }}
+          restore-keys: |
+            uv-macos-dmg-
 
       # The release builds its disk image with dmgbuild only on a tag, so
       # exercise the same script headlessly with a signed synthetic bundle.
       - name: macOS disk image layout
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
-        run: |
-          set -eu
-          python3 -m venv "$RUNNER_TEMP/dmg-bootstrap"
-          "$RUNNER_TEMP/dmg-bootstrap/bin/pip" install uv==0.13.5
-          export PATH="$RUNNER_TEMP/dmg-bootstrap/bin:$PATH"
-          uv run --locked --project scripts/macos-dmg python scripts/macos-dmg/test_dmg.py
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        run: uv run --locked --project scripts/macos-dmg python scripts/macos-dmg/test_dmg.py
+
+      # Cache the verified Sherpa runtime archive and extracted libs (plus the
+      # pinned macOS ONNX Runtime zip only, never the GigaAM CMake build tree)
+      # so fetch-sherpa-runtime re-verifies SHA-256 instead of re-downloading.
+      - name: Cache Sherpa native runtime
+        if: needs.changes.outputs.native != 'false'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            desktop/src-tauri/target/sherpa-runtime
+            desktop/src-tauri/target/gigaam-runtime/build/onnxruntime-*.zip
+          key: sherpa-runtime-${{ runner.os }}-${{ hashFiles('scripts/sherpa-runtime.lock', 'scripts/native-components.json') }}
 
       # `sherpa-onnx-sys` downloads the native archive itself and does not
       # verify its hash. Download and check it here, then hand the build script
       # a ready directory through SHERPA_ONNX_LIB_DIR so it never touches the
       # network.
       - name: Download and verify the sherpa native runtime (Windows)
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/fetch-sherpa-runtime.ps1 -Target win-x64-shared
 
       - name: Download and verify the sherpa native runtime (macOS)
-        if: needs.changes.outputs.app != 'false' && runner.os == 'macOS'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'macOS'
         run: sh scripts/fetch-sherpa-runtime.sh osx-arm64-static
 
       - name: Download and verify the Sherpa native runtime (Linux)
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Linux'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Linux'
         run: sh scripts/fetch-sherpa-runtime.sh linux-x64-shared
 
       # `tauri.windows.conf.json` declares `.tauri-native/windows/x64/*.dll`
@@ -346,7 +403,7 @@ jobs:
       # On its own, not the whole graph: a full `cargo build` is precisely the
       # step that fails when the DLLs are not staged.
       - name: Stage the sherpa native runtime (Windows)
-        if: needs.changes.outputs.app != 'false' && runner.os == 'Windows'
+        if: needs.changes.outputs.native != 'false' && runner.os == 'Windows'
         shell: pwsh
         working-directory: desktop/src-tauri
         env:
@@ -391,18 +448,18 @@ jobs:
       # cost 16 minutes out of 23, catching nothing beyond clippy except
       # codegen and link failures. Do not drop `--all-targets`.
       - name: Clippy (deny warnings)
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         continue-on-error: ${{ github.event_name == 'push' }}
         working-directory: desktop/src-tauri
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Build
-        if: needs.changes.outputs.app != 'false'
+        if: needs.changes.outputs.native != 'false'
         working-directory: desktop/src-tauri
-        run: cargo build --locked --verbose
+        run: cargo build --locked --workspace --verbose
 
       - name: Build and run the standalone CLI
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         working-directory: desktop
         shell: bash
         run: |
@@ -410,7 +467,7 @@ jobs:
           ./src-tauri/target/debug/bin/sotto --version
 
       - name: Verify the CLI in the macOS app
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         working-directory: desktop
         run: |
           bun x --bun tauri bundle --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
@@ -419,16 +476,16 @@ jobs:
           "$app/Contents/Helpers/sotto" --version
 
       - name: Verify compiled Whisper CPU baseline
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         run: bun scripts/check-ggml-baseline.mjs desktop/src-tauri/target
 
       - name: Test model benchmark arguments
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --example model_benchmark
 
       - name: Test
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
         shell: bash
         run: |
@@ -438,39 +495,50 @@ jobs:
       # Include dev-dependencies in the shared cache without running tests or
       # downloading speech models again after the PR has passed.
       - name: Build test dependencies for shared cache
-        if: needs.changes.outputs.app != 'false' && github.event_name == 'push'
+        if: needs.changes.outputs.native != 'false' && github.event_name == 'push'
         working-directory: desktop/src-tauri
         run: cargo test --locked --workspace --no-run
 
+      - name: Save GigaAM adapter
+        if: needs.changes.outputs.native != 'false' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gigaam.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.native-cache.outputs.gigaam }}
+          path: desktop/src-tauri/.tauri-native/gigaam
+
       - name: Exercise Linux capture and X11 paste in an isolated session
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Linux'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'Linux'
         working-directory: desktop/src-tauri
         run: |
           binary=$(cargo test --locked --lib --no-run --message-format=json | jq -r 'select(.target.name == "sotto_lib" and .executable != null) | .executable')
           bash ../../scripts/check-linux-input.sh "$binary"
 
       - name: Check embedded macOS native runtime
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'macOS'
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push' && runner.os == 'macOS'
         run: |
           sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/Sotto
           sh scripts/check-macos-native-libs.sh desktop/src-tauri/target/debug/libsotto-gigaam-runtime.dylib
 
-      - name: Whisper download and speech inference smoke test
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
+      # Run the download + inference smoke tests in parallel across isolated
+      # nextest processes so Whisper, Sherpa, and (on Linux) GigaAM overlap
+      # their network fetches and CPU inference instead of running sequentially.
+      - name: Speech download and inference smoke tests
+        if: needs.changes.outputs.native != 'false' && github.event_name != 'push'
         working-directory: desktop/src-tauri
-        run: cargo test --locked --test test_whisper_engine -- --ignored --nocapture
-
-      - name: Sherpa download and inference smoke test
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push'
-        working-directory: desktop/src-tauri
-        run: cargo test --locked --test test_sherpa_runtime -- --ignored --nocapture
-
-      - name: Decode speech through the Linux GigaAM adapter
-        if: needs.changes.outputs.app != 'false' && github.event_name != 'push' && runner.os == 'Linux'
-        working-directory: desktop/src-tauri
+        shell: bash
         env:
           SOTTO_TEST_CATALOG_MODEL: gigaam-multilingual-v2
-        run: cargo test --locked --test test_catalog_expansion -- --ignored --nocapture
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            cargo nextest run --locked --run-ignored ignored-only \
+              --test test_whisper_engine \
+              --test test_sherpa_runtime \
+              --test test_catalog_expansion
+          else
+            cargo nextest run --locked --run-ignored ignored-only \
+              --test test_whisper_engine \
+              --test test_sherpa_runtime
+          fi
 
   frontend-test:
     name: TypeScript typecheck + build
@@ -496,6 +564,14 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'echo "Unexpected system Node invocation: $*" >&2' 'exit 1' > "$RUNNER_TEMP/no-node/node"
           chmod +x "$RUNNER_TEMP/no-node/node"
           echo "$RUNNER_TEMP/no-node" >> "$GITHUB_PATH"
+
+      - name: Cache Bun packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('desktop/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
 
       - name: Install
         working-directory: desktop

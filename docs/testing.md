@@ -25,7 +25,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-The [`sotto` CLI](cli.md) builds under Cargo package `sottoctl` (`cargo test --locked -p sottoctl`; `bun run build:cli` from `desktop/` stages `bin/sotto`). CI runs full checks on app PRs, warms the shared Cargo cache on app pushes to `main`, and skips the Rust/Playwright matrices on docs-only and `site/`-only PRs while still running `scripts/check-docs.mjs` (see [`.github/workflows/rust-ci.yml`](../.github/workflows/rust-ci.yml) and [`.github/workflows/ui-tests.yml`](../.github/workflows/ui-tests.yml)).
+The [`sotto` CLI](cli.md) builds under Cargo package `sottoctl` (`cargo test --locked -p sottoctl`). Run `bun run build:cli` from `desktop/` to stage `bin/sotto`.
+
+[Rust CI](../.github/workflows/rust-ci.yml) and [UI tests](../.github/workflows/ui-tests.yml) run both matrices for app changes. [PR path checks](../scripts/check-pr-paths.mjs) skip unrelated builds for documentation, site and isolated test edits. Incomplete diffs trigger both matrices. Pushes to `main` warm the shared Cargo and GigaAM caches for native builds.
 
 ## Browser UI and script tests
 

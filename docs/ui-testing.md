@@ -18,10 +18,11 @@ Common flags and focused commands:
 uv run --locked --project tests/ui pytest tests/ui/test_settings.py --headed
 uv run --locked --project tests/ui pytest tests/ui --browser webkit --ui-build-platform macos
 uv run --locked --project tests/ui pytest tests/ui --ui-mode dev --ui-bundled --browser chromium  # fast local dev mode
-uv run --locked --project tests/ui pytest tests/ui --strict-ui -n 2 --dist loadfile --ui-shard 1 --output test-results/s1
+uv run --locked --project tests/ui pytest tests/ui --strict-ui -n 4 --dist worksteal --ui-shard 1 --output test-results/s1
 uv run --locked --project tests/ui ruff check tests/ui && uv run --locked --project tests/ui ruff format --check tests/ui
 uv run --locked --project tests/ui python tests/ui/check_shards.py
 uv run --locked --project tests/ui pytest -p pytester tests/ui/check_reporting.py --strict-ui
+uv run --locked --project tests/ui pytest -p pytester tests/ui/check_artifacts.py --strict-ui --browser chromium --browser webkit
 ```
 
 - By default, the fixture builds a fresh temporary minified bundle (`TAURI_ENV_DEBUG` unset) without touching `desktop/dist`. `--ui-mode dev` runs Vite dev server with React StrictMode (`--ui-bundled` skips HMR for faster local runs; tests needing unbundled module requests use `@pytest.mark.source_modules`).
@@ -31,12 +32,13 @@ uv run --locked --project tests/ui pytest -p pytester tests/ui/check_reporting.p
 
 ## Isolation and harness rules
 
-Playwright injects `tests/ui/harness/runtime.ts` using Tauri's `mockIPC` and `mockWindows` without adding test hooks to production code. Each test gets a fresh browser context and in-memory state (persisted across reloads via `sessionStorage`). No real config, DB, recordings, or keychain are touched.
+Playwright injects `tests/ui/harness/runtime.ts` using Tauri's `mockIPC` and `mockWindows` without adding test hooks to production code. Each worker reuses one browser context to keep HTTP and bytecode caches warm, while each test gets a fresh `Page`, isolated `sessionStorage`, cleared `localStorage`, and independent in-memory state. No real config, DB, recordings, or keychain are touched.
 
 - Unknown IPC commands, uncaught page errors, failed asset loads, external HTTP requests, and CSP violations fail the test automatically (failure-path tests opt in via `ui.allow_asset_failure(...)`).
 - Production mode serves the CSP from `desktop/src-tauri/tauri.conf.json` with fresh `<style>` nonces, matching Tauri's packaged style policy. Lazy chunks intentionally omit `modulepreload` so WebKit can recover on reload after a chunk failure.
 - Call `app()` (settings) or `app("overlay")` at most once per test (`conftest.py` rejects a second call because Playwright accumulates init scripts). Seed state with `config`, `models`, `history`, `keys`, `runtime`, and `stats`. Use `responses` for initial IPC answers. Call `queue()`, `settle()`, and `emit()` on the returned `App` to control replies and events during the test.
-- Failure traces and layout review screenshots are saved under `test-results/` (never commit them); open traces with `uv run --locked --project tests/ui playwright show-trace <trace.zip>`. Use distinct `--output` dirs for concurrent local runs.
+- Failure traces and layout review screenshots are saved under `test-results/` (never commit them). Open traces with `uv run --locked --project tests/ui playwright show-trace <trace.zip>`. Use distinct `--output` dirs for concurrent local runs.
+- With the default failure-only options, the harness records lightweight trace chunks per test (`start_chunk`/`stop_chunk`) and saves both `trace.zip` and a full PNG screenshot only on failure. Use `--tracing=on --screenshot=on` to retain full DOM snapshots and screenshots for successful tests too. Run `check_artifacts.py` after updating pytest-playwright to verify the recorder integration.
 
 ## Refresh README screenshots and overlay demos
 
