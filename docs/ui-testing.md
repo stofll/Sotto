@@ -51,17 +51,23 @@ uv run --locked --project tests/ui pytest tests/ui/test_readme_screenshots.py --
 if ($LASTEXITCODE -ne 0) { throw "Screenshot capture failed" }
 Remove-Item Env:SOTTO_README_SHOTS_DIR
 
-# RU/EN overlay constructor GIFs (requires FFmpeg on PATH)
-$env:SOTTO_OVERLAY_DEMO_DIR = Join-Path $env:TEMP "sotto-overlay-readme"
-uv run --locked --project tests/ui pytest tests/ui/test_readme_overlay_demo.py --browser chromium
+# Capture the real constructor at 1280×820, one PNG per 50 ms of simulated time.
+# Use a fresh directory so a shorter recording cannot pick up stale frames.
+$env:SOTTO_OVERLAY_DEMO_DIR = Join-Path $env:TEMP ("sotto-overlay-" + [guid]::NewGuid())
+uv run --locked --project tests/ui pytest tests/ui/test_readme_overlay_demo.py --browser chromium -n 2 --strict-ui
 if ($LASTEXITCODE -ne 0) { throw "Overlay capture failed" }
 foreach ($locale in @("ru", "en")) {
-    $video = Get-Content (Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "overlay-$locale-video.txt")
+    $frames = Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "$locale/%04d.png"
+    $palette = Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "$locale-palette.png"
     $gif = Join-Path $env:SOTTO_OVERLAY_DEMO_DIR "overlay-constructor-$locale.gif"
-    ffmpeg -y -ss 1 -i $video -vf "fps=8,scale=1000:-1:flags=lanczos,hqdn3d=3:3:4:4,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" -loop 0 $gif
+    # A single palette keeps static text stable. Two passes bound memory use.
+    ffmpeg -y -framerate 20 -i $frames -vf "palettegen=stats_mode=full" -frames:v 1 -update 1 $palette
+    if ($LASTEXITCODE -ne 0) { throw "Palette generation failed for $locale" }
+    ffmpeg -y -framerate 20 -i $frames -i $palette -lavfi "paletteuse=dither=none:diff_mode=rectangle" -loop 0 $gif
     if ($LASTEXITCODE -ne 0) { throw "GIF conversion failed for $locale" }
 }
+Write-Output $env:SOTTO_OVERLAY_DEMO_DIR
 Remove-Item Env:SOTTO_OVERLAY_DEMO_DIR
 ```
 
-Review generated PNGs/GIFs before copying only the final assets into `docs/images/`. For native checks that Playwright cannot cover, follow [Testing](testing.md#native-verification-before-release).
+Use FFmpeg for the GIFs. Check both locales for readable labels, click highlights, draft text, both saved templates and a clean loop. Copy only the final assets into `docs/images/`. For native checks that Playwright cannot cover, follow [Testing](testing.md#native-verification-before-release).

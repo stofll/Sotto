@@ -51,3 +51,15 @@ test('a build with no deployment metadata shares a failed lookup', async () => {
   assert.deepEqual(await Promise.all([latestRelease(), latestRelease()]), [null, null]);
   assert.equal(fetch.mock.calls.length, 1);
 });
+
+test('deployment rejects incomplete platform downloads', async () => {
+  const assets = ['Sotto-v0.5.2-windows-x64-setup.exe', 'Sotto-v0.5.2-windows-x64-portable.zip',
+    'Sotto_0.5.2_aarch64.dmg', 'Sotto_0.5.2_amd64.deb'];
+  process.env.SOTTO_RELEASE_METADATA = JSON.stringify({ tag_name: 'v0.5.2', asset_names: assets });
+  const incomplete = await import('../src/data/release.ts?incomplete');
+  await assert.rejects(incomplete.latestRelease(), /amd64\.AppImage/);
+  assets.push('Sotto_0.5.2_amd64.AppImage');
+  process.env.SOTTO_RELEASE_METADATA = JSON.stringify({ tag_name: 'v0.5.2', asset_names: assets });
+  const complete = await import('../src/data/release.ts?complete');
+  assert.equal((await complete.latestRelease()).version, 'v0.5.2');
+});

@@ -1,4 +1,5 @@
 import type { CapabilityId } from '../data/capabilities';
+import type { Platform } from '../data/platforms';
 import type { LanguageGroup } from '../data/product';
 
 /**
@@ -38,10 +39,9 @@ export interface Dictionary {
     titleLine1: string;
     titleLine2: string;
     subtitle: string;
-    /** Shown when the reader's system is unknown; leads to both platforms. */
+    /** Shown when the reader's system is unknown; leads to all platforms. */
     download: string;
-    downloadWindows: string;
-    downloadMac: string;
+    downloadFor: Record<Platform, string>;
     /** Shown instead of a download on phones and tablets. */
     mobileNote: string;
     meta: string;
@@ -155,9 +155,7 @@ export interface Dictionary {
   start: {
     title: string;
     steps: Card[];
-    windows: string;
-    windowsFormats: string;
-    mac: string;
+    linuxGuide: string;
     note: string;
   };
   faq: {
@@ -174,23 +172,16 @@ export interface Dictionary {
   dialog: {
     eyebrow: string;
     closeAria: string;
-    titleMac: string;
-    titleWindows: string;
-    descriptionMac: string;
-    descriptionWindows: string;
-    stepsMac: string[];
-    stepsWindows: string[];
+    setup: Record<Platform, { title: string; description: string; steps: string[] }>;
     notice: string;
     noticeLink: string;
     openRelease: string;
-    directMac: string;
-    directWindows: string;
+    direct: Record<'setup' | 'dmg' | 'deb' | 'appimage', string>;
     hostedOnGitHub: string;
     checking: string;
     resolved: string;
     choosePlatform: string;
     lookupFailed: string;
-    latestRelease: string;
     allReleases: string;
   };
   notFound: {

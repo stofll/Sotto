@@ -3,7 +3,8 @@ import Icon from './Icon.astro';
 import Overlay from './Overlay.astro';
 import { audioExtensions, capabilities, capabilityModels, type CapabilityId } from '../data/capabilities';
 import { defaultHotkey } from '../data/desktop-demo';
-import { llmProviders, models } from '../data/product';
+import { llmProviders } from '../data/product';
+import { featuredModels } from '../data/published-models';
 import type { IconName } from '../data/icons';
 import wallSmall from '../assets/wallpaper/hills-1200.webp';
 import wallLarge from '../assets/wallpaper/hills-2400.webp';
@@ -13,7 +14,7 @@ const { t } = translationsFor(Astro.currentLocale);
 const f = t.features;
 const icons: Record<CapabilityId, IconName> = { voice: 'mic', cleanup: 'text-check', models: 'cube', profile: 'sparkle', history: 'clock', file: 'file-audio' };
 const sample = t.cleanup.sample.map((part) => (typeof part === 'string' ? { from: part, to: part } : { from: part[0], to: part[1], kind: part[2] }));
-const picks = capabilityModels.map((name) => models.find((model) => model.name === name)!);
+const picks = featuredModels(capabilityModels);
 ---
 
 <section id="features" class="section container" data-screen-label="03 Features">

@@ -18,8 +18,10 @@ sha256sum --ignore-missing -c SHA256SUMS.txt
 
 ```powershell
 # Windows PowerShell — compare against the line for your file
-Get-FileHash .\Sotto-vX.Y.Z-windows-x64-setup.exe -Algorithm SHA256
-Select-String -Path .\SHA256SUMS.txt -Pattern 'windows-x64-setup.exe'
+# (or 'Sotto-vX.Y.Z-windows-x64-portable.zip' for the portable ZIP)
+$file = 'Sotto-vX.Y.Z-windows-x64-setup.exe'
+Get-FileHash ".\$file" -Algorithm SHA256
+Select-String -Path .\SHA256SUMS.txt -SimpleMatch $file
 ```
 
 Replace `X.Y.Z` with the version you downloaded. A checksum published in the same place as the file protects against an accidentally corrupted download and against a mirror that serves something else. It does not protect against someone who can rewrite the release itself — for that, see the update signature below.
@@ -33,7 +35,7 @@ untrusted comment: minisign public key: A9C6A58CB5E59739
 RWQ5l+W1jKXGqdNMnGRzgTdrAGl9xu+fRs0CSQnQb+h5MMb1B2pvOfKj
 ```
 
-The installed app verifies this automatically before applying an update, and refuses artifacts signed by any other key.
+Installed Windows and macOS builds verify this signature before applying an update. The Linux packages and portable Windows ZIP are manual downloads. Use [checksums](#checksums) for those files. Linux shell commands below can verify a Windows or macOS update artifact on a Linux host.
 
 To check a downloaded artifact by hand, download the update artifact and its matching `.sig` file.
 

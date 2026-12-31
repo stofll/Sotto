@@ -14,6 +14,7 @@
 .install-notice > .icon { margin-top: 2px; color: var(--text-muted); }
 .install-notice p { font-size: 0.8125rem; line-height: 1.7; color: var(--text-secondary); }
 .dialog-download { width: 100%; margin-top: 24px; }
+.dialog-download + .dialog-download { margin-top: 8px; }
 .dialog-inner > .download-resolution { min-height: 1.2em; margin-top: 12px; font: 400 0.75rem var(--font-mono); text-align: center; color: var(--text-muted); }
 .dialog-other-platforms { display: flex; gap: 5px; align-items: center; justify-content: center; margin-top: 16px; font: 400 0.75rem var(--font-mono); color: var(--text-muted); }
 .dialog-other-platforms:hover { color: var(--text); }

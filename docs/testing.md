@@ -1,6 +1,6 @@
 # Testing
 
-Run `bun install --frozen-lockfile` in `desktop/`. For `--all`, install the dependencies in `site/` the same way and make sure `sh` is on `PATH` (Git Bash on Windows).
+Run `bun install --frozen-lockfile` in `desktop/`. For `--all`, install the dependencies in `site/` the same way and make sure `sh` and `bash` are on `PATH`. On Windows put Git Bash ahead of the WSL launcher for this shell (`$env:PATH = "C:\Program Files\Git\bin;$env:PATH"`).
 
 ## Frontend and documentation checks
 
@@ -66,7 +66,7 @@ SOTTO_CORPUS=corpus.txt SOTTO_FORMAT_CONFIG=cfg.json SOTTO_FORMATTED=out.jsonl c
 
 ## Native verification before release
 
-Compiled builds and browser mocks never prove native audio, hotkeys, focus, clipboard, Accessibility, or installer behavior. Always test on each affected OS with isolated data (`SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, `SOTTO_LOG_DIR`, or a disposable portable folder) — never reset live user data.
+Compiled builds and browser mocks never prove native audio, hotkeys, focus, clipboard, Accessibility, or installer behavior. Always test on each affected OS with isolated data (`SOTTO_DATA_DIR`, `SOTTO_MODELS_DIR`, `SOTTO_LOG_DIR`, or a disposable portable folder; on Linux use a separate test user — temporary `XDG_CONFIG_HOME` and `XDG_DATA_HOME` overrides still share Secret Service credentials and Wayland AppImage portal sessions) — never reset live user data.
 
 Opt-in native hardware/window tests from `desktop/src-tauri` (run each in a separate invocation because Tauri allows one event loop per process):
 
@@ -81,4 +81,4 @@ Manual pre-release checklist on packaged builds:
 - Cancel during capture, inference, and LLM processing; confirm nothing is pasted or saved as a completed entry.
 - Test 44.1/48 kHz mics, disconnect recovery, and paste in native editors + browsers under Latin and Cyrillic layouts (on macOS verify Accessibility on the installed bundle; on Wayland verify Global Shortcuts and Remote Desktop portals on GNOME and KDE, plus overlay non-focus).
 - Verify file transcription while an editor has focus: no auto-paste, no dictation history entry, and mutual exclusion with active dictation.
-- Exercise local Whisper and Sherpa models, cloud STT/LLM fallbacks, and GPU inference where supported. Report the exact OS, build, checks run, and any unverified areas.
+- Exercise Whisper, offline and streaming Sherpa, TinyASR, cloud STT/LLM fallbacks and supported GPU paths. For TinyASR, check a language pack switch and file transcription. On builds with live preview, compare an overlay with draft text against one without any live metrics and verify the full final pass. Report the exact OS, build, checks run, and any unverified areas.

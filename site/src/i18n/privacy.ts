@@ -17,13 +17,13 @@ export interface PrivacyPage {
 export const privacyEn: PrivacyPage = {
   title: 'Privacy',
   lede: 'What Sotto does with your voice, what it never touches, and what this website does. The short version: recognition runs on your computer unless you deliberately connect a cloud provider.',
-  updated: 'Summarised from the repository document on 1 October 2026.',
+  updated: 'Summarised from the repository document on 30 December 2026.',
   sections: [
     {
       heading: 'Your speech stays on your computer',
       paragraphs: [
         'Local speech recognition is the default. You download a model once, and from then on dictation works without an internet connection. There is no account, no sign-in, and no per-minute quota on local dictation.',
-        'Nothing about a local dictation leaves your machine: not the audio, not the transcript, not the text that gets typed into your application.',
+        'With local recognition and local formatting, audio and text stay on your computer. If you enable cloud formatting, the selected provider receives the transcript.',
       ],
     },
     {
@@ -33,7 +33,7 @@ export const privacyEn: PrivacyPage = {
         'A cloud speech provider you connect yourself receives the audio you dictate, and only while you use it.',
         'Cloud text processing you configure yourself receives the text to be reformatted, never the audio.',
         'The model downloader contacts the model hosting endpoint when you download a model.',
-        'Installed release builds contact GitHub Releases to check for updates at startup and when you request a check, and to fetch release notes. An update is downloaded and installed only after you request installation.',
+        'Release builds with update checks enabled contact GitHub when Settings becomes active, every six hours while active and on request. They also fetch release notes. Installation requires your approval. Update Linux packages and portable Windows copies manually.',
         'If you turn on Help → Updates → Receive beta builds, the update check also reads the public list of GitHub releases to find newer betas.',
       ],
     },
@@ -62,8 +62,7 @@ export const privacyEn: PrivacyPage = {
     {
       heading: 'This website',
       paragraphs: [
-        'This page and the landing page carry no analytics, no tracking pixels, no cookies, and no third-party scripts. Fonts are served from this domain rather than a font CDN.',
-        'The only outbound request the site can make is to the GitHub releases API, and only after you click a download button, so that the dialog can offer a direct link to the right installer. If you never click it, the site talks to nothing.',
+        'Cloudflare hosts the site and may collect aggregate page analytics. Fonts come from this domain. When you select a platform, your browser asks GitHub for the latest release files. Downloads are hosted on GitHub.',
       ],
     },
   ],
@@ -74,13 +73,13 @@ export const privacyEn: PrivacyPage = {
 export const privacyRu: PrivacyPage = {
   title: 'Приватность',
   lede: 'Что Sotto делает с вашим голосом, чего не касается никогда и как устроен этот сайт. Коротко: распознавание работает на вашем компьютере, пока вы сами не подключите облачного провайдера.',
-  updated: 'Составлено по документу из репозитория 1 октября 2026 года.',
+  updated: 'Составлено по документу из репозитория 30 декабря 2026 года.',
   sections: [
     {
       heading: 'Речь остаётся на вашем компьютере',
       paragraphs: [
         'Локальное распознавание работает по умолчанию. Модель скачивается один раз, дальше диктовка работает без подключения к сети. Ни аккаунта, ни входа, ни лимита по минутам на локальную диктовку.',
-        'С локальной диктовки не уходит ничего: ни аудио, ни расшифровка, ни текст, который подставляется в ваше приложение.',
+        'При локальном распознавании и локальной обработке аудио и текст остаются на компьютере. Если включить облачное оформление, провайдер получит расшифровку.',
       ],
     },
     {
@@ -90,7 +89,7 @@ export const privacyRu: PrivacyPage = {
         'Облачный провайдер распознавания, которого вы подключили сами, получает надиктованное аудио, и только пока вы им пользуетесь.',
         'Облачная обработка текста, настроенная вами, получает текст для переформатирования, но не аудио.',
         'Загрузчик моделей обращается к хранилищу моделей, когда вы скачиваете модель.',
-        'Установленная релизная версия обращается к GitHub Releases для проверки обновлений при запуске и по вашему запросу, а также за описанием изменений. Загрузка и установка обновления начинаются только после вашего запроса на установку.',
+        'Релизные сборки с проверкой обновлений обращаются к GitHub при открытии настроек, затем раз в шесть часов при активном окне и по вашему запросу. Там же загружаются описания изменений. Установка требует подтверждения. Сборки Linux и портативную версию Windows обновляйте вручную.',
         'Если включить «Справка → Обновления → Получать бета-сборки», проверка обновлений также читает публичный список релизов на GitHub, чтобы найти новые бета-версии.',
       ],
     },
@@ -119,8 +118,7 @@ export const privacyRu: PrivacyPage = {
     {
       heading: 'Этот сайт',
       paragraphs: [
-        'На этой и на главной странице нет аналитики, трекинговых пикселей, кук и сторонних скриптов. Шрифты отдаются с этого же домена, а не с шрифтового CDN.',
-        'Сайт может сделать только один исходящий запрос: к API релизов GitHub, и только после нажатия на кнопку загрузки, чтобы диалог предложил прямую ссылку на нужный установщик. Если не нажимать, сайт не обращается никуда.',
+        'Сайт размещён на Cloudflare. Сервис может собирать сводную статистику посещений. Шрифты загружаются с домена сайта. При выборе платформы браузер запрашивает у GitHub список файлов последнего релиза. Сами файлы тоже загружаются с GitHub.',
       ],
     },
   ],

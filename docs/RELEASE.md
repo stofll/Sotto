@@ -82,7 +82,9 @@ sh scripts/build-dmg.sh desktop/src-tauri/target/aarch64-apple-darwin/release/bu
 1. Verify all [Draft contents](#draft-contents) are present (never hand-upload missing CI jobs; fix and rebuild).
 2. Install and smoke-test each target natively (audio, hotkeys, clipboard, model load, update path).
 3. Write the user-facing release body using the [What's New template](#whats-new-template). Keep beta releases flagged as prerelease.
-4. Publish the draft. Stable updates read `releases/latest/download/latest.json`; beta updates query the GitHub Releases API (falling back to the Atom feed when rate-limited).
+4. Publish the draft. For installed Windows and macOS builds, stable updates read `releases/latest/download/latest.json`; beta updates query the GitHub Releases API (falling back to the Atom feed when rate-limited).
+
+5. Check both [site locales](../site/README.md) against the latest stable tag. Verify all platform downloads, live model filters, FAQ and `llms.txt`. A prerelease must leave stable claims unchanged. When a feature ships, retire its development-only note in the README and guides.
 
 ### Draft contents
 
@@ -93,9 +95,9 @@ sh scripts/build-dmg.sh desktop/src-tauri/target/aarch64-apple-darwin/release/bu
 | `Sotto-vX.Y.Z-windows-x64-setup.exe` | Main Windows installer and updater artifact |
 | `Sotto-<tag>-windows-x64-fallback.zip` | Standard NSIS fallback + detached signatures for both Windows installers |
 | `Sotto-<tag>-windows-x64-portable.zip` | Windows portable build (manual updates) |
-| `latest.json` | Updater manifest (Windows entries finalized in `checksums` job) |
+| `latest.json` | Windows and macOS only (Windows entries finalized in `checksums` job) |
 | `Sotto-<tag>-metadata.zip` | CycloneDX SBOMs (app, setup, npm), license reports, and `native-components.json` |
-| Linux x86_64 `.deb` and `.AppImage` | Smoke-tested Linux packages |
+| `Sotto_X.Y.Z_amd64.deb` and `Sotto_X.Y.Z_amd64.AppImage` | Linux x86_64 packages, manual updates |
 | `SHA256SUMS.txt` | Checksums over the draft's actual uploaded assets |
 
 ### What's New template

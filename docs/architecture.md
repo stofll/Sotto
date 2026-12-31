@@ -12,7 +12,7 @@ File transcription uses the same speech pipeline without touching the focused wi
 
 Decoding checks cancellation between packets; an in-progress blocking file read or codec call must finish before the engine claim is released. Speech recognition checks cancellation between Whisper encoder windows/decoder steps, streaming decode steps, offline Sherpa fragments, and TinyASR segments. Once recognition finishes, other dictations can use the engine independently.
 
-Local model files are stored in the application cache; see [Models](models.md) for the engine split and platform constraints.
+Local recognition uses Whisper, Sherpa-ONNX or TinyASR. The model manifest defines live preview support. On `main`, TinyASR only starts a preview when the overlay needs live output. The full recording is decoded on stop. File transcription skips preview. See [Models](models.md) for release differences and [Privacy](privacy.md#which-provider-sees-what) for hybrid and cloud routing.
 
 The frontend has two entry points, one per window:
 
