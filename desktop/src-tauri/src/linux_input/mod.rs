@@ -563,11 +563,19 @@ pub async fn enable_paste(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_paste_keys(key: impl Fn(u32) -> Option<i32>) -> Option<(i32, i32)> {
+    // The portal still sends a fixed Enter code for optional auto-submit.
+    if key(0xff0d)? != 28 {
+        return None;
+    }
+    Some((key(0xffe3)?, key(u32::from(b'v'))?))
+}
+
 // GDK exposes the compositor's XKB map on the GTK thread. Reject
 // ambiguous groups and XWayland maps instead of guessing an evdev code.
-fn wayland_v(app: &AppHandle) -> Option<i32> {
+fn wayland_paste_keys(app: &AppHandle) -> Option<(i32, i32)> {
     use gio::prelude::ObjectExt;
-    fn read() -> Option<i32> {
+    fn read() -> Option<(i32, i32)> {
         let display = gdk::Display::default()?;
         if display.type_().name() != "GdkWaylandDisplay" {
             return None;
@@ -586,10 +594,7 @@ fn wayland_v(app: &AppHandle) -> Option<i32> {
                 .all(|(k, s)| k.level() != 0 || *s == symbol);
             (same && unambiguous).then_some(i32::try_from(code).ok()? - 8)
         };
-        if key(0xffe3)? != 29 || key(0xff0d)? != 28 {
-            return None;
-        }
-        key(u32::from(b'v'))
+        resolve_paste_keys(key)
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     app.run_on_main_thread(move || {
@@ -633,10 +638,12 @@ pub fn send_paste(
         .filter(|k| Some(k.generation) == grant)
         .map(|k| k.session.clone());
     if let Some(session) = keyboard {
-        let v = wayland_v(app)
+        let keys = wayland_paste_keys(app)
             .ok_or_else(|| t("Не удалось определить клавишу вставки. Проверьте раскладку."))?;
-        let valid = || wayland_v(app) == Some(v) && matches() && lock(&KEYBOARD).current(&session);
-        let result = tauri::async_runtime::block_on(session.paste(auto_submit, v, valid));
+        let valid = || {
+            wayland_paste_keys(app) == Some(keys) && matches() && lock(&KEYBOARD).current(&session)
+        };
+        let result = tauri::async_runtime::block_on(session.paste(auto_submit, keys, valid));
         match result {
             Ok(PasteResult::SubmitUnconfirmed) => (),
             Ok(delivery) => {
@@ -708,6 +715,24 @@ pub fn toggle(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_paste_respects_remapped_control_and_requires_unambiguous_keys() {
+        let resolve = |ctrl, v, enter| {
+            resolve_paste_keys(|symbol| match symbol {
+                0xffe3 => ctrl,
+                0xff0d => enter,
+                0x76 => v,
+                _ => None,
+            })
+        };
+        // XKB ctrl:swap_lalt_lctl moves Control_L to the physical left Alt key.
+        assert_eq!(resolve(Some(56), Some(47), Some(28)), Some((56, 47)));
+        assert_eq!(resolve(None, Some(47), Some(28)), None);
+        assert_eq!(resolve(Some(56), None, Some(28)), None);
+        assert_eq!(resolve(Some(56), Some(47), Some(96)), None);
+    }
+
     #[test]
     fn late_grants_fail_even_after_reenabling_auto_paste() {
         let mut grant = Permission {
