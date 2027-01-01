@@ -91,7 +91,7 @@ sh scripts/build-dmg.sh desktop/src-tauri/target/aarch64-apple-darwin/release/bu
 | Asset | Purpose |
 | --- | --- |
 | `Sotto_X.Y.Z_aarch64.dmg` | macOS arm64 installer |
-| `Sotto_aarch64.app.tar.gz` + `.sig` | macOS updater artifact |
+| `Sotto_X.Y.Z_aarch64.app.tar.gz` + `.sig` | macOS updater artifact |
 | `Sotto-vX.Y.Z-windows-x64-setup.exe` | Main Windows installer and updater artifact |
 | `Sotto-<tag>-windows-x64-fallback.zip` | Standard NSIS fallback + detached signatures for both Windows installers |
 | `Sotto-<tag>-windows-x64-portable.zip` | Windows portable build (manual updates) |
