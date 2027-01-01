@@ -362,7 +362,7 @@ jobs:
           # build has been checked by hand.
           releaseDraft: true
           prerelease: ${{ needs.resolve.outputs.prerelease == 'true' }}
-          includeUpdaterJson: true
+          uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
