@@ -221,10 +221,10 @@ impl Session {
     pub async fn paste(
         &self,
         auto_submit: bool,
-        v: i32,
+        keys: (i32, i32),
         valid: impl FnMut() -> bool,
     ) -> Result<PasteResult, KeyError> {
-        send_keys(auto_submit, v, valid, |code, pressed| {
+        send_keys(auto_submit, keys, valid, |code, pressed| {
             self.key(code, pressed)
         })
         .await
@@ -241,25 +241,24 @@ pub enum KeyError {
 // attempted presses, including Ctrl if either V event failed.
 async fn send_keys<F: std::future::Future<Output = Result<(), ()>>>(
     auto_submit: bool,
-    v: i32,
+    (ctrl, v): (i32, i32),
     mut valid: impl FnMut() -> bool,
     mut key: impl FnMut(i32, bool) -> F,
 ) -> Result<PasteResult, KeyError> {
     // RemoteDesktop uses evdev keycodes, without X11's +8 offset.
-    const CTRL: i32 = 29;
     const ENTER: i32 = 28;
     valid().then_some(()).ok_or(KeyError::Changed)?;
-    let mut result = key(CTRL, true).await;
+    let mut result = key(ctrl, true).await;
     if result.is_ok() {
         result = if valid() {
             key(v, true).await.and(key(v, false).await)
         } else {
-            key(CTRL, false).await.map_err(|_| KeyError::Transport)?;
+            key(ctrl, false).await.map_err(|_| KeyError::Transport)?;
             return Err(KeyError::Changed);
         };
     }
     result
-        .and(key(CTRL, false).await)
+        .and(key(ctrl, false).await)
         .map_err(|_| KeyError::Transport)?;
     if auto_submit {
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -297,7 +296,7 @@ mod tests {
             let mut events = Vec::new();
             let result = send_keys(
                 true,
-                47,
+                (29, 47),
                 || true,
                 |code, pressed| {
                     let failed = events.len() == failure;
@@ -323,10 +322,14 @@ mod tests {
                 ),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn remapped_control_is_pressed_and_released_without_auto_submit() {
         let mut events = Vec::new();
         send_keys(
             false,
-            47,
+            (56, 47),
             || true,
             |code, pressed| {
                 events.push((code, pressed));
@@ -335,7 +338,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(events, chord);
+        assert_eq!(events, [(56, true), (47, true), (47, false), (56, false)]);
     }
 
     #[tokio::test]
@@ -345,7 +348,7 @@ mod tests {
             let mut events = vec![];
             let result = send_keys(
                 true,
-                52,
+                (56, 52),
                 || {
                     n += 1;
                     n <= denied
@@ -366,9 +369,9 @@ mod tests {
             );
             assert_eq!(
                 events,
-                [(29, true), (52, true), (52, false), (29, false)]
+                [(56, true), (52, true), (52, false), (56, false)]
                     .into_iter()
-                    .filter(|(k, _)| denied == 2 || denied == 1 && *k == 29)
+                    .filter(|(k, _)| denied == 2 || denied == 1 && *k == 56)
                     .collect::<Vec<_>>()
             );
         }
