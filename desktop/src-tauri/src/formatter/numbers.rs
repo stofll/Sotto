@@ -550,6 +550,10 @@ fn operand_end(
             && right.word == "запятая"
             && (denominator(&left.word).is_some()
                 || joined_tenths(&left.word).is_some()
+                || (tokens[start..end]
+                    .iter()
+                    .any(|t| matches!(t.word.as_str(), "целая" | "целых"))
+                    && parse_number(&tokens[start..end]).is_some())
                 || tokens[end + 1..]
                     .iter()
                     .enumerate()

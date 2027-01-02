@@ -200,8 +200,9 @@ fn is_literal(text: &str, matched: regex::Match<'_>, mark: char) -> bool {
     let before = text[..matched.start()].trim_end_matches(horizontal);
     let after = &text[matched.end()..];
     if before.ends_with(is_line_break)
-        || text[..matched.start()].ends_with('-')
-        || (after.starts_with('-') && !attached_recognizer_dash(before, after, mark))
+        || text[..matched.start()].ends_with(['-', '\u{2010}', '\u{2011}'])
+        || (after.starts_with(['-', '\u{2010}', '\u{2011}'])
+            && !attached_recognizer_dash(before, after, mark))
         || quoted(before, after)
     {
         return true;
@@ -531,6 +532,22 @@ impl VoicePunctuation {
         spans.extend(SIGNED_NUMBER.find_iter(text).map(|m| m.range()));
         if spans.is_empty() {
             return;
+        }
+        if isolated_semicolon(text) {
+            let start = text.len() - text.trim_start().len();
+            let end = text
+                .trim_end()
+                .trim_end_matches(['.', ',', ':', ';', '!', '?', '…'])
+                .trim_end()
+                .len();
+            if start < end
+                && spans
+                    .iter()
+                    .any(|span| span.start < end && start < span.end)
+            {
+                spans.push(start..end);
+                return;
+            }
         }
         for m in COMMAND.find_iter(text) {
             let overlaps = |start: usize, end: usize| {

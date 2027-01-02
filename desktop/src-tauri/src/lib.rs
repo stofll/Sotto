@@ -1275,7 +1275,9 @@ pub(crate) fn build_dictation_command(
 pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureRestore>) {
     let state = app.state::<AppState>();
     let session_id = state.dictation_id();
-    let config = crate::config::Config::load(app).ok();
+    let config = state
+        .session_config(session_id)
+        .or_else(|| crate::config::Config::load(app).ok());
     let model = config.as_ref().and_then(|cfg| {
         if state.is_cancelled(session_id) {
             return None;

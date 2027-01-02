@@ -1748,3 +1748,43 @@ fn review_deleting_word_after_spoken_period_recapitalizes_next_word() {
         "готово\n— далее"
     );
 }
+
+#[test]
+fn review_completed_tselykh_decimal_stops_before_spoken_comma_and_next_number() {
+    let cfg = json!({"language":"ru","text_formatting":{
+        "voice_punctuation":true,"normalize_russian_numbers":true,
+        "punctuation_mode":"none","capitalize_sentences":false,"final_punctuation":false
+    }});
+    for (input, expected) in [
+        ("ноль целых ноль пять запятая два", "0,05, 2"),
+        ("ноль целых 05 запятая два", "0,05, 2"),
+        ("две целых три семь запятая пять", "2,37, 5"),
+        ("один запятая два запятая три", "один, два, три"),
+        ("две целых три запятая два", "две целых три, два"),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn review_unicode_hyphens_and_two_word_semicolon_replacements_stay_literal() {
+    let mut cfg = json!({"language":"ru","text_formatting":{
+        "voice_punctuation":true,"punctuation_mode":"none",
+        "capitalize_sentences":false,"final_punctuation":false
+    }});
+    for compound in ["точка\u{2011}тире", "точка\u{2010}тире"] {
+        assert_eq!(
+            format_with_config_value(&cfg, compound),
+            compound,
+            "{compound}"
+        );
+    }
+    cfg["replacement_rules"] = json!([{"find":"запятой","replace":"X"}]);
+    for input in ["точка запятой", "Точка запятой."] {
+        assert_eq!(
+            format_transcription_with_config_value(&cfg, input),
+            "точка X",
+            "{input}"
+        );
+    }
+}
