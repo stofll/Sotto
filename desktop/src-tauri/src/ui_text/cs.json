@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Ukončete probíhající nahrávání.",
   "Движок не ответил. Попробуйте ещё раз.": "Modul rozpoznávání neodpověděl. Zkuste to znovu.",
   "Транскрипция отменена.": "Přepis byl zrušen.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Odeslání do cloudu bylo zastaveno: během nahrávání se změnila nastavení rozpoznávání.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Přenosná verze: stáhněte nový soubor ZIP a nahraďte soubory aplikace. Složku data zachovejte.",
   "В режиме разработки обновления недоступны": "Ve vývojové verzi nejsou aktualizace dostupné",
   "обновление больше недоступно": "aktualizace už není dostupná",

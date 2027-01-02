@@ -889,17 +889,15 @@ impl Engine {
         let silent_pcm = silent_pcm(&request.audio);
         let model_id = Some(request.model.clone());
         // The credential lookup and the engine queue both outlive settings
-        // changes. Recheck immediately before the first upload.
+        // changes. Recheck immediately before the first upload without marking
+        // the session user-cancelled so any opted-in WAV stays recoverable.
         let state = self.app.state::<crate::state::AppState>();
-        if !job.cancelled()
-            && !crate::cloud_route_is_current(&self.app, state.session_config(session_id).as_ref())
-        {
-            state.request_cancel(session_id);
-            job.cancel_flag
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
+        let route_changed = !job.cancelled()
+            && !crate::cloud_route_is_current(&self.app, state.session_config(session_id).as_ref());
         let outcome = if job.cancelled() {
             Err("cloud transcribe cancelled before request".to_string())
+        } else if route_changed {
+            Err(crate::CLOUD_ROUTE_REVOKED_ERROR.to_string())
         } else {
             match crate::cloud_stt::transcribe_blocking(request, Arc::clone(&job.cancel_flag)) {
                 Ok(_) if job.cancelled() => {

@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Beenden Sie zuerst die aktuelle Aufzeichnung.",
   "Движок не ответил. Попробуйте ещё раз.": "Die Transkriptionsengine hat nicht geantwortet. Versuchen Sie es erneut.",
   "Транскрипция отменена.": "Transkription abgebrochen.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Cloud-Upload gestoppt: Die Erkennungseinstellungen wurden während der Aufnahme geändert.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Portable Version: Laden Sie die neue ZIP-Datei herunter und ersetzen Sie die Anwendungsdateien. Behalten Sie den Ordner data bei.",
   "В режиме разработки обновления недоступны": "In Entwicklungsversionen sind keine Updates verfügbar",
   "обновление больше недоступно": "Das Update ist nicht mehr verfügbar",

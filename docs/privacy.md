@@ -12,7 +12,7 @@ Sotto transcribes locally by default. Cloud speech-to-text and LLM formatting ar
 
 These choices also apply to file transcription. Its result stays in the file panel, outside dictation history and automatic paste. Reprocessing an existing history entry with a cloud LLM sends its text.
 
-**Unreleased.** Dictation and file transcription use the recognition and formatting settings selected at the start. If the mode or destination differs when Sotto checks it before dispatch, Sotto cancels the cloud upload or keeps the local text without starting LLM formatting. Changing profiles cannot recall requests already sent.
+**Unreleased.** Dictation and file transcription use the recognition and formatting settings selected at the start. If the mode or destination differs when Sotto checks it before dispatch, Sotto stops the cloud upload with a notice (keeping any opted-in WAV recording) or keeps the local text without starting LLM formatting. Changing profiles cannot recall requests already sent.
 
 OpenAI-compatible transcription endpoints (including OpenAI and Groq), Gemini Transcribe, ElevenLabs Scribe and Azure Speech MAI-Transcribe accept audio. ElevenLabs and Azure Speech are speech-only. For formatting, use OpenAI, Anthropic, Gemini, OpenCode Go or an OpenAI-compatible endpoint such as a local Ollama or LM Studio server.
 

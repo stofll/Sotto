@@ -116,6 +116,25 @@ impl Dispatcher {
                 log::info!("session {session_id} cancelled, skipping paste");
                 self.report_cancelled(session_id);
             }
+            DictationDelivery::CloudRouteChanged => {
+                log::info!("session {session_id} cloud route changed before upload");
+                let message = crate::cloud_route_revoked_message();
+                crate::sounds::play(&self.app, crate::sounds::Cue::Error);
+                let _ = self.app.emit(
+                    "whisper-failed",
+                    serde_json::json!({ "session_id": session_id, "message": message }),
+                );
+                let _ = self.app.emit_to("main", "submit-warning", &message);
+                let config = dictation::finish_with_config(&self.state, session_id);
+                self.telemetry.record_cancelled_with_context(
+                    telemetry::Source::Microphone,
+                    &telemetry_pipeline_mode(config.as_ref()),
+                    telemetry_post_engine_failure_context(
+                        config.as_ref(),
+                        telemetry::Source::Microphone,
+                    ),
+                );
+            }
             DictationDelivery::Empty(reason) => {
                 log::info!("session {session_id} empty transcription");
                 let _ = self.app.emit("whisper-empty", session_id);

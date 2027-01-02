@@ -1177,6 +1177,23 @@ pub(crate) fn abandon_dictation(
         );
 }
 
+/// Internal engine sentinel when a queued cloud upload is blocked because the
+/// user switched cloud mode/profile before dispatch. Translated to a localized
+/// notice without marking the session user-cancelled (so opted-in WAVs survive).
+pub(crate) const CLOUD_ROUTE_REVOKED_ERROR: &str = "sotto:cloud_route_changed";
+
+pub(crate) fn cloud_route_revoked_message() -> String {
+    crate::ui_text::t(
+        "Облачная отправка остановлена: настройки распознавания изменились во время записи.",
+    )
+}
+
+pub(crate) enum DictationCommand {
+    Ready(crate::whisper::EngineCommand),
+    Cancelled,
+    CloudRouteChanged,
+}
+
 /// Trim the captured audio and wrap it in the command the engine expects.
 ///
 /// The cloud branch used to exist in three copies — the command, the hotkey
@@ -1193,7 +1210,7 @@ pub(crate) fn build_dictation_command(
     audio: Arc<Vec<f32>>,
     cancel_flag: Arc<AtomicBool>,
     reply: tokio::sync::oneshot::Sender<Result<crate::whisper::InferenceResult, String>>,
-) -> Result<Option<crate::whisper::EngineCommand>, String> {
+) -> Result<DictationCommand, String> {
     let Some(crate::vad::PreparedDictation {
         audio,
         offset,
@@ -1205,30 +1222,32 @@ pub(crate) fn build_dictation_command(
         Arc::clone(&cancel_flag),
     )
     else {
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     };
     if cancel_flag.load(Ordering::Acquire) {
         speech_timing.resolve();
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     }
     let pipeline_mode = telemetry_pipeline_mode(config);
     if pipeline_mode != "cloud" {
-        return Ok(Some(crate::whisper::EngineCommand::Transcribe {
-            session_id,
-            audio,
-            audio_offset: offset,
-            speech_frames,
-            speech_timing,
-            cancel_flag,
-            // Configured whisper language (e.g. "ru"); None auto-detects.
-            // Without it the engine falls back to whisper.cpp's "en" default
-            // and mis-decodes non-English dictation.
-            language: config
-                .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
-                .map(str::to_owned),
-            initial_prompt: config.and_then(custom_words_prompt),
-            reply,
-        }));
+        return Ok(DictationCommand::Ready(
+            crate::whisper::EngineCommand::Transcribe {
+                session_id,
+                audio,
+                audio_offset: offset,
+                speech_frames,
+                speech_timing,
+                cancel_flag,
+                // Configured whisper language (e.g. "ru"); None auto-detects.
+                // Without it the engine falls back to whisper.cpp's "en" default
+                // and mis-decodes non-English dictation.
+                language: config
+                    .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
+                    .map(str::to_owned),
+                initial_prompt: config.and_then(custom_words_prompt),
+                reply,
+            },
+        ));
     }
     // A cloud-configured user has no local model loaded, so sending
     // `Transcribe` would fail with «модель не загружена» for a reason that
@@ -1236,7 +1255,7 @@ pub(crate) fn build_dictation_command(
     let request = build_cloud_stt_request(app, config, &audio);
     if cancel_flag.load(Ordering::Acquire) {
         speech_timing.resolve();
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     }
     let Some(request) = request.map_err(|error| {
         log::error!(
@@ -1255,16 +1274,18 @@ pub(crate) fn build_dictation_command(
     })?
     else {
         speech_timing.resolve();
-        return Ok(None);
+        return Ok(DictationCommand::CloudRouteChanged);
     };
-    Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
-        session_id,
-        audio,
-        speech_timing,
-        cancel_flag,
-        request,
-        reply,
-    }))
+    Ok(DictationCommand::Ready(
+        crate::whisper::EngineCommand::TranscribeCloud {
+            session_id,
+            audio,
+            speech_timing,
+            cancel_flag,
+            request,
+            reply,
+        },
+    ))
 }
 
 /// Everything that should happen when capture begins, beyond starting the
@@ -2167,6 +2188,9 @@ pub(crate) enum DictationDelivery {
     IgnoredForeign,
     /// The user cancelled a live dictation. Nothing is inserted.
     Cancelled,
+    /// The cloud destination changed before upload. Upload is blocked, any
+    /// opted-in WAV stays on disk, and the user gets a clear notice.
+    CloudRouteChanged,
     /// Silence. The overlay shows an empty result, not a paste.
     Empty(telemetry::FailureReason),
     /// The engine failed. The message goes to the overlay as is.
@@ -2227,6 +2251,9 @@ pub(crate) fn dictation_delivery(
     match classify_completion(cancelled, result) {
         Completion::Cancelled => DictationDelivery::Cancelled,
         Completion::Empty(reason) => DictationDelivery::Empty(reason),
+        Completion::Failed(message) if message == CLOUD_ROUTE_REVOKED_ERROR => {
+            DictationDelivery::CloudRouteChanged
+        }
         Completion::Failed(message) => DictationDelivery::Failed(message),
         Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
             DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
@@ -3189,6 +3216,28 @@ mod completion_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn revoked_cloud_route_is_distinct_from_user_cancellation() {
+        assert!(matches!(
+            dictation_delivery(
+                false,
+                true,
+                false,
+                Err(CLOUD_ROUTE_REVOKED_ERROR.to_string())
+            ),
+            DictationDelivery::CloudRouteChanged
+        ));
+        assert!(matches!(
+            dictation_delivery(
+                false,
+                true,
+                true,
+                Err(CLOUD_ROUTE_REVOKED_ERROR.to_string())
+            ),
+            DictationDelivery::Cancelled
+        ));
     }
 
     /// The dispatcher's first promise: a cancelled session is not inserted. This

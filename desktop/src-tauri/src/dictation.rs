@@ -55,6 +55,30 @@ fn report_failure(
     finish(state, session_id);
 }
 
+fn cloud_route_changed(app: &AppHandle, state: &AppState, session_id: u64) {
+    let message = crate::cloud_route_revoked_message();
+    crate::sounds::play(app, crate::sounds::Cue::Error);
+    let _ = app.emit(
+        "whisper-failed",
+        serde_json::json!({
+            "session_id": session_id,
+            "message": message,
+            "start_failed": false,
+        }),
+    );
+    let _ = app.emit_to("main", "submit-warning", &message);
+    let config = finish_with_config(state, session_id);
+    app.state::<telemetry::Telemetry>()
+        .record_cancelled_with_context(
+            telemetry::Source::Microphone,
+            &crate::telemetry_pipeline_mode(config.as_ref()),
+            crate::telemetry_pre_engine_failure_context(
+                config.as_ref(),
+                telemetry::Source::Microphone,
+            ),
+        );
+}
+
 fn cancelled(app: &AppHandle, state: &AppState, session_id: u64) {
     state.recorder.detach_live_tap();
     crate::output_volume::restore();
@@ -250,12 +274,13 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
         return;
     }
     let command = match command {
-        Ok(Some(command)) => command,
-        Ok(None) => {
-            // A revoked cloud route also cancels the recording. Mark it
-            // before finish() decides whether to keep the pending WAV.
-            state.request_cancel(session_id);
+        Ok(crate::DictationCommand::Ready(command)) => command,
+        Ok(crate::DictationCommand::Cancelled) => {
             cancelled(app, state, session_id);
+            return;
+        }
+        Ok(crate::DictationCommand::CloudRouteChanged) => {
+            cloud_route_changed(app, state, session_id);
             return;
         }
         Err(error) => {

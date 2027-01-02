@@ -257,6 +257,9 @@ fn en(key: &str) -> Option<&'static str> {
         "Завершите текущую запись." => "Finish the current recording first.",
         "Движок не ответил. Попробуйте ещё раз." => "The engine did not respond. Try again.",
         "Транскрипция отменена." => "Transcription cancelled.",
+        "Облачная отправка остановлена: настройки распознавания изменились во время записи." => {
+            "Cloud upload stopped: recognition settings changed during the recording."
+        }
         // Updates.
         "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data." => {
             "Portable version: download the new ZIP and replace the application files, keeping the data folder."

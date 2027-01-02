@@ -700,7 +700,7 @@ async fn transcribe_file_inner(
                 error.message,
             )
         })?
-        .ok_or_else(|| file_cancelled(crate::telemetry::FailureStage::Queue))?;
+        .ok_or_else(|| file_route_changed(crate::telemetry::FailureStage::Queue))?;
         crate::whisper::EngineCommand::TranscribeCloud {
             session_id,
             audio,
@@ -778,6 +778,14 @@ fn file_cancelled(stage: crate::telemetry::FailureStage) -> FileFailure {
     )
 }
 
+fn file_route_changed(stage: crate::telemetry::FailureStage) -> FileFailure {
+    FileFailure::new(
+        stage,
+        crate::telemetry::FailureReason::UserCancelled,
+        crate::cloud_route_revoked_message(),
+    )
+}
+
 fn file_inference_result(
     result: Result<crate::whisper::InferenceResult, String>,
     cancelled: bool,
@@ -785,7 +793,13 @@ fn file_inference_result(
     if cancelled {
         return Err(file_cancelled(crate::telemetry::FailureStage::Stt));
     }
-    let inference = result.map_err(FileFailure::from)?;
+    let inference = result.map_err(|error| {
+        if error == crate::CLOUD_ROUTE_REVOKED_ERROR {
+            file_route_changed(crate::telemetry::FailureStage::Stt)
+        } else {
+            FileFailure::from(error)
+        }
+    })?;
     if inference.text.trim().is_empty() || crate::is_silence_noise_artifact(&inference) {
         return Err(FileFailure::new(
             crate::telemetry::FailureStage::Stt,
@@ -858,6 +872,18 @@ mod tests {
             sample.silent_pcm = false;
             assert!(file_inference_result(Ok(sample), false).is_ok());
         }
+    }
+
+    #[test]
+    fn revoked_cloud_file_reports_notice_and_counts_as_cancelled() {
+        let failure =
+            file_inference_result(Err(crate::CLOUD_ROUTE_REVOKED_ERROR.to_string()), false)
+                .unwrap_err();
+        assert!(matches!(
+            failure.reason,
+            crate::telemetry::FailureReason::UserCancelled
+        ));
+        assert_eq!(failure.message, crate::cloud_route_revoked_message());
     }
 
     /// A finished file stays in the file panel: the outcome that
