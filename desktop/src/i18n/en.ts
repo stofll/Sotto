@@ -1656,9 +1656,8 @@ export const en: Record<string, string | string[]> = {
   "Не удалось открыть импорт правил. Черновик остался в редакторе; закройте окно импорта, сохраните или экспортируйте правила и перезапустите Sotto.": "Could not open the rule importer. Your draft remains in the editor; close the import dialog, save or export your rules, and restart Sotto.",
   "Правила замен изменились в другом окне. Экспортируйте несохранённые правила и откройте страницу «Текст» заново.": "Replacement rules changed in another window. Export your unsaved rules and reopen the Text page.",
   "UTF-8. TXT до 2 МиБ, один термин в строке. JSON до 16 МиБ, набор версии 1.": "UTF-8. TXT up to 2 MiB, one term per line. Version 1 JSON up to 16 MiB.",
-  "Голосовая команда «точка»": "Spoken “точка” period command",
-  "при русском языке: «точка» ставит точку и начинает следующее предложение с заглавной, даже без автопунктуации":
-    "for Russian dictation: saying “точка” inserts a period and capitalizes the next sentence, even without automatic punctuation",
+  "Голосовая пунктуация": "Spoken punctuation",
+  "Русский и «Авто». Команды — «точка», «запятая», «двоеточие», «точка с запятой», «дефис», «тире». После точки следующее предложение начинается с заглавной.": "For Russian and Auto, say «точка», «запятая», «двоеточие», «точка с запятой», «дефис», «тире». A period capitalizes the next sentence.",
   "Пустой вариант поиска около «|».": "Empty search variant next to “|”.",
   "В поле поиска есть повторяющиеся варианты.": "The search field contains duplicate variants.",
   "Поле kind: допустимы rule и template.": "The kind field accepts rule or template.",

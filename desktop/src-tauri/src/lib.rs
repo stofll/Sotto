@@ -2440,8 +2440,23 @@ pub(crate) async fn post_process_transcription(
     inference: &crate::whisper::InferenceResult,
     may_run_long: bool,
 ) -> ProcessedTranscription {
-    let raw_text = inference.text.trim().to_string();
     let config = crate::config::Config::load(app).ok();
+    process_with_config(
+        config,
+        inference,
+        may_run_long,
+        crate::secret_store::load_key,
+    )
+    .await
+}
+
+async fn process_with_config(
+    config: Option<crate::config::Config>,
+    inference: &crate::whisper::InferenceResult,
+    may_run_long: bool,
+    load_key: impl AsyncFnOnce(&str) -> Result<Option<String>, String>,
+) -> ProcessedTranscription {
+    let raw_text = inference.text.trim().to_string();
 
     // 1. Local formatting. The Cleanup switch gates automatic edits;
     //    dictionaries and explicit replacements keep their own switches.
@@ -2449,7 +2464,11 @@ pub(crate) async fn post_process_transcription(
     //    The shared formatter classifies intentional empty results after
     //    protecting code and replacement matches. Incidental empty cleanup
     //    falls back to raw text; hallucinations and explicit deletions do not.
-    let (formatted_text, format_counts, format_elapsed) = match &config {
+    let unformatted = || crate::formatter::FormattedText {
+        text: raw_text.clone(),
+        standalone_command: false,
+    };
+    let (formatted, format_counts, format_elapsed) = match &config {
         Some(cfg) => {
             let config = cfg.clone();
             let text = raw_text.clone();
@@ -2458,24 +2477,26 @@ pub(crate) async fn post_process_transcription(
             let started = std::time::Instant::now();
             let (formatted, counts) = tauri::async_runtime::spawn_blocking(move || {
                 let effective = crate::config::with_effective_language(config.as_value());
-                crate::formatter::format_transcription_with_counts(&effective, &text)
+                crate::formatter::format_for_delivery(&effective, &text)
             })
             .await
-            .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
+            .unwrap_or_else(|_| (unformatted(), Default::default()));
             (formatted, counts, started.elapsed())
         }
-        None => (
-            raw_text.clone(),
-            Default::default(),
-            std::time::Duration::ZERO,
-        ),
+        None => (unformatted(), Default::default(), std::time::Duration::ZERO),
     };
 
     // 2. LLM cleanup step — hybrid mode only, see `llm_should_run`.
     let ai_value = config
         .as_ref()
         .and_then(|c| ai_processing_config(c).ok().cloned());
-    let run_llm = llm_should_run(ai_value.as_ref());
+    let system_prompt = ai_value
+        .as_ref()
+        .and_then(|ai| ai.get("system_prompt").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let formatted_text = formatted.text;
+    let run_llm = !formatted.standalone_command && llm_should_run(ai_value.as_ref());
     let (final_text, ai_status, late_answer) = match &ai_value {
         // Nothing survived the hallucination filter — there is no text to
         // clean up, and sending an empty prompt would only burn a request
@@ -2494,10 +2515,7 @@ pub(crate) async fn post_process_transcription(
             let api_key = if ai_cfg.api_key_ref.is_empty() {
                 None
             } else {
-                crate::secret_store::load_key(&ai_cfg.api_key_ref)
-                    .await
-                    .ok()
-                    .flatten()
+                load_key(&ai_cfg.api_key_ref).await.ok().flatten()
             };
             let outcome = crate::ai::ai_process_text_with_status(
                 &formatted_text,
@@ -2517,11 +2535,6 @@ pub(crate) async fn post_process_transcription(
         llm_seconds,
     );
     let ai_json = ai_processing_json(ai_status.as_ref());
-    let system_prompt = ai_value
-        .as_ref()
-        .and_then(|ai| ai.get("system_prompt").and_then(serde_json::Value::as_str))
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
 
     ProcessedTranscription {
         raw_text,
@@ -2814,6 +2827,109 @@ mod completion_tests {
             audio_seconds: 4.0,
             speech_seconds: None,
             silent_pcm: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_standalone_spoken_commands_bypass_automatic_llm() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = serde_json::json!({
+            "language":"ru",
+            "text_formatting":{"voice_punctuation":true,"capitalize_sentences":false,"final_punctuation":false},
+            "ai_processing":{"pipeline_mode":"hybrid","provider":"compatible","model":"test",
+                "api_key_ref":"test","system_prompt":"Keep the input","llm_min_duration_seconds":0,
+                "base_url":format!("http://{}/v1",listener.local_addr().unwrap())}
+        });
+        for mode in ["automatic", "none", "no_sentence_breaks"] {
+            cfg["text_formatting"]["punctuation_mode"] = mode.into();
+            let config = crate::config::Config::from_json(cfg.clone());
+            for (input, expected) in [
+                ("Точка.", "."),
+                ("Запятая", ","),
+                ("двоеточие", ":"),
+                ("точка с запятой", ";"),
+                ("точка запятой", ";"),
+                ("дефис", "-"),
+                ("тире", "—"),
+            ] {
+                for file in [false, true] {
+                    let result = process_with_config(
+                        Some(config.clone()),
+                        &inference(input),
+                        file,
+                        async |_| panic!("unexpected key lookup for {input}"),
+                    )
+                    .await;
+                    assert_eq!(result.final_text, expected);
+                    assert!(result.ai_status.is_none() && result.late_answer.is_none());
+                    if !file {
+                        assert!(is_deliverable(&result.final_text));
+                        for trailing_space in [false, true] {
+                            let options = clipboard::DeliveryOptions {
+                                trailing_space,
+                                ..Default::default()
+                            };
+                            let suffix = if trailing_space { " " } else { "" };
+                            assert_eq!(
+                                clipboard::apply_delivery_text(&result.final_text, options),
+                                format!("{expected}{suffix}")
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        for (input, reply) in [
+            ("вывод двоеточие норма точка", "вывод: норма."),
+            ("запятая но завтра дождь", ", но завтра дождь"),
+        ] {
+            let config = crate::config::Config::from_json(cfg.clone());
+            let audio = inference(input);
+            let run = process_with_config(Some(config), &audio, false, async |_| {
+                Ok(Some("test-key".into()))
+            });
+            let respond = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let body =
+                    serde_json::json!({"choices":[{"message":{"content":reply}}]}).to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(run, respond)
+            })
+            .await
+            .unwrap();
+            let status = result.ai_status.unwrap();
+            assert!(status.used);
+            assert_eq!(status.attempts, 1);
+            assert_eq!(result.final_text, reply.trim_end_matches('.'));
+        }
+        cfg["replacement_rules"] = serde_json::json!([{"find":"знак","replace":";"}]);
+        for dedupe in [false, true] {
+            cfg["text_formatting"]["remove_duplicates"] = dedupe.into();
+            for input in [
+                "знак",
+                "точка зрения",
+                "запятая запятая",
+                "точка запятая",
+                "эээ точка",
+                "«точка»",
+            ] {
+                let config = crate::config::Config::from_json(cfg.clone());
+                let result =
+                    process_with_config(Some(config), &inference(input), false, async |_| Ok(None))
+                        .await;
+                assert_eq!(
+                    result.ai_status.unwrap().skipped_reason,
+                    "missing_api_key",
+                    "{input}"
+                );
+            }
         }
     }
 

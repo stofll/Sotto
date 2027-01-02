@@ -796,8 +796,13 @@ pub fn apply_replacement_rules(
     }
     let compiled = compile_replacements(normalize_replacement_rules(source));
     let pattern_set = compile_replacement_set(&compiled);
-    let (text, stats, _, _) =
-        apply_compiled_replacements(text, &compiled, pattern_set.as_ref(), &mut None);
+    let (text, stats, _, _) = apply_compiled_replacements(
+        text,
+        &compiled,
+        pattern_set.as_ref(),
+        &mut Vec::new(),
+        false,
+    );
     (text, stats)
 }
 
@@ -805,7 +810,8 @@ fn apply_one_replacement(
     current: &str,
     compiled: &CompiledReplacement,
     template_spans: &mut Vec<std::ops::Range<usize>>,
-    voice_period: &mut Option<usize>,
+    voice_marks: &mut Vec<usize>,
+    clean: bool,
 ) -> (String, u64, bool) {
     let CompiledReplacement { rule, pattern, .. } = compiled;
     let preserve_case = rule.preserve_case;
@@ -821,8 +827,6 @@ fn apply_one_replacement(
     for caps in pattern.captures_iter(current) {
         let whole = caps.get(0).unwrap();
         total_count += 1;
-        out.push_str(&current[last_end..whole.start()]);
-        let out_start = out.len();
         let matched = whole.as_str();
         let mut replacement = rule.replace.clone();
         if matches!(match_mode, ReplacementMatchMode::Regex) {
@@ -831,10 +835,30 @@ fn apply_one_replacement(
         if preserve_case {
             replacement = preserve_replacement_case(matched, &replacement);
         }
-        removed_text |= !matched.is_empty() && replacement.is_empty();
+        let deleting = !matched.is_empty() && replacement.is_empty();
+        removed_text |= deleting;
+        // Whitespace was normalized before the rules ran. Only consume the
+        // extra separator at this deletion, never a template's own padding.
+        let mut start = whole.start();
+        if clean
+            && deleting
+            && current[last_end..start].ends_with(' ')
+            && current[whole.end()..].starts_with(' ')
+            && !template_spans
+                .iter()
+                .any(|span| span.contains(&(start - 1)))
+            // Leave the gap after a spoken period so clean_edges recapitalizes the exposed word.
+            && !start
+                .checked_sub(2)
+                .is_some_and(|i| voice_marks.contains(&i) && current.as_bytes()[i] == b'.')
+        {
+            start -= 1;
+        }
+        out.push_str(&current[last_end..start]);
+        let out_start = out.len();
         out.push_str(&replacement);
         let out_end = out.len();
-        edits.push((whole.start(), whole.end(), out_start, out_end));
+        edits.push((start, whole.end(), out_start, out_end));
         if is_template && out_end > out_start {
             added_template_spans.push(out_start..out_end);
         }
@@ -846,13 +870,20 @@ fn apply_one_replacement(
     }
     out.push_str(&current[last_end..]);
 
-    // A later rule can append prose or replace the spoken period itself.
-    // Track that exact byte through edits so another dot cannot inherit its role.
-    if let Some(period) = *voice_period {
-        if let Some(&(_, end, _, new_end)) = edits.iter().rev().find(|edit| edit.0 <= period) {
-            *voice_period = period.checked_sub(end).map(|offset| new_end + offset);
+    // A later rule can append prose or replace the spoken sign itself.
+    // Track that exact byte through edits so another sign cannot inherit its role.
+    voice_marks.retain_mut(|offset| {
+        let i = edits.partition_point(|edit| edit.0 <= *offset);
+        if i == 0 {
+            return true;
         }
-    }
+        let (_, end, _, new_end) = edits[i - 1];
+        if *offset < end {
+            return false;
+        }
+        *offset = new_end + (*offset - end);
+        true
+    });
 
     if !template_spans.is_empty() {
         let mut updated = Vec::with_capacity(template_spans.len());
@@ -890,7 +921,8 @@ fn apply_compiled_replacements(
     text: &str,
     rules: &[CompiledReplacement],
     pattern_set: Option<&RegexSet>,
-    voice_period: &mut Option<usize>,
+    voice_marks: &mut Vec<usize>,
+    clean: bool,
 ) -> (String, ReplacementStats, bool, Vec<std::ops::Range<usize>>) {
     if text.is_empty() {
         return (
@@ -920,7 +952,7 @@ fn apply_compiled_replacements(
             };
             let compiled = &rules[next_idx];
             let (new_string, count, removed) =
-                apply_one_replacement(&current, compiled, &mut template_spans, voice_period);
+                apply_one_replacement(&current, compiled, &mut template_spans, voice_marks, clean);
             removed_text |= removed;
             current = new_string;
             if count > 0 {
@@ -937,7 +969,7 @@ fn apply_compiled_replacements(
     } else {
         for compiled in rules {
             let (new_string, count, removed) =
-                apply_one_replacement(&current, compiled, &mut template_spans, voice_period);
+                apply_one_replacement(&current, compiled, &mut template_spans, voice_marks, clean);
             removed_text |= removed;
             current = new_string;
             if count > 0 {
@@ -3331,24 +3363,18 @@ impl ContextReplacements {
         &self,
         text: &str,
         counts: Option<&FormatCounts>,
-        explicit_voice_period: &mut bool,
+        voice_marks: &mut Vec<usize>,
     ) -> (String, Vec<std::ops::Range<usize>>) {
         if !self.enabled || self.rules.is_empty() {
             return (text.to_string(), Vec::new());
         }
-        let mut voice_period = if *explicit_voice_period {
-            text.rfind('.')
-        } else {
-            None
-        };
         let (text, stats, removed_text, template_spans) = apply_compiled_replacements(
             text,
             &self.rules,
             self.pattern_set.as_ref(),
-            &mut voice_period,
+            voice_marks,
+            self.clean_commas_after_deletion,
         );
-        // Comma cleanup can move the period, but cannot add or remove dots.
-        let spoken_last_dot = voice_period.is_some_and(|offset| !text[offset + 1..].contains('.'));
         if stats.total > 0 {
             if let Some(counts) = counts {
                 counts
@@ -3356,25 +3382,33 @@ impl ContextReplacements {
                     .fetch_add(stats.total as usize, Ordering::Relaxed);
             }
         }
-        let (text, template_spans) = if self.clean_commas_after_deletion
-            && removed_text
-            && text.contains(',')
-        {
-            let cleaner = CommaCleaner::new(true);
-            let spans = cleaner.protected_spans(&text);
-            let (cleaned, updated_template_spans) =
-                crate::text_protection::apply_tracking(&text, spans, template_spans, |masked| {
-                    let cleaned = cleaner.apply_unprotected(masked);
-                    DANGLING_COMMA.replace_all(&cleaned, "$1").into_owned()
-                });
-            (cleaned, updated_template_spans)
-        } else {
-            (text, template_spans)
-        };
-        *explicit_voice_period = spoken_last_dot
-            && text
-                .trim_end_matches(|ch: char| ch.is_whitespace() || SENTENCE_CLOSERS.contains(&ch))
-                .ends_with('.');
+        let (text, template_spans) =
+            if self.clean_commas_after_deletion && removed_text && text.contains(',') {
+                let cleaner = CommaCleaner::new(true);
+                let spans = cleaner.protected_spans(&text);
+                // Keep a spoken comma through cleanup and track the exact mark
+                // when deletions earlier in the transcript shift its byte offset.
+                let mut tracked = template_spans;
+                let templates = tracked.len();
+                tracked.extend(
+                    voice_marks
+                        .iter()
+                        .map(|&i| i..i + text[i..].chars().next().unwrap().len_utf8()),
+                );
+                let (cleaned, mut updated_template_spans) =
+                    crate::text_protection::apply_tracking(&text, spans, tracked, |masked| {
+                        let cleaned = cleaner.apply_unprotected(masked);
+                        DANGLING_COMMA.replace_all(&cleaned, "$1").into_owned()
+                    });
+                voice_marks.clear();
+                voice_marks.extend(updated_template_spans.drain(templates..).map(|s| s.start));
+                (cleaned, updated_template_spans)
+            } else {
+                (text, template_spans)
+            };
+        if self.clean_commas_after_deletion && !voice_marks.is_empty() && stats.total > 0 {
+            return voice_punctuation::clean_edges(text, voice_marks, template_spans, removed_text);
+        }
         (text, template_spans)
     }
 }
@@ -3401,7 +3435,8 @@ impl FormatStep for ContextReplacements {
         _matches: Option<&Mutex<Vec<DictionaryMatch>>>,
         counts: Option<&FormatCounts>,
     ) -> String {
-        self.apply_with_template_spans(text, counts, &mut false).0
+        self.apply_with_template_spans(text, counts, &mut Vec::new())
+            .0
     }
     fn enabled(&self) -> bool {
         self.enabled
@@ -3578,7 +3613,11 @@ impl FormatStep for PunctuationFinalizer {
             return text.to_string();
         }
         let last = text.chars().last().unwrap();
-        if matches!(last, '.' | '!' | '?' | '…') {
+        if matches!(last, '.' | '!' | '?' | '…')
+            || text
+                .chars()
+                .all(|c| matches!(c, ',' | ';' | ':' | '—' | '-'))
+        {
             return text.to_string();
         }
         let mut out = text.to_string();
@@ -3641,7 +3680,7 @@ pub struct TextFormattingConfig {
     pub normalize_formulas: bool,
     #[serde(default)]
     pub punctuation_mode: PunctuationMode,
-    /// Opt-in spoken Russian punctuation command («точка» → period + capital).
+    /// Opt-in Russian spoken punctuation commands.
     #[serde(default)]
     pub voice_punctuation: bool,
     #[serde(default)]
@@ -3802,6 +3841,12 @@ pub struct Formatter {
     replacement_protection_set: Option<RegexSet>,
 }
 
+#[derive(Default)]
+pub(crate) struct FormattedText {
+    pub text: String,
+    pub standalone_command: bool,
+}
+
 impl Formatter {
     /// Build a pipeline from the typed settings and prepare its matchers once.
     pub fn from_config(config: &FormatterConfig) -> Self {
@@ -3895,6 +3940,7 @@ impl Formatter {
             )),
             Box::new(numbers::RussianNumbers {
                 enabled: clean,
+                voice_punctuation: fmt.voice_punctuation,
                 normalize_numbers: fmt.normalize_russian_numbers,
                 normalize_dimensions: fmt.normalize_dimensions,
                 normalize_formulas: fmt.normalize_formulas,
@@ -3951,7 +3997,7 @@ impl Formatter {
 
     /// Apply the pipeline.
     pub fn process(&self, text: &str) -> String {
-        self.process_inner(text, false, None, None)
+        self.process_inner(text, false, None, None).text
     }
 
     fn process_inner(
@@ -3960,10 +4006,10 @@ impl Formatter {
         restore_accidental_empty: bool,
         matches: Option<&Mutex<Vec<DictionaryMatch>>>,
         counts: Option<&FormatCounts>,
-    ) -> String {
+    ) -> FormattedText {
         let mut current = text.trim().to_string();
         if current.is_empty() {
-            return current;
+            return FormattedText::default();
         }
         for step in &self.pre_steps {
             if step.enabled() {
@@ -3974,44 +4020,68 @@ impl Formatter {
                     step.apply_unprotected_with_matches(s, matches, counts)
                 });
                 if had_text && current.trim().is_empty() && step.permits_empty_output() {
-                    return String::new();
+                    return FormattedText::default();
                 }
             }
         }
 
-        let mut explicit_voice_period = false;
+        let mut voice_marks = Vec::new();
         let filter = self.punctuation.enabled().then_some(&self.punctuation);
         if !current.trim().is_empty() && (filter.is_some() || self.voice_punctuation.enabled()) {
             let mut spans = filter.map_or_else(
                 || self.voice_punctuation.protected_spans(&current),
                 |step| step.protected_spans(&current),
             );
+            if filter.is_some() && self.voice_punctuation.enabled() {
+                // Context-independent abbreviation dots survive the filter
+                // without masking. Leave them visible to a following command.
+                spans.retain(|span| {
+                    &current[span.clone()] != "."
+                        || !is_sentence_abbreviation(&current[..span.start], "")
+                });
+            }
             self.collect_replacement_protection(&current, &mut spans);
-            current = crate::text_protection::apply(&current, spans, |s| {
-                let (next, terminal) = self.voice_punctuation.apply_after_filter(s, filter);
-                explicit_voice_period = terminal;
-                next
-            });
+            self.voice_punctuation
+                .protect_commands(&current, &mut spans);
+            current = crate::text_protection::apply_with_offsets(
+                &current,
+                spans,
+                Vec::new(),
+                &mut voice_marks,
+                |s, marks| {
+                    self.voice_punctuation
+                        .apply_after_filter(s, filter, marks)
+                        .0
+                },
+            )
+            .0;
             if current.trim().is_empty() {
-                return String::new();
+                return FormattedText::default();
             }
         }
 
         let mut template_spans = Vec::new();
+        let mut replacement_ending = false;
         if self.replacements.enabled() {
             let had_text = !current.trim().is_empty();
-            let (next, spans) = self.replacements.apply_with_template_spans(
-                &current,
-                counts,
-                &mut explicit_voice_period,
-            );
+            let (next, spans) =
+                self.replacements
+                    .apply_with_template_spans(&current, counts, &mut voice_marks);
+            replacement_ending = next.ends_with([',', ';', ':', '—', '-'])
+                && next.chars().next_back() != current.chars().next_back();
             current = next;
             template_spans = spans;
             if had_text && current.trim().is_empty() {
-                return String::new();
+                return FormattedText::default();
             }
         }
 
+        let explicit_voice_mark = voice_marks.last().is_some_and(|&offset| {
+            current[offset..]
+                .chars()
+                .skip(1)
+                .all(|ch| ch.is_whitespace() || voice_punctuation::CLOSE.contains(&ch))
+        });
         if self.capitalizer.enabled() {
             let spans = self.capitalizer.protected_spans(&current);
             (current, template_spans) =
@@ -4025,21 +4095,28 @@ impl Formatter {
             let template_end = template_spans.iter().map(|span| span.end).max();
             if template_end.is_some_and(|end| {
                 current.get(end..trimmed_len) == Some(".")
-                    && (!explicit_voice_period || current[..end].trim_end().ends_with('.'))
+                    && (!explicit_voice_mark || current[..end].trim_end().ends_with('.'))
             }) {
                 current.truncate(trimmed_len - 1);
-            } else if !explicit_voice_period && !template_end.is_some_and(|end| end >= trimmed_len)
+            } else if !explicit_voice_mark
+                && !replacement_ending
+                && !template_end.is_some_and(|end| end >= trimmed_len)
             {
                 current = self.finalizer.apply_unprotected(&current);
             }
         }
 
-        if restore_accidental_empty && current.trim().is_empty() {
+        let output = if restore_accidental_empty && current.trim().is_empty() {
             text.trim().to_string()
         } else if self.split_paragraphs {
             paragraphs::split(&current, template_spans)
         } else {
             current
+        };
+        FormattedText {
+            standalone_command: explicit_voice_mark
+                && voice_punctuation::VoicePunctuation::standalone(text, &output),
+            text: output,
         }
     }
 }
@@ -4150,7 +4227,9 @@ fn formatter_from_value(config: &Value, cache: &Mutex<FormatterCache>) -> Arc<Fo
 /// Dictation/file delivery keeps the raw text if incidental cleanup erased it.
 /// Silence hallucinations and explicit deletion rules deliberately stay empty.
 pub fn format_transcription_with_config_value(config: &Value, text: &str) -> String {
-    formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, true, None, None)
+    formatter_from_value(config, &FORMATTER_CACHE)
+        .process_inner(text, true, None, None)
+        .text
 }
 
 /// Same as [`format_transcription_with_config_value`], also returning the
@@ -4159,6 +4238,14 @@ pub fn format_transcription_with_counts(
     config: &Value,
     text: &str,
 ) -> (String, FormatCountsSnapshot) {
+    let (result, counts) = format_for_delivery(config, text);
+    (result.text, counts)
+}
+
+pub(crate) fn format_for_delivery(
+    config: &Value,
+    text: &str,
+) -> (FormattedText, FormatCountsSnapshot) {
     let counts = FormatCounts::default();
     let formatted = formatter_from_value(config, &FORMATTER_CACHE).process_inner(
         text,
@@ -4178,8 +4265,9 @@ pub fn preview_format(text: &str, config: &Value) -> Result<PreviewFormatResult,
     // pre-LLM replacements, capitalizer, punctuation finalizer) — the same
     // `Formatter` the live dictation path uses.
     let log = Mutex::new(Vec::new());
-    let formatted =
-        formatter_from_value(config, &FORMATTER_CACHE).process_inner(text, false, Some(&log), None);
+    let formatted = formatter_from_value(config, &FORMATTER_CACHE)
+        .process_inner(text, false, Some(&log), None)
+        .text;
     let dictionary_matches = log
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4268,7 +4356,9 @@ mod cache_tests {
         assert_eq!(reused.process("alpha"), "Beta.");
         let matches = Mutex::new(Vec::new());
         assert_eq!(
-            reused.process_inner("таури", false, Some(&matches), None),
+            reused
+                .process_inner("таури", false, Some(&matches), None)
+                .text,
             "Tauri."
         );
         assert_eq!(

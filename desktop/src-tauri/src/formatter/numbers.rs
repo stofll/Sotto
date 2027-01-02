@@ -65,16 +65,33 @@ pub(super) fn preceded_by_number(text: &str) -> bool {
         return false;
     };
     small(&word).is_some()
+        || matches!(word.as_str(), "полтора" | "полторы")
+        || fraction_word(&word)
         || scale(&word).is_some()
         || denominator(&word).is_some()
+        || joined_tenths(&word).is_some()
+            && words
+                .next()
+                .is_some_and(|s| matches!(s.to_lowercase().as_str(), "целая" | "целых"))
         || literal(&word)
         || joined_axis_value(&word).is_some()
         || joined_decimal_digits(&word).is_some()
+        || possible_measurement_fragment(&word)
         || fraction_denominator(&word).is_some()
             && words.next().is_some_and(|numerator| {
                 let numerator = numerator.to_lowercase();
                 small(&numerator).is_some() || scale(&numerator).is_some() || literal(&numerator)
             })
+}
+
+// Keep «мм» after mixed tokens like «0,л008» and «6ть». The unit can
+// survive even when there is too little evidence to infer a value.
+fn possible_measurement_fragment(word: &str) -> bool {
+    let tail = word.rsplit(',').next().unwrap_or_default();
+    tail.bytes().any(|c| c.is_ascii_digit())
+        && tail
+            .chars()
+            .all(|c| matches!(c, 'а'..='я' | 'ё' | '0'..='9'))
 }
 
 /// Keep deliberate digit sequences, and optionally dimension chains, away
@@ -99,7 +116,7 @@ pub(super) fn repetition_spans(
         }
         let start = cursor;
         if preserve_formulas && !attached_left(text, &tokens[start]) {
-            if let Some((end, _)) = formula(text, &tokens, start) {
+            if let Some((end, _)) = formula(text, &tokens, start, false) {
                 spans.push(tokens[start].span.start..tokens[end - 1].span.end);
                 cursor = end;
                 continue;
@@ -112,10 +129,8 @@ pub(super) fn repetition_spans(
             if let Some(end) = code_digits_end(text, &tokens, axis_start) {
                 spans.push(tokens[axis_start].span.start..tokens[end - 1].span.end);
             }
-            cursor = number_run(text, &tokens, cursor, number_word);
-            if let Some(digits) = repeated_digits_start(text, &tokens, axis_start, cursor) {
-                spans.push(tokens[digits].span.start..tokens[cursor - 1].span.end);
-            }
+            cursor = operand_end(text, &tokens, cursor, number_word, false);
+            protect_digit_groups(&tokens[axis_start..cursor], &mut spans);
             if !preserve_axes {
                 break;
             }
@@ -191,31 +206,43 @@ fn code_digits_end(text: &str, tokens: &[Token], start: usize) -> Option<usize> 
     (end - start >= 2).then_some(end)
 }
 
-fn repeated_digits_start(text: &str, tokens: &[Token], start: usize, end: usize) -> Option<usize> {
-    let run = &tokens[start..end];
-    if run.len() < 2 {
-        return None;
+fn protect_digit_groups(run: &[Token], spans: &mut Vec<Range<usize>>) {
+    // A second «запятая» may end a decimal. Never let it invalidate the
+    // protection of repeated digits in the fraction that precedes it.
+    for (index, group) in run
+        .split(|token| matches!(token.word.as_str(), "запятая" | "целая" | "целых"))
+        .enumerate()
+    {
+        let digits = if index == 0 {
+            // Preserve leading zeroes in a digit string without guessing
+            // whether the speaker meant a code or a decimal.
+            let group = match group {
+                [sign, rest @ ..] if matches!(sign.word.as_str(), "минус" | "плюс") => {
+                    rest
+                }
+                _ => group,
+            };
+            let leading_zeroes = group.len() >= 3
+                && digit(&group[0].word) == Some('0')
+                && group.iter().all(|t| decimal_digits(&t.word));
+            if !leading_zeroes && !group.iter().all(|t| literal(&t.word)) {
+                continue;
+            }
+            group
+        } else {
+            // A formula operator or a new cardinal may follow the fraction.
+            let len = group.iter().take_while(|t| decimal_digits(&t.word)).count();
+            &group[..len]
+        };
+        if let [first, .., last] = digits {
+            spans.push(first.span.start..last.span.end);
+        }
     }
-    if run.iter().all(|token| literal(&token.word)) {
-        return Some(start);
-    }
-    let digits = if let Some(comma) = run.iter().position(|token| token.word == "запятая") {
-        // A repetition before the decimal marker can still be a false start.
-        start + comma + 1
-    } else if follows_digit_cue(text, tokens, start) {
-        start
-    } else {
-        return None;
-    };
-    (end - digits >= 2
-        && tokens[digits..end]
-            .iter()
-            .all(|token| decimal_digits(&token.word)))
-    .then_some(digits)
 }
 
 pub(super) struct RussianNumbers {
     pub enabled: bool,
+    pub voice_punctuation: bool,
     pub normalize_numbers: bool,
     pub normalize_dimensions: bool,
     pub normalize_formulas: bool,
@@ -227,6 +254,7 @@ pub(super) struct RussianNumbers {
 pub(crate) fn normalize_spoken_numbers(text: &str) -> String {
     RussianNumbers {
         enabled: true,
+        voice_punctuation: false,
         normalize_numbers: true,
         normalize_dimensions: false,
         normalize_formulas: false,
@@ -277,6 +305,12 @@ impl FormatStep for RussianNumbers {
         let mut cursor = 0;
         while cursor < tokens.len() {
             let token = &tokens[cursor];
+            // A decimal marker needs a whole part. A leading command belongs
+            // to the punctuation step, even if a measurement follows it.
+            if self.voice_punctuation && token.word == "запятая" {
+                cursor += 1;
+                continue;
+            }
             let numeric = number_word(&token.word);
             let ordinary_number = numeric && !attached_right(text, token);
             let formula_candidate = self.normalize_formulas
@@ -287,16 +321,16 @@ impl FormatStep for RussianNumbers {
             }
             let attached_on_left = attached_left(text, token);
             if attached_on_left && !standalone_minus(text, token) {
-                cursor = number_run(text, &tokens, cursor, number_word);
+                cursor = operand_end(text, &tokens, cursor, number_word, false);
                 continue;
             }
             if !attached_on_left {
                 let size = (self.normalize_dimensions && ordinary_number)
-                    .then(|| dimension(text, &tokens, cursor))
+                    .then(|| dimension(text, &tokens, cursor, self.voice_punctuation))
                     .flatten();
                 let formatted = size.or_else(|| {
                     formula_candidate
-                        .then(|| formula(text, &tokens, cursor))
+                        .then(|| formula(text, &tokens, cursor, self.voice_punctuation))
                         .flatten()
                 });
                 if let Some((end, value)) = formatted {
@@ -311,7 +345,7 @@ impl FormatStep for RussianNumbers {
                 cursor += 1;
                 continue;
             }
-            let end = number_run(text, &tokens, cursor, number_word);
+            let end = operand_end(text, &tokens, cursor, number_word, self.voice_punctuation);
             if attached_on_left
                 && !tokens[cursor..end]
                     .iter()
@@ -324,7 +358,15 @@ impl FormatStep for RussianNumbers {
                 && !attached_right(text, &tokens[end - 1])
                 && !unsupported_fraction(text, &tokens, end)
             {
-                if let Some(value) = parse_number(&tokens[cursor..end]) {
+                if let Some(mut value) = parse_number(&tokens[cursor..end]) {
+                    let mut end = end;
+                    if matches!(value.as_str(), "0" | "-0" | "+0") {
+                        if let Some(digits) = marked_measurement_fraction(text, &tokens, end) {
+                            value.push(',');
+                            value.push_str(digits);
+                            end += 1;
+                        }
+                    }
                     let (end, unit) = following_unit(text, &tokens, end)
                         .map_or((end, None), |(end, unit)| (end, Some(unit)));
                     result.push_str(&text[copied..tokens[cursor].span.start]);
@@ -397,6 +439,22 @@ fn joined_decimal_digits(word: &str) -> Option<&str> {
         .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+// GigaAM v4 can leave part of «целых» attached to the fractional
+// digits in «0,ы006 мм». Keep every digit, including leading zeroes.
+fn marked_measurement_fraction<'a>(text: &str, tokens: &'a [Token], end: usize) -> Option<&'a str> {
+    let whole = &tokens[end - 1];
+    let next = tokens.get(end)?;
+    if whole.word != "0" || !comma_pause(&text[whole.span.end..next.span.start]) {
+        return None;
+    }
+    let (prefix, digits) = next.word.split_at(next.word.find('0')?);
+    following_unit(text, tokens, end + 1)?;
+    (matches!(prefix, "целых" | "елых" | "елы" | "лы" | "ых" | "ы")
+        && (2..=9).contains(&digits.len())
+        && digits.bytes().all(|c| c.is_ascii_digit()))
+    .then_some(digits)
+}
+
 fn dimension_separator(word: &str) -> bool {
     matches!(word, "на" | "х" | "x" | "×")
 }
@@ -458,11 +516,12 @@ fn standalone_minus(text: &str, token: &Token) -> bool {
         })
 }
 
-fn number_run(
+fn operand_end(
     text: &str,
     tokens: &[Token],
     start: usize,
     continues: impl Fn(&str) -> bool,
+    voice_punctuation: bool,
 ) -> usize {
     let mut end = start + 1;
     let mut comma_around_decimal = false;
@@ -485,12 +544,34 @@ fn number_run(
             }
             comma_around_decimal |= comma && beside_marker;
         }
+        // A named fraction on either side cannot be a decimal digit.
+        // Leave ambiguous enumerations like «один запятая два запятая три» intact.
+        if voice_punctuation
+            && right.word == "запятая"
+            && (denominator(&left.word).is_some()
+                || joined_tenths(&left.word).is_some()
+                || tokens[end + 1..]
+                    .iter()
+                    .enumerate()
+                    .take_while(|(i, t)| {
+                        next_to(text, &tokens[end + i], t)
+                            && t.word != "запятая"
+                            && continues(&t.word)
+                    })
+                    .any(|(_, t)| matches!(t.word.as_str(), "целая" | "целых")))
+        {
+            break;
+        }
         if left.word == "запятая" {
             leading_fraction_zero = digit(&right.word) == Some('0');
         }
         end += 1;
     }
-    end
+    if voice_punctuation && end > start + 1 && tokens[end - 1].word == "запятая" {
+        end - 1
+    } else {
+        end
+    }
 }
 
 fn unsupported_fraction(text: &str, tokens: &[Token], end: usize) -> bool {
@@ -588,6 +669,7 @@ fn number_word(word: &str) -> bool {
     small(word).is_some()
         || scale(word).is_some()
         || denominator(word).is_some()
+        || joined_tenths(word).is_some()
         || literal(word)
         || matches!(word, "минус" | "плюс" | "целая" | "целых" | "запятая")
         // Unsupported inflections and ordinals make the whole adjacent run
@@ -754,6 +836,20 @@ fn cardinal(tokens: &[Token]) -> Option<u64> {
     Some(result)
 }
 
+// Zipformer sometimes joins «семь десятых». A real ordinal such as
+// «семидесятых» has a different stem and must stay literal.
+fn joined_tenths(word: &str) -> Option<char> {
+    let stem = word.strip_suffix("десятых")?;
+    if matches!(
+        stem,
+        "две" | "три" | "четыре" | "пять" | "шесть" | "семь" | "восемь" | "девять"
+    ) {
+        digit(stem)
+    } else {
+        None
+    }
+}
+
 fn parse_number(tokens: &[Token]) -> Option<String> {
     let (sign, tokens) = match tokens.first()?.word.as_str() {
         "минус" => ("-", &tokens[1..]),
@@ -763,7 +859,33 @@ fn parse_number(tokens: &[Token]) -> Option<String> {
     if tokens.len() == 1 && literal(&tokens[0].word) {
         return Some(format!("{sign}{}", tokens[0].word));
     }
-    let number = if let Some(comma) = tokens.iter().position(|t| t.word == "запятая") {
+    if let [whole @ .., marker, fraction] = tokens {
+        if matches!(marker.word.as_str(), "целая" | "целых") {
+            if let Some(tenth) = joined_tenths(&fraction.word) {
+                return Some(format!("{sign}{},{tenth}", cardinal(whole)?));
+            }
+        }
+    }
+    // After «целых», accept individually spoken digits or an explicit
+    // leading zero. A named denominator still determines place value.
+    let decimal_marker = tokens.iter().position(|t| t.word == "запятая").or_else(|| {
+        let marker = tokens
+            .iter()
+            .position(|t| matches!(t.word.as_str(), "целая" | "целых"))?;
+        let tail = &tokens[marker + 1..];
+        let spelled_digits = match tail {
+            [only] => {
+                only.word.len() > 1 && only.word.starts_with('0') && decimal_digits(&only.word)
+            }
+            [first, ..] if digit(&first.word) == Some('0') => {
+                tail.iter().all(|t| decimal_digits(&t.word))
+            }
+            [_, _, ..] => tail.iter().all(|t| digit(&t.word).is_some()),
+            _ => false,
+        };
+        spelled_digits.then_some(marker)
+    });
+    let number = if let Some(comma) = decimal_marker {
         let whole = cardinal(&tokens[..comma])?;
         let fraction = &tokens[comma + 1..];
         if fraction.is_empty() {
@@ -954,8 +1076,13 @@ fn sign_token(word: &str) -> bool {
     matches!(word, "+" | "-" | "−")
 }
 
-fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
-    let (first_end, mut result) = formula_operand(text, tokens, start)?;
+fn formula(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+    voice_punctuation: bool,
+) -> Option<(usize, String)> {
+    let (first_end, mut result) = formula_operand(text, tokens, start, voice_punctuation)?;
     let mut end = first_end;
     let mut uses_bare_times = false;
     let boundary = |c| super::is_line_break(c) || matches!(c, '.' | '!' | '?' | '…');
@@ -969,7 +1096,7 @@ fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)
             }
             uses_bare_times = true;
         }
-        let Some((next_end, value)) = formula_operand(text, tokens, next) else {
+        let Some((next_end, value)) = formula_operand(text, tokens, next, voice_punctuation) else {
             if tokens[end].word == "получается" {
                 break;
             }
@@ -987,14 +1114,28 @@ fn formula(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)
     }
     if uses_bare_times || standalone_operand {
         let after = text[tokens[end - 1].span.end..].trim_start_matches(horizontal_whitespace);
-        if !after.is_empty() && !after.starts_with(boundary) {
+        let spoken_end = voice_punctuation
+            && tokens.get(end).is_some_and(|token| {
+                token.word == "точка"
+                    && next_to(text, &tokens[end - 1], token)
+                    && text[token.span.end..]
+                        .trim_matches(horizontal_whitespace)
+                        .chars()
+                        .all(boundary)
+            });
+        if !after.is_empty() && !after.starts_with(boundary) && !spoken_end {
             return None;
         }
     }
     Some((end, result))
 }
 
-fn formula_operand(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
+fn formula_operand(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+    voice_punctuation: bool,
+) -> Option<(usize, String)> {
     let first = tokens.get(start)?;
     let (sign, start) = if sign_token(&first.word) {
         let next = tokens.get(start + 1)?;
@@ -1013,9 +1154,13 @@ fn formula_operand(text: &str, tokens: &[Token], start: usize) -> Option<(usize,
         if !number_word(word) {
             return None;
         }
-        let mut end = number_run(text, tokens, start, |word| {
-            number_word(word) && !matches!(word, "плюс" | "минус")
-        });
+        let mut end = operand_end(
+            text,
+            tokens,
+            start,
+            |word| number_word(word) && !matches!(word, "плюс" | "минус"),
+            voice_punctuation,
+        );
         if tokens.get(end).is_some_and(|next| {
             fraction_denominator(&next.word).is_some() && next_to(text, &tokens[end - 1], next)
         }) {
@@ -1163,7 +1308,19 @@ pub(crate) fn has_size_cue_before_transition(prefix: &str) -> bool {
     })
 }
 
-fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, String)> {
+fn dimension(
+    text: &str,
+    tokens: &[Token],
+    start: usize,
+    voice_punctuation: bool,
+) -> Option<(usize, String)> {
+    // The recognizer can detach a unary minus from the first axis.
+    if text[..tokens[start].span.start]
+        .trim_end_matches(horizontal_whitespace)
+        .ends_with(['-', '−', '–'])
+    {
+        return None;
+    }
     // A rejected longer or mixed-unit chain must not become a valid suffix.
     if start >= 2
         && dimension_separator(&tokens[start - 1].word)
@@ -1188,7 +1345,7 @@ fn dimension(text: &str, tokens: &[Token], start: usize) -> Option<(usize, Strin
     let mut pause_before_first_separator = false;
     let mut last_has_unit;
     loop {
-        let end = number_run(text, tokens, cursor, number_word);
+        let end = operand_end(text, tokens, cursor, number_word, voice_punctuation);
         let last = &tokens[end - 1];
         let joined_start = cursor > start && joined_axis(&tokens[cursor - 1], &tokens[cursor]);
         let joined_fraction = end - cursor >= 2 && joined_decimal(&tokens[end - 2], last);
@@ -1331,6 +1488,7 @@ mod tests {
     fn step(numbers: bool, dimensions: bool) -> RussianNumbers {
         RussianNumbers {
             enabled: true,
+            voice_punctuation: false,
             normalize_numbers: numbers,
             normalize_dimensions: dimensions,
             normalize_formulas: false,
@@ -1376,6 +1534,110 @@ mod tests {
         for word in ["", ".5", "5,", "1..2", "1,2.3", "1a2", "1х2"] {
             assert!(!literal(word), "{word}");
         }
+    }
+
+    #[test]
+    fn voice_commands_leave_the_same_decimal_digits_after_cleanup() {
+        use crate::formatter::format_transcription_with_config_value;
+
+        for remove_duplicates in [true, false] {
+            let config = serde_json::json!({"language": "ru", "text_formatting": {
+                "voice_punctuation": true, "normalize_russian_numbers": true,
+                "remove_duplicates": remove_duplicates, "punctuation_mode": "none",
+                "capitalize_sentences": false
+            }});
+            for (input, expected) in [
+                ("ноль запятая ноль ноль пять запятая далее", "0,005, далее"),
+                ("минус один запятая пять пять запятая далее", "-1,55, далее"),
+                ("запятая один запятая пять пять", ", 1,55"),
+                (
+                    "ноль запятая ноль пять ноль пять ноль пять запятая",
+                    "0,050505,",
+                ),
+                ("один запятая два запятая три", "один, два, три"),
+            ] {
+                assert_eq!(
+                    format_transcription_with_config_value(&config, input),
+                    expected,
+                    "{input}, dedupe={remove_duplicates}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn voice_spoken_comma_after_formula_keeps_the_first_operands_precision() {
+        let config = serde_json::json!({"language": "ru", "text_formatting": {
+            "voice_punctuation": true, "normalize_formulas": true,
+            "punctuation_mode": "none", "capitalize_sentences": false
+        }});
+        for (input, expected) in [
+            (
+                "ноль запятая ноль ноль пять плюс два запятая далее",
+                "0,005 + 2, далее",
+            ),
+            (
+                "ноль запятая ноль ноль пять плюс два запятая пять запятая далее",
+                "0,005 + 2,5, далее",
+            ),
+        ] {
+            assert_eq!(
+                crate::formatter::format_transcription_with_config_value(&config, input),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn voice_commands_bound_dimensions_and_explicit_formula_operands() {
+        let dimensions = RussianNumbers {
+            voice_punctuation: true,
+            ..step(false, true)
+        };
+        let formulas = RussianNumbers {
+            voice_punctuation: true,
+            normalize_formulas: true,
+            ..step(false, false)
+        };
+        assert_cases(
+            &dimensions,
+            &[
+                (
+                    "размер два на три запятая далее",
+                    "размер 2 х 3 запятая далее",
+                ),
+                (
+                    "размер два на три запятая пять запятая далее",
+                    "размер 2 х 3,5 запятая далее",
+                ),
+                (
+                    "минус два на три мм запятая далее",
+                    "минус два на три мм запятая далее",
+                ),
+                ("- 5 на 7 мм", "- 5 на 7 мм"),
+                ("− 5 на 7 мм", "− 5 на 7 мм"),
+            ],
+        );
+        assert_cases(
+            &formulas,
+            &[
+                ("два плюс три запятая далее", "2 + 3 запятая далее"),
+                (
+                    "два плюс три запятая пять запятая далее",
+                    "2 + 3,5 запятая далее",
+                ),
+                ("два на три точка", "2 × 3 точка"),
+                ("два на три точка зрения", "два на три точка зрения"),
+                ("два на три дня", "два на три дня"),
+            ],
+        );
+        let input = "размер два на три запятая далее";
+        assert_eq!(step(false, true).apply(input), input);
+        assert_eq!(
+            step(true, false).apply("ноль запятая пять запятая"),
+            "ноль запятая пять запятая"
+        );
     }
 
     #[test]

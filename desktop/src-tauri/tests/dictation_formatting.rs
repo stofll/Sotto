@@ -286,6 +286,148 @@ fn duplicate_removal_preserves_code_digits_before_operator_words() {
 }
 
 #[test]
+fn joined_decimal_residue_requires_a_separator_digits_and_a_unit() {
+    let mut cfg = json!({"language":"ru","text_formatting":{
+        "normalize_russian_numbers":true,"voice_punctuation":true,
+        "capitalize_sentences":false,"final_punctuation":false
+    }});
+    for (input, expected) in [
+        ("0,ы006 мм", "0,006 мм"),
+        ("0,елых004 мм", "0,004 мм"),
+        ("0, целых007 мм", "0,007 мм"),
+        ("минус 0,ых03 мм", "-0,03 мм"),
+        ("0,ы06 миллиметра запятая далее", "0,06 мм, далее"),
+        ("0,ы06", "0,ы06"),
+        ("0,ы06 образец", "0,ы06 образец"),
+        ("0, я 05 мм", "0, я 05 мм"),
+        ("0,л008 мм", "0,л008 мм"),
+        ("0, я6 мм", "0, я6 мм"),
+        ("0, зая15 мм", "0, зая15 мм"),
+        ("0точка6 мм", "0точка6 мм"),
+        ("2тчка4 мм", "2тчка4 мм"),
+        ("6ть мм", "6ть мм"),
+        ("О17 мм", "О17 мм"),
+        ("0, зая07 мм", "0, зая07 мм"),
+        ("0 елы007 мм", "0 елы007 мм"),
+        ("0,еых005 мм", "0,еых005 мм"),
+        ("0,ы07 мм, далее", "0,07 мм, далее"),
+        ("0,ы07 ммм далее", "0,ы07 далее"),
+        ("0, 05 мм", "0, 05 мм"),
+        ("15 мм", "15 мм"),
+        ("артикул X0,ы06 см", "артикул X0,ы06 см"),
+        ("`0,ы05 мм`", "`0,ы05 мм`"),
+    ] {
+        assert_pipeline(&cfg, input, expected);
+    }
+    cfg["text_formatting"]["normalize_russian_numbers"] = json!(false);
+    assert_pipeline(&cfg, "0,ы006 мм", "0,ы006 мм");
+}
+
+#[test]
+fn joined_tenths_require_an_explicit_whole_part() {
+    let mut cfg = json!({"language":"ru","text_formatting":{
+        "normalize_russian_numbers":true,"voice_punctuation":true,"normalize_dimensions":true,
+        "capitalize_sentences":false,"final_punctuation":false
+    }});
+    for (input, expected) in [
+        ("одна целая семьдесятых миллиметра", "1,7 мм"),
+        ("минус ноль целых шестьдесятых мм", "-0,6 мм"),
+        (
+            "размер две целых три десятых на четыре целых восемьдесятых миллиметров",
+            "размер 2,3 х 4,8 мм",
+        ),
+        ("три целых восемьдесятых запятая далее", "3,8, далее"),
+        ("в начале семидесятых", "в начале семидесятых"),
+        ("пятьдесятых миллиметра", "пятьдесятых миллиметра"),
+        ("целых семьдесятых", "целых семьдесятых"),
+        ("две целых семьсотых", "две целых семьсотых"),
+    ] {
+        assert_pipeline(&cfg, input, expected);
+    }
+    cfg["text_formatting"]["normalize_russian_numbers"] = json!(false);
+    assert_pipeline(
+        &cfg,
+        "ноль целых шестьдесятых мм",
+        "ноль целых шестьдесятых мм",
+    );
+}
+
+#[test]
+fn fractional_digits_survive_word_and_mixed_recognizer_output() {
+    for voice in [false, true] {
+        let cfg = json!({"language":"ru","text_formatting":{
+            "normalize_russian_numbers":true,"voice_punctuation":voice,
+            "normalize_dimensions":true,"capitalize_sentences":false,"final_punctuation":false
+        }});
+        for (input, expected) in [
+            ("ноль целых один пять миллиметра", "0,15 мм"),
+            ("две целых три семь миллиметра", "2,37 мм"),
+            ("минус одна целая три три миллиметра", "-1,33 мм"),
+            ("две целых 3 семь на три целых 4 2 мм", "2,37 х 3,42 мм"),
+            ("две целых три сотых миллиметра", "2,03 мм"),
+            ("две целых три семь сотых", "две целых три семь сотых"),
+            ("две целых три", "две целых три"),
+            ("две целых 12 34", "две целых 12 34"),
+            ("три семь миллиметров", "три семь миллиметров"),
+        ] {
+            assert_pipeline(&cfg, input, expected);
+        }
+    }
+}
+
+#[test]
+fn spoken_fractions_keep_place_value_without_guessing_a_missing_separator() {
+    for mode in ["none", "automatic", "no_sentence_breaks"] {
+        let cfg = json!({"language":"ru","text_formatting":{"punctuation_mode":mode,
+            "voice_punctuation":true,"normalize_russian_numbers":true,"normalize_dimensions":true,
+            "capitalize_sentences":false,"final_punctuation":false,"remove_duplicates":true}});
+        for (input, expected) in [
+            ("ноль ноль пять миллиметров", "ноль ноль пять миллиметров"),
+            (
+                "минус ноль ноль пять миллиметров",
+                "минус ноль ноль пять миллиметров",
+            ),
+            ("ноль целых 05 миллиметров", "0,05 мм"),
+            ("минус ноль целых ноль ноль пять", "-0,005"),
+            (
+                "ноль целых ноль ноль пять на ноль целых ноль ноль шесть миллиметров",
+                "0,005 х 0,006 мм",
+            ),
+            ("ноль целых ноль пять миллиметров", "0,05 мм"),
+            ("минус один целых ноль ноль пять миллиметров", "-1,005 мм"),
+            ("пять тысячных миллиметра", "0,005 мм"),
+            ("пять тысяч миллиметров", "5000 мм"),
+            ("один запятая пять миллиметров", "1,5 мм"),
+            ("пятнадцать миллиметров", "15 мм"),
+            ("ноль целых пять десятых миллиметра", "0,5 мм"),
+            ("ноль целых пять сотых миллиметра", "0,05 мм"),
+        ] {
+            assert_pipeline(&cfg, input, expected);
+        }
+    }
+}
+
+#[test]
+fn filler_removal_keeps_units_after_spoken_halves() {
+    for normalize in [false, true] {
+        let config = json!({"language":"ru", "text_formatting":{
+            "normalize_russian_numbers":normalize, "voice_punctuation":true,
+            "punctuation_mode":"none","capitalize_sentences":false,"final_punctuation":false
+        }});
+        for input in [
+            "минус полтора мм",
+            "полторы мм",
+            "два с половиной мм",
+            "половина мм",
+            "три с четвертью мм",
+        ] {
+            assert_pipeline(&config, input, input);
+        }
+        assert_pipeline(&config, "думаю мм дальше", "думаю дальше");
+    }
+}
+
+#[test]
 fn filler_removal_preserves_millimetres_after_a_pause() {
     let config = json!({"language": "ru", "text_formatting": {
         "normalize_formulas": true
@@ -440,6 +582,538 @@ fn dimension_formats_a_pause_before_an_explicit_third_axis() {
         ),
     ] {
         assert_pipeline(&config, input, expected);
+    }
+}
+
+#[test]
+fn voice_audit_separate_complete_fractions_and_lettered_lists() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+        "normalize_russian_numbers":true,"punctuation_mode":"none","capitalize_sentences":false}});
+    for (input, expected) in [
+        (
+            "ноль целых пять десятых запятая одна целая две десятых",
+            "0,5, 1,2",
+        ),
+        (
+            "ноль целых пять десятых запятая десять процентов",
+            "0,5, 10 %",
+        ),
+        ("тридцать запятая ноль целых пять десятых", "30, 0,5"),
+        ("вот что нужно двоеточие вода", "вот что нужно: вода"),
+        ("деньги есть тире всё хорошо", "деньги есть — всё хорошо"),
+        ("это не точка, это запятая", "это не точка это запятая"),
+        ("нажмите клавишу дефис", "нажмите клавишу дефис"),
+        (
+            "двоеточие ставится после слова запятая а тире между словами",
+            "двоеточие ставится после слова, а тире между словами",
+        ),
+        (
+            "названы знаками препинания запятая а не командами",
+            "названы знаками препинания, а не командами",
+        ),
+        ("слово тире состоит из букв", "слово тире состоит из букв"),
+        ("точка В связи с этим", ". В связи с этим"),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn voice_audit_sentence_starts_do_not_look_like_names() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false,"final_punctuation":true}});
+    for (input, expected) in [
+        ("готово точка В связи с этим", "готово. В связи с этим."),
+        ("готово точка С этого момента", "готово. С этого момента."),
+        ("готово точка А затем", "готово. А затем."),
+        ("готово точка нужно проверить", "готово. Нужно проверить."),
+        ("готово точка Нужна проверка", "готово. Нужна проверка."),
+        (
+            "готово точка “следующая фраза”",
+            "готово. “Следующая фраза”.",
+        ),
+        ("он сказал „готово точка“", "он сказал „готово.“"),
+        ("он сказал ‹готово точка›", "он сказал ‹готово.›"),
+        ("готово точка \"далее\"", "готово. \"Далее\"."),
+        (
+            "слово тире состоит из четырёх букв",
+            "слово тире состоит из четырёх букв.",
+        ),
+        ("готово ᲄочка далее", "готово ᲄочка далее."),
+        (
+            "расскажи какой- дефис то случай",
+            "расскажи какой-то случай.",
+        ),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn voice_audit_multibyte_spaces_between_commands_remain_valid_utf8() {
+    for space in ["\u{a0}", "\u{202f}", "\u{2002}"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false},
+            "replacement_rules":[{"find":r"слово\s*","match":"regex","replace":space},
+            {"find":"блок","replace":"— норма","kind":"template"},{"find":"хвост","replace":""}]});
+        let result =
+            format_transcription_with_config_value(&cfg, "вау запятая слово тире блок хвост");
+        assert_eq!(result.trim_end(), "вау — норма");
+    }
+}
+
+#[test]
+fn voice_audit_deletion_joins_words_only_with_cleanup_enabled() {
+    let mut cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+        "capitalize_sentences":false,"final_punctuation":false},
+        "replacement_rules":[{"find":"очень","match":"regex","replace":""},
+            {"find":"блок","kind":"template","replace":"  Раздел\n  Текст  "}]});
+    let format = |input| format_with_config_value(&cfg, input);
+    assert_eq!(
+        format("это очень важно запятая но не срочно"),
+        "это важно, но не срочно"
+    );
+    assert_eq!(format("это очень очень важно"), "это важно");
+    assert_eq!(
+        format("это очень важно блок"),
+        "это важно   Раздел\n  Текст  "
+    );
+    assert_eq!(
+        format("мы закончили работу\nточка завтра в 09:00 стартуем"),
+        "мы закончили работу\nточка завтра в 09:00 стартуем"
+    );
+    cfg["text_formatting"]["enabled"] = json!(false);
+    assert_eq!(
+        format_with_config_value(&cfg, "это очень важно"),
+        "это  важно"
+    );
+}
+
+#[test]
+fn voice_audit_spaces_and_repeated_signs_after_deletion() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false},
+        "replacement_rules":[{"find":"хвост","replace":""},{"find":"новость","kind":"template","replace":"Вчера — "}]});
+    for (input, expected) in [
+        ("итог запятая хвост тире далее", "итог — далее."),
+        ("готово запятая хвост, далее", "готово, далее."),
+        ("новость тире далее", "Вчера — далее."),
+        ("готово точка хвост. далее", "готово. Далее."),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn voice_audit_commands_exposed_by_removals_and_templates() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"capitalize_sentences":false},
+        "replacement_rules":[{"find":"хвост","replace":""},{"find":"адрес","kind":"template","replace":"Адрес: "},
+        {"find":"конец","kind":"template","replace":"-конец"},{"find":"начало","match":"word","replace":"старт,"}]});
+    for (input, expected) in [
+        ("готово точка хвост.", "готово."),
+        ("итог запятая хвост запятая далее", "итог, далее."),
+        ("итог запятая хвост точка", "итог."),
+        ("итог точка хвост запятая далее", "итог, далее."),
+        ("текст хвост тире завершён", "текст — завершён."),
+        ("слово дефис конец", "слово-конец"),
+        ("адрес двоеточие далее", "Адрес: далее."),
+        ("начало запятая далее", "старт, далее."),
+        ("адрес двоеточие", "Адрес: "),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn voice_audit_recognizer_attached_hyphens() {
+    for mode in ["automatic", "none", "no_sentence_breaks"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,"punctuation_mode":mode,
+            "capitalize_sentences":false,"final_punctuation":false}});
+        for (input, expected) in [
+            ("Точка запятой.", ";"),
+            ("точка запятой", ";"),
+            ("Дочка.", "дочка"),
+            ("север дефис-запад", "север-запад"),
+            ("результат тире-норма", "результат — норма"),
+            ("точка-тире", "точка-тире"),
+            ("тут тире-минус", "тут тире-минус"),
+            ("слово дефис-пробел", "слово дефис-пробел"),
+        ] {
+            assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+        }
+    }
+}
+
+#[test]
+fn voice_audit_numeric_signs_and_trailing_comma() {
+    for mode in ["automatic", "none", "no_sentence_breaks"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+            "normalize_russian_numbers":true,"normalize_dimensions":true,
+            "punctuation_mode":mode,"capitalize_sentences":false,"final_punctuation":false}});
+        for (input, expected) in [
+            ("сдвиг двоеточие - 5 мм", "сдвиг: - 5 мм"),
+            ("сдвиг двоеточие - 5 миллиметров", "сдвиг: - 5 мм"),
+            ("сдвиг двоеточие - 5,6 мм", "сдвиг: - 5,6 мм"),
+            ("сдвиг двоеточие - 5/7", "сдвиг: - 5/7"),
+            ("сдвиг двоеточие –5 мм", "сдвиг: –5 мм"),
+            ("ноль запятая ноль пять запятая далее", "0,05, далее"),
+            ("один запятая пять запятая", "1,5,"),
+            (
+                "значение двоеточие ноль запятая пять запятая повторить",
+                "значение: 0,5, повторить",
+            ),
+            ("5 запятая 2 запятая далее", "5,2, далее"),
+            ("один запятая два запятая три", "один, два, три"),
+        ] {
+            assert_eq!(
+                format_transcription_with_config_value(&cfg, input),
+                expected,
+                "{mode}: {input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn voice_audit_literal_discussion_of_marks() {
+    let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+        "punctuation_mode":"none","capitalize_sentences":false}});
+    for text in [
+        "поставьте дефис между словами",
+        "уберите дефис из слова",
+        "поставьте двоеточие после слова",
+        "поставь тире",
+        "чем отличается двоеточие от тире",
+        "чем отличается запятая от тире",
+        "лишняя точка с запятой",
+        "здесь нужна точка с запятой",
+        "эта точка с запятой здесь лишняя",
+        "в этом слове лишний дефис",
+        "это важная точка в договоре",
+        "последняя точка маршрута",
+        "это точка на карте",
+        "точка А находится справа",
+        "в конце стоит точка",
+        "в слове есть дефис",
+        "запятая нужна после слова",
+        "тире ставится между подлежащим и сказуемым",
+        "это не точка а запятая",
+        "это не тире а дефис",
+    ] {
+        assert_eq!(format_with_config_value(&cfg, text), text, "{text}");
+    }
+    for (input, expected) in [
+        ("первая, точка далее", "первая. Далее"),
+        ("готово точка следующий раздел", "готово. Следующий раздел"),
+        ("север дефис запад", "север-запад"),
+        (
+            "это всё что нужно точка следующий раздел",
+            "это всё что нужно. Следующий раздел",
+        ),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+}
+
+#[test]
+fn voice_audit_unicode_and_replaced_quotes() {
+    for mode in ["automatic", "none", "no_sentence_breaks"] {
+        let mut cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+            "punctuation_mode":mode,"capitalize_sentences":false,"final_punctuation":false}});
+        for input in ["точка\u{a0}с\u{a0}запятой", "точка\u{202f}с\u{202f}запятой"]
+        {
+            assert_eq!(format_with_config_value(&cfg, input), ";");
+        }
+        for command in [
+            "точка",
+            "запятая",
+            "двоеточие",
+            "точка с запятой",
+            "дефис",
+            "тире",
+        ] {
+            for (open, close) in [("„", "“"), ("‹", "›"), ("«", "»"), ("“", "”")] {
+                let input = format!("скажи {open}{command}{close}");
+                let expected = if mode == "none" {
+                    format!("скажи {command}")
+                } else {
+                    input.clone()
+                };
+                assert_eq!(format_with_config_value(&cfg, &input), expected, "{input}");
+            }
+        }
+        cfg["replacement_rules"] = json!([{"find":"[«»]","match":"regex","replace":"\""}]);
+        assert_eq!(
+            format_with_config_value(&cfg, "скажи «точка»"),
+            "скажи \"точка\""
+        );
+        assert_eq!(
+            format_with_config_value(&cfg, "он сказал «готово точка»"),
+            "он сказал \"готово.\""
+        );
+    }
+}
+
+#[test]
+fn voice_audit_edits_at_command_boundaries() {
+    let mut cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+        "capitalize_sentences":false,"final_punctuation":true},
+        "replacement_rules":[{"find":"хвост","replace":""},{"find":"шаблон","kind":"template","replace":"вывод:"},
+        {"find":"протокол","kind":"template","replace":"готово,"},{"find":"знак","replace":";"}]});
+    for (input, expected) in [
+        ("далее двоеточие хвост", "далее:"),
+        ("ввод тире хвост", "ввод —"),
+        ("готово точка хвост", "готово."),
+        ("итог хвост точка", "итог."),
+        ("тест запятая хвост", "тест,"),
+        ("хвост запятая далее", ", далее."),
+        ("шаблон двоеточие норма", "вывод: норма."),
+        ("протокол запятая", "готово,"),
+        ("знак", ";"),
+        ("до запятая хвост после", "до, после."),
+    ] {
+        assert_eq!(
+            format_transcription_with_config_value(&cfg, input),
+            expected,
+            "{input}"
+        );
+    }
+    cfg["replacement_rules"] = json!([{"find":r"\s+норма$","match":"regex","replace":""}]);
+    assert_eq!(
+        format_with_config_value(&cfg, "вывод двоеточие норма"),
+        "вывод:"
+    );
+    cfg["replacement_rules"] = json!([{"find":":$","match":"regex","replace":","}]);
+    assert_eq!(format_with_config_value(&cfg, "вывод двоеточие"), "вывод,");
+}
+
+#[test]
+fn voice_audit_technical_text_survives_removal() {
+    for voice in [false, true] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":voice,"punctuation_mode":"none","capitalize_sentences":false}});
+        for text in [
+            "MAC AA:BB:CC:DD:EE:FF",
+            "доб. 89",
+            "порт 8080 и 0a:11:22:ff:00:ab",
+        ] {
+            assert_eq!(format_with_config_value(&cfg, text), text);
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_require_cleanup_opt_in_and_russian_or_auto() {
+    for (language, formatting) in [
+        ("en", json!({"voice_punctuation":true})),
+        ("ru", json!({"voice_punctuation":true,"enabled":false})),
+        ("auto", json!({"voice_punctuation":false})),
+        ("ru", json!({})),
+    ] {
+        let cfg = json!({"language":language,"text_formatting":formatting});
+        for word in [
+            "точка",
+            "запятая",
+            "двоеточие",
+            "точка с запятой",
+            "дефис",
+            "тире",
+        ] {
+            let result = format_transcription_with_config_value(&cfg, word);
+            assert_eq!(result.trim_end_matches('.').to_lowercase(), word);
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_work_alone_at_the_start_and_between_words() {
+    for mode in ["automatic", "no_sentence_breaks", "none"] {
+        for final_dot in [true, false] {
+            let cfg = json!({"language":"ru","text_formatting":{
+                "voice_punctuation":true,"punctuation_mode":mode,
+                "capitalize_sentences":false,"final_punctuation":final_dot
+            }});
+            for (command, mark, left, right) in [
+                ("Точка", ".", "готово.", ". Далее"),
+                ("Запятая", ",", "готово,", ", далее"),
+                ("Двоеточие", ":", "готово:", ": далее"),
+                ("Точка с запятой", ";", "готово;", "; далее"),
+                ("Дефис", "-", "готово-", "-далее"),
+                ("Тире", "—", "готово —", "— далее"),
+            ] {
+                let end = if mode == "automatic" && final_dot {
+                    "."
+                } else {
+                    ""
+                };
+                for (input, expected) in [
+                    (command.to_string(), mark.to_string()),
+                    (format!(" {command}. "), mark.to_string()),
+                    (format!("готово {command}."), left.to_string()),
+                    (format!("{command} далее"), format!("{right}{end}")),
+                    (
+                        format!("готово {command} далее"),
+                        format!("{}{}{end}", left, right.strip_prefix(mark).unwrap()),
+                    ),
+                ] {
+                    for actual in [
+                        format_with_config_value(&cfg, &input),
+                        format_transcription_with_config_value(&cfg, &input),
+                        preview_format(&input, &cfg).unwrap().formatted,
+                    ] {
+                        assert_eq!(actual, expected, "{mode}, final={final_dot}, {input}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_obey_context_boundaries_and_last_command_wins() {
+    for dedupe in [false, true] {
+        let cfg = json!({"language":"auto","text_formatting":{"voice_punctuation":true,
+            "punctuation_mode":"none","capitalize_sentences":false,"remove_duplicates":dedupe,
+            "normalize_russian_numbers":true}});
+        for (input, expected) in [
+            ("слева, запятая, справа", "слева, справа"),
+            ("результат: двоеточие норма", "результат: норма"),
+            ("север — дефис запад", "север-запад"),
+            ("первое, точка, с запятой, второе", "первое; второе"),
+            ("первое точка. С запятой", "первое. С запятой"),
+            ("готово точка\nс запятой", "готово.\nС запятой"),
+            ("привет запятая запятая мир", "привет, мир"),
+            ("слово дефис дефис слово", "слово-слово"),
+            ("готово запятая точка далее", "готово. Далее"),
+            ("готово точка запятая далее", "готово, далее"),
+            ("слева точка точка с запятой справа", "слева; справа"),
+            ("готово точка точка зрения", "готово. Точка зрения"),
+            ("слово «запятая» в тексте", "слово запятая в тексте"),
+            ("«точка с запятой»", "точка с запятой"),
+            ("файл config.json запятая далее", "файл config.json, далее"),
+            ("один запятая пять", "1,5"),
+            ("ноль запятая ноль пять", "0,05"),
+            ("вывод двоеточие норма точка далее", "вывод: норма. Далее"),
+        ] {
+            assert_eq!(
+                format_transcription_with_config_value(&cfg, input),
+                expected,
+                "{input}"
+            );
+        }
+        for text in [
+            "точка доступа активна",
+            "болевая точка",
+            "точка зрения автора",
+            "точка-тире",
+            "лишняя запятая",
+            "здесь нужна запятая",
+            "здесь нужно двоеточие",
+            "поставь запятую",
+            "знак называется точка с запятой",
+            "знак препинания точка с запятой",
+            "слово пишется через дефис",
+            "здесь должен стоять дефис",
+            "длинное тире",
+            "чем отличается дефис от тире",
+            "v2.0.1 192.168.0.1 https://пример.рф/точка config.json",
+            r"C:\данные\точка.txt",
+            "`точка с запятой`",
+            "1.5 1,5 8–10 мм",
+        ] {
+            assert_eq!(format_with_config_value(&cfg, text), text);
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_preserve_abbreviations_without_repeating_the_period() {
+    for mode in ["automatic", "no_sentence_breaks", "none"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+            "punctuation_mode":mode,"capitalize_sentences":false,"final_punctuation":false}});
+        for (input, expected) in [
+            ("500 руб. запятая доставка", "500 руб., доставка"),
+            ("500 руб. точка далее", "500 руб. Далее"),
+        ] {
+            assert_eq!(
+                format_with_config_value(&cfg, input),
+                expected,
+                "{input}, {mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_distinguish_detached_dashes_from_signs_and_hyphens() {
+    for mode in ["automatic", "no_sentence_breaks", "none"] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+            "punctuation_mode":mode,"capitalize_sentences":false,"final_punctuation":false}});
+        for (input, expected) in [
+            ("север - дефис запад", "север-запад"),
+            ("вывод - тире норма", "вывод — норма"),
+            ("температура двоеточие -5", "температура: -5"),
+            ("температура двоеточие - 5", "температура: - 5"),
+            ("готово точка - запятая далее", "готово, далее"),
+            ("север дефис - запад", "север-запад"),
+            (
+                "это всё что нужно точка следующий раздел",
+                "это всё что нужно. Следующий раздел",
+            ),
+            (
+                "это всё что нужно. Запятая далее",
+                "это всё что нужно, далее",
+            ),
+            ("температура запятая минус", "температура, минус"),
+            ("это точка-тире", "это точка-тире"),
+        ] {
+            assert_eq!(
+                format_with_config_value(&cfg, input),
+                expected,
+                "{input}, {mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spoken_commands_keep_user_and_model_endings_separate() {
+    let mut cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true},
+        "replacement_rules":[{"find":"хвост +","match":"regex","replace":""}]});
+    for (input, expected) in [
+        ("готово запятая", "Готово,"),
+        ("готово двоеточие", "Готово:"),
+        ("готово запятая далее", "Готово, далее."),
+        ("хвост готово запятая", "Готово,"),
+        ("хвост готово тире", "Готово —"),
+    ] {
+        assert_eq!(format_with_config_value(&cfg, input), expected, "{input}");
+    }
+    cfg["replacement_rules"] = json!([{"find":"$","match":"regex","replace":" далее"}]);
+    assert_eq!(
+        format_with_config_value(&cfg, "готово запятая"),
+        "Готово, далее."
+    );
+    cfg["replacement_rules"] = json!([{"find":"точка","replace":"точечка"}]);
+    cfg["replacements_paused"] = true.into();
+    assert_eq!(format_with_config_value(&cfg, "точка"), ".");
+}
+
+#[test]
+fn spoken_commands_respect_replacements_and_templates() {
+    for (find, replace, input, expected) in [
+        ("точка", "точечка", "точка", "точечка"),
+        ("конец", "точка", "конец", "точка"),
+        ("знак", ";", "знак", ";"),
+        ("точка с запятой", "STOP", "точка с запятой", "STOP"),
+        ("с запятой", "X", "готово точка с запятой", "готово точка X"),
+        ("подпись", "X", "готово точка подпись", "готово. X"),
+        ("точка", "", "точка", ""),
+    ] {
+        let cfg = json!({"language":"ru","text_formatting":{"voice_punctuation":true,
+            "punctuation_mode":"none","capitalize_sentences":false},
+            "replacement_rules":[{"find":find,"replace":replace}]});
+        assert_eq!(
+            format_transcription_with_config_value(&cfg, input),
+            expected,
+            "{input}"
+        );
     }
 }
 
@@ -1035,4 +1709,42 @@ fn review_equal_byte_variants_use_longest_character_match() {
         let rules = json!([{"match":"phrase","find":find,"split_variants":true,"replace":"X"}]);
         assert_eq!(apply_replacement_rules("sss", Some(&rules), false).0, "X");
     }
+}
+
+#[test]
+fn review_quoted_command_casing_ignores_unrelated_protected_spans() {
+    let cfg = json!({"language":"ru","text_formatting":{
+        "voice_punctuation":true,"punctuation_mode":"none","capitalize_sentences":false
+    }});
+    assert_eq!(
+        format_with_config_value(&cfg, "готово. «Точка»."),
+        "готово точка"
+    );
+    assert_eq!(
+        format_with_config_value(&cfg, "5 мм. «Точка»."),
+        "5 мм точка"
+    );
+}
+
+#[test]
+fn review_deleting_word_after_spoken_period_recapitalizes_next_word() {
+    let cfg = json!({"language":"ru","text_formatting":{
+        "voice_punctuation":true,"capitalize_sentences":false,"final_punctuation":false
+    },"replacement_rules":[{"find":"пауза","replace":""}]});
+    assert_eq!(
+        format_with_config_value(&cfg, "готово точка пауза слово"),
+        "готово. Слово"
+    );
+    assert_eq!(
+        format_with_config_value(&cfg, "готово точка пауза пауза слово"),
+        "готово. Слово"
+    );
+    assert_eq!(
+        format_with_config_value(&cfg, "точка пауза тире далее"),
+        "— далее"
+    );
+    assert_eq!(
+        format_with_config_value(&cfg, "готово\nпауза тире далее"),
+        "готово\n— далее"
+    );
 }
