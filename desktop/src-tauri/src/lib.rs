@@ -2174,7 +2174,7 @@ pub(crate) enum DictationDelivery {
 }
 
 /// A missed VAD segment alone cannot distinguish silence from a short word.
-/// Limit suppression to the single-letter artifacts observed on silent CTC input.
+/// Limit suppression to observed artifacts on digitally silent CTC input.
 fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
     if !inference.silent_pcm
         || inference.speech_seconds.is_some()
@@ -2183,12 +2183,15 @@ fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> boo
     {
         return false;
     }
+    let v4_silence = inference.model_id.as_deref() == Some("gigaam-v4")
+        && matches!(inference.text.trim(), "Oe" | "Д.");
     let mut chars = inference.text.chars().filter(|ch| ch.is_alphanumeric());
     // Speech language: known silence artifacts, optionally followed by punctuation.
-    if !matches!(
-        chars.next(),
-        None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
-    ) || chars.next().is_some()
+    if !v4_silence
+        && (!matches!(
+            chars.next(),
+            None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
+        ) || chars.next().is_some())
     {
         return false;
     }
@@ -3270,7 +3273,7 @@ mod completion_tests {
             result.silent_pcm = crate::whisper::silent_pcm(&[0.0; 128]);
             result
         };
-        for noise in ["о", "О.", "у", "м", "t", "..."] {
+        for noise in ["о", "О.", "у", "м", "t", "...", "Oe", "Д."] {
             let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
             // Without the Sherpa catalogue this ID can name a local Whisper file.
             if cfg!(sotto_sherpa) {
@@ -3285,13 +3288,13 @@ mod completion_tests {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
         }
-        for text in ["A", "ок"] {
+        for text in ["A", "ок", "Далее", "Oen"] {
             assert!(matches!(
                 dictation_delivery(false, true, false, Ok(ctc(text))),
                 DictationDelivery::Ready(_)
             ));
         }
-        let mut quiet = ctc("о");
+        let mut quiet = ctc("Д.");
         quiet.silent_pcm = crate::whisper::silent_pcm(&[0.0, 0.0001, -0.0001]);
         assert!(matches!(
             dictation_delivery(false, true, false, Ok(quiet)),

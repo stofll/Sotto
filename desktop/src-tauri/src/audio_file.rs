@@ -786,7 +786,7 @@ fn file_inference_result(
         return Err(file_cancelled(crate::telemetry::FailureStage::Stt));
     }
     let inference = result.map_err(FileFailure::from)?;
-    if inference.text.trim().is_empty() {
+    if inference.text.trim().is_empty() || crate::is_silence_noise_artifact(&inference) {
         return Err(FileFailure::new(
             crate::telemetry::FailureStage::Stt,
             crate::telemetry::FailureReason::empty(&inference),
@@ -839,6 +839,24 @@ mod tests {
             audio_seconds: 4.0,
             speech_seconds: None,
             silent_pcm: false,
+        }
+    }
+
+    #[cfg(sotto_sherpa)]
+    #[test]
+    fn silence_noise_does_not_reach_file_processing() {
+        for text in ["Д.", "Oe"] {
+            let mut sample = file_sample();
+            sample.model_id = Some("gigaam-v4".into());
+            sample.text = text.into();
+            sample.silent_pcm = true;
+            let failure = file_inference_result(Ok(sample.clone()), false).unwrap_err();
+            assert!(matches!(
+                failure.reason,
+                crate::telemetry::FailureReason::EmptySilent
+            ));
+            sample.silent_pcm = false;
+            assert!(file_inference_result(Ok(sample), false).is_ok());
         }
     }
 

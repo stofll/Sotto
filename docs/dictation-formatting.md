@@ -72,6 +72,8 @@ The local formatter keeps spoken signs in all punctuation modes. Only a spoken p
 
 With **Russian numbers as digits**, a trailing command can follow a decimal (`ноль запятая ноль ноль пять запятая далее` → `0,005, далее`). If a model drops the separator, try `одна целая пять десятых` for `1,5` or `ноль целых ноль пять` for `0,05`. Always check the value and unit. From `15 мм` alone Sotto cannot tell whether you said `15` or `1,5`.
 
+With voice punctuation enabled in Russian or Auto, TinyASR EN/RU/UK and Nemotron retry an empty result once for recordings up to two seconds long. Only a standalone punctuation command can replace the empty result. The retry runs locally after recording stops. It leaves the original audio and the live preview unchanged.
+
 An entire recording or file containing just one spoken punctuation command skips automatic LLM formatting. For a semicolon alone, Sotto also accepts `точка запятой` when the recognizer drops `с`. Phrases containing other text still follow the selected LLM profile and its output punctuation policy.
 
 ## Replacements and optional LLM fidelity
