@@ -4,16 +4,69 @@
 //! and capitalizes the next sentence even when automatic punctuation and
 //! automatic sentence capitalization (`aa`) are off.
 
-use super::{is_line_break, FormatStep, SENTENCE_CLOSERS};
+use super::{is_line_break, FormatStep};
 use regex::Regex;
 use std::sync::LazyLock;
 
-static SPOKEN_PERIOD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<lead>[ \t]*[,;:]?[ \t]*)\bточка\b(?P<trail>[ \t]*[.,;:!?…]*)")
-        .expect("valid spoken period pattern")
+static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:точка(?:(?:[\p{Zs}\t]*,[\p{Zs}\t]*|[\p{Zs}\t]+)с[\p{Zs}\t]+запятой)?|запятая|двоеточие|дефис|тире)\b")
+        .expect("valid spoken punctuation pattern")
 });
 
+// Include the sign before a measurement or fraction is hidden by a marker.
+static SIGNED_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[-−–][\p{Zs}\t]*[0-9]+").expect("valid signed number"));
+
+fn horizontal(c: char) -> bool {
+    c.is_whitespace() && !is_line_break(c)
+}
+
+fn sign(command: &str) -> Option<char> {
+    // Unicode case folding in the regex also matches historical Cyrillic
+    // variants. Do not silently interpret an unknown spelling as punctuation.
+    let lower = command.to_lowercase();
+    Some(match lower.as_str() {
+        "точка" => '.',
+        "запятая" => ',',
+        "двоеточие" => ':',
+        "дефис" => '-',
+        "тире" => '—',
+        _ if lower
+            .split(|c| horizontal(c) || c == ',')
+            .filter(|w| !w.is_empty())
+            .eq(["точка", "с", "запятой"]) =>
+        {
+            ';'
+        }
+        _ => return None,
+    })
+}
+
+fn boundary(ch: char) -> bool {
+    horizontal(ch) || matches!(ch, '.' | ',' | ':' | ';' | '!' | '?' | '…' | '—' | '–')
+}
+
+fn after_command(text: &str) -> &str {
+    let tail = text.trim_start_matches(boundary);
+    // A detached dash can be guessed punctuation or the sign in «- 5».
+    if let Some(after) = tail
+        .strip_prefix('-')
+        .filter(|s| s.starts_with([' ', '\t']))
+    {
+        let next = after.trim_start_matches(boundary);
+        if !next.starts_with(char::is_numeric) {
+            return next;
+        }
+    }
+    tail
+}
+
 const NOUN_MODIFIERS_BEFORE: &[&str] = &[
+    "важная",
+    "ключевая",
+    "последняя",
+    "наша",
+    "лишняя",
     "болевая",
     "триггерная",
     "исходная",
@@ -99,26 +152,24 @@ const NOUN_COMPLEMENTS_AFTER: &[&str] = &[
     "биопсии",
 ];
 
+const OPEN: &[char] = &['«', '“', '„', '‹', '‘', '"', '\'', '(', '[', '{'];
+pub(super) const CLOSE: &[char] = &['»', '”', '“', '›', '’', '"', '\'', ')', ']', '}'];
+
+fn starts_with_closer(text: &str) -> bool {
+    text.starts_with(CLOSE)
+        && !(text.starts_with(['“', '"', '\''])
+            && text.chars().nth(1).is_some_and(char::is_alphanumeric))
+}
+
+fn quoted(before: &str, after: &str) -> bool {
+    before.trim_end_matches(horizontal).ends_with(OPEN)
+        && after.trim_start_matches(boundary).starts_with(CLOSE)
+}
+
 fn bare_lower(token: &str) -> String {
     token
         .trim_matches(|c: char| !c.is_alphabetic())
         .to_lowercase()
-}
-
-fn is_noun_collocation(before: &str, after: &str) -> bool {
-    let boundary = |c| is_line_break(c) || matches!(c, '.' | '!' | '?' | '…');
-    let before = before.rsplit(boundary).next().unwrap_or_default();
-    let after = after.split(boundary).next().unwrap_or_default();
-    let prev = before.split_whitespace().next_back().map(bare_lower);
-    if prev
-        .as_deref()
-        .is_some_and(|word| NOUN_MODIFIERS_BEFORE.contains(&word))
-    {
-        return true;
-    }
-    let next = after.split_whitespace().next().map(bare_lower);
-    next.as_deref()
-        .is_some_and(|word| NOUN_COMPLEMENTS_AFTER.contains(&word))
 }
 
 fn capitalize_leading_word(text: &str) -> String {
@@ -145,20 +196,149 @@ fn capitalize_leading_word(text: &str) -> String {
     out
 }
 
-fn is_literal(text: &str, matched: regex::Match<'_>) -> bool {
-    let before = &text[..matched.start()];
+fn is_literal(text: &str, matched: regex::Match<'_>, mark: char) -> bool {
+    let before = text[..matched.start()].trim_end_matches(horizontal);
     let after = &text[matched.end()..];
-    // Keep «Точка ...» at the start of text/line and lexical collocations.
-    let line_before = before.rsplit(is_line_break).next().unwrap_or("").trim_end();
-    let attached_hyphen = line_before.ends_with('-') || after.starts_with('-');
-    let quoted = line_before.ends_with(['«', '“', '‘', '"', '\'', '(', '[', '{'])
-        && after.starts_with(SENTENCE_CLOSERS);
-    let complement = if matched.as_str().trim_end().ends_with(['.', '!', '?', '…']) {
-        ""
-    } else {
-        after
+    if before.ends_with(is_line_break)
+        || text[..matched.start()].ends_with(['-', '\u{2010}', '\u{2011}'])
+        || (after.starts_with(['-', '\u{2010}', '\u{2011}'])
+            && !attached_recognizer_dash(before, after, mark))
+        || quoted(before, after)
+    {
+        return true;
+    }
+    let break_at =
+        |c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?' | '…' | ',' | ';' | ':');
+    let previous = bare_lower(before.rsplit(break_at).next().unwrap_or_default());
+    let prev = previous.as_str();
+    let earlier = || {
+        before
+            .split_whitespace()
+            .rev()
+            .skip(1)
+            .take(4)
+            .map(bare_lower)
     };
-    line_before.is_empty() || attached_hyphen || quoted || is_noun_collocation(before, complement)
+    let prior = || earlier().next().unwrap_or_default();
+    let following = after.trim_start_matches(horizontal);
+    let next = bare_lower(following.split(break_at).next().unwrap_or_default());
+    if matches!(
+        prev,
+        "знак" | "называется" | "символ" | "отличается" | "клавишу"
+    ) || (prev == "препинания" && prior() == "знак")
+        || matches!(next.as_str(), "ставится" | "обозначает")
+        || (before.is_empty() && matches!(next.as_str(), "нужна" | "нужен" | "нужно"))
+        || (prev == "слово" && matches!(next.as_str(), "состоит" | "пишется" | "означает"))
+        || (prev == "не" && earlier().any(|w| w == "это"))
+        || (matches!(prev, "а" | "и" | "или" | "от" | "это")
+            && earlier().any(|w| matches!(w.as_str(), "отличается" | "нужны" | "не")))
+        || (matches!(mark, '-' | '—' | ':')
+            && prev == "есть"
+            && matches!(prior().as_str(), "слове" | "предложении" | "тексте"))
+        || (matches!(mark, '-' | '—' | ':')
+            && matches!(
+                prev,
+                "поставь"
+                    | "поставьте"
+                    | "поставить"
+                    | "уберите"
+                    | "убрать"
+                    | "добавьте"
+                    | "добавить"
+                    | "вставьте"
+                    | "вставить"
+            ))
+        || (matches!(prev, "стоит" | "стоять")
+            && earlier().take(2).any(|w| {
+                matches!(
+                    w.as_str(),
+                    "конце" | "начале" | "здесь" | "должен" | "должна" | "должно"
+                )
+            }))
+    {
+        return true;
+    }
+    match mark {
+        '.' => {
+            NOUN_MODIFIERS_BEFORE.contains(&prev)
+                || prev == "нужна"
+                || NOUN_COMPLEMENTS_AFTER.contains(&next.as_str())
+                || (next == "на"
+                    && following
+                        .split_whitespace()
+                        .nth(1)
+                        .map(bare_lower)
+                        .as_deref()
+                        == Some("карте"))
+                || before.is_empty()
+                    && next.chars().count() == 1
+                    && following.starts_with(char::is_uppercase)
+                    && next != "я"
+                    && following.split_whitespace().nth(1).is_none_or(|word| {
+                        matches!(
+                            bare_lower(word).as_str(),
+                            "находится"
+                                | "расположена"
+                                | "лежит"
+                                | "имеет"
+                                | "на"
+                                | "и"
+                                | "принадлежит"
+                        )
+                    })
+        }
+        ',' | ';' => matches!(
+            prev,
+            "нужна"
+                | "лишняя"
+                | "пропущенная"
+                | "последняя"
+                | "эта"
+                | "вторая"
+                | "нужны"
+        ),
+        ':' => matches!(prev, "нужное" | "лишнее") || prev == "нужно" && prior() != "что",
+        '—' if next == "между" => true,
+        '—' => matches!(
+            prev,
+            "длинное"
+                | "лишнее"
+                | "короткое"
+                | "от"
+                | "отличается"
+                | "нужно"
+                | "через"
+                | "стоять"
+        ),
+        '-' => matches!(
+            prev,
+            "длинный"
+                | "лишний"
+                | "нужный"
+                | "короткий"
+                | "от"
+                | "отличается"
+                | "нужен"
+                | "через"
+                | "стоять"
+        ),
+        _ => false,
+    }
+}
+
+// Some punctuating recognizers emit «север дефис-запад». Keep standalone
+// compound names like «точка-тире» and a minus before a number intact.
+fn attached_recognizer_dash(before: &str, after: &str, mark: char) -> bool {
+    let Some(right) = after.strip_prefix('-') else {
+        return false;
+    };
+    matches!(mark, '-' | '—')
+        && !before.is_empty()
+        && right.starts_with(char::is_alphabetic)
+        && !matches!(
+            right.split_whitespace().next().map(bare_lower).as_deref(),
+            Some("минус" | "пробел" | "тире" | "дефис" | "точка")
+        )
 }
 
 pub(super) struct VoicePunctuation {
@@ -166,90 +346,337 @@ pub(super) struct VoicePunctuation {
     pub language: Option<String>,
 }
 
-impl VoicePunctuation {
-    /// Apply spoken «точка» rules and report whether an explicit spoken «точка»
-    /// produced the terminal period at the end of `text`.
-    pub(super) fn apply_after_filter(
-        &self,
-        text: &str,
-        filter: Option<&super::punctuation::PunctuationFilter>,
-    ) -> (String, bool) {
-        // The filter changes punctuation and spaces, never the order of whole words.
-        // Classify before it removes quotation marks and sentence boundaries.
-        let filtered = filter.map(|step| step.apply_unprotected(text));
-        if !self.enabled() || text.is_empty() {
-            return (filtered.unwrap_or_else(|| text.to_owned()), false);
+/// Only tidy joins next to a surviving command. A replacement can expose a
+/// closing quote, delete the following word, or supply its own template sign.
+pub(super) fn clean_edges(
+    text: String,
+    marks: &mut Vec<usize>,
+    templates: Vec<std::ops::Range<usize>>,
+    removed_text: bool,
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut cuts = Vec::new();
+    for (index, &offset) in marks.iter().enumerate() {
+        let sign = text[offset..].chars().next().unwrap();
+        let end = offset + sign.len_utf8();
+        let left = text[..offset].trim_end_matches(horizontal);
+        let right = text[end..].trim_start_matches(horizontal);
+        let gap_end = text.len() - right.len();
+        // After a deletion two commands may now occupy the same boundary.
+        // Retain the last one and let it control the join.
+        if removed_text && marks.get(index + 1) == Some(&gap_end) {
+            // Leave the entire gap to the next mark. It may contain a
+            // multibyte space, and only the next mark knows if it needs one.
+            cuts.push(left.len()..end);
+            continue;
         }
-        let mut literals =
-            filter.map(|_| SPOKEN_PERIOD.find_iter(text).map(|m| is_literal(text, m)));
-        let text = filtered.as_deref().unwrap_or(text);
-        let mut out = String::with_capacity(text.len());
-        let mut cursor = 0;
-        let mut capitalize_next = false;
-        let mut last_was_voice_period = false;
+        let previous_mark = index > 0 && marks[index - 1] + sign.len_utf8() == left.len();
+        let effective_left = {
+            let mut end = left.len();
+            while let Some(cut) = cuts.iter().rev().find(|c| c.end == end) {
+                end = text[..cut.start].trim_end_matches(horizontal).len();
+            }
+            &text[..end]
+        };
+        let gap = &text[left.len()..offset];
+        let keep = if !effective_left.is_empty()
+            && !effective_left.ends_with(is_line_break)
+            && sign == '—'
+        {
+            gap.chars().next().map_or(0, char::len_utf8)
+        } else {
+            0
+        };
+        if left.ends_with(sign) && !previous_mark {
+            let keep_until = templates
+                .iter()
+                .find(|t| t.end >= left.len() && t.end <= offset)
+                .map_or(left.len(), |t| t.end);
+            cuts.push(keep_until..end);
+            if keep_until > left.len() && gap_end > end {
+                cuts.push(end..gap_end);
+            }
+        } else if right.starts_with(sign) && templates.iter().any(|t| t.start == gap_end) {
+            cuts.push(left.len() + keep..gap_end);
+        } else if removed_text && left.len() + keep < offset {
+            cuts.push(left.len() + keep..offset);
+        }
+        if removed_text && right.starts_with(['.', ',', ':', ';', '!', '?', '…']) {
+            let rest = right.trim_start_matches(['.', ',', ':', ';', '!', '?', '…']);
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                cuts.push(end..text.len() - rest.len());
+            }
+        }
+        if gap_end > end {
+            if right.is_empty() || starts_with_closer(right) || right.starts_with(is_line_break) {
+                cuts.push(end..gap_end);
+            } else if removed_text && gap_end > end + 1 && text[end..].starts_with(' ') {
+                cuts.push(end + 1..gap_end);
+            }
+        }
+    }
+    cuts.retain(|c| !templates.iter().any(|t| t.start < c.end && c.start < t.end));
+    if cuts.is_empty() {
+        return (text, templates);
+    }
+    cuts.sort_unstable_by_key(|cut| cut.start);
+    cuts.dedup_by(|later, earlier| {
+        if later.start > earlier.end {
+            return false;
+        }
+        earlier.end = earlier.end.max(later.end);
+        true
+    });
+    apply_cuts(text, marks, templates, cuts, removed_text)
+}
 
-        for matched in SPOKEN_PERIOD.find_iter(text) {
-            let after = &text[matched.end()..];
-            let chunk = &text[cursor..matched.start()];
-
-            if literals
-                .as_mut()
-                .and_then(Iterator::next)
-                .unwrap_or_else(|| is_literal(text, matched))
+fn apply_cuts(
+    text: String,
+    marks: &mut Vec<usize>,
+    mut templates: Vec<std::ops::Range<usize>>,
+    cuts: Vec<std::ops::Range<usize>>,
+    removed_text: bool,
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut removed = Vec::new();
+    for cut in &cuts {
+        if cut.start > cursor {
+            out.push_str(&text[cursor..cut.start]);
+        }
+        cursor = cursor.max(cut.end);
+        removed.push(cursor - out.len());
+    }
+    out.push_str(&text[cursor..]);
+    let shift = |i: usize| {
+        let n = cuts.partition_point(|c| c.end <= i);
+        if n == 0 {
+            i
+        } else {
+            i - removed[n - 1]
+        }
+    };
+    let mut recapitalize = Vec::new();
+    marks.retain_mut(|i| {
+        let n = cuts.partition_point(|c| c.end <= *i);
+        if cuts.get(n).is_some_and(|c| c.start <= *i) {
+            return false;
+        }
+        if removed_text
+            && text[*i..].starts_with('.')
+            && cuts
+                .get(n)
+                .is_some_and(|c| text[*i + 1..c.start].chars().all(horizontal))
+        {
+            recapitalize.push(shift(*i));
+        }
+        *i = shift(*i);
+        true
+    });
+    for template in &mut templates {
+        *template = shift(template.start)..shift(template.end);
+    }
+    if !recapitalize.is_empty() {
+        // A removed placeholder may have been the word that consumed the
+        // capital. Only touch newly exposed prose, never template contents.
+        for i in recapitalize {
+            let tail = out[i + 1..].trim_start();
+            let start = out.len() - tail.len();
+            let word = tail.split_whitespace().next().unwrap_or_default();
+            if word.is_empty()
+                || !word.starts_with(char::is_lowercase)
+                || templates.iter().any(|t| t.contains(&start))
             {
-                let literal = &text[cursor..matched.end()];
-                if capitalize_next {
-                    out.push_str(&capitalize_leading_word(literal));
-                    capitalize_next = false;
-                } else {
-                    out.push_str(literal);
-                }
-                last_was_voice_period = false;
-                cursor = matched.end();
                 continue;
             }
+            let capitalized = capitalize_leading_word(word);
+            if capitalized.len() == word.len() {
+                out.replace_range(start..start + word.len(), &capitalized);
+            }
+        }
+    }
+    (out, templates)
+}
 
-            if capitalize_next && chunk.is_empty() && out.ends_with(". ") {
-                // Consecutive commands share one period. A literal «точка зрения»
-                // has already taken the branch above and keeps its leading space.
-                out.pop();
-            } else if capitalize_next {
+// Nemotron and Zipformer sometimes drop the short preposition «с».
+// Accept this exact two-word variant only as the entire utterance.
+fn isolated_semicolon(text: &str) -> bool {
+    let mut parts = text
+        .trim()
+        .trim_end_matches(['.', ',', ':', ';', '!', '?', '…'])
+        .split(horizontal)
+        .filter(|word| !word.is_empty());
+    matches!((parts.next(), parts.next(), parts.next()), (Some(a), Some(b), None)
+        if a.to_lowercase() == "точка" && b.to_lowercase() == "запятой")
+}
+
+impl VoicePunctuation {
+    /// Check the raw input too: cleanup can collapse repeats or remove fillers.
+    pub(super) fn standalone(original: &str, output: &str) -> bool {
+        let word = original
+            .trim()
+            .trim_end_matches(['.', ',', ':', ';', '!', '?', '…'])
+            .trim_end();
+        (output == ";" && isolated_semicolon(original))
+            || COMMAND.find(word).is_some_and(|m| {
+                m.as_str() == word
+                    && sign(word).is_some_and(|ch| output.strip_prefix(ch) == Some(""))
+            })
+    }
+
+    /// A rule for just «с запятой» must not expose the remaining «точка»
+    /// as a different command when replacement matches are masked.
+    pub(super) fn protect_commands(&self, text: &str, spans: &mut Vec<std::ops::Range<usize>>) {
+        if !self.enabled() {
+            return;
+        }
+        spans.extend(SIGNED_NUMBER.find_iter(text).map(|m| m.range()));
+        if spans.is_empty() {
+            return;
+        }
+        if isolated_semicolon(text) {
+            let start = text.len() - text.trim_start().len();
+            let end = text
+                .trim_end()
+                .trim_end_matches(['.', ',', ':', ';', '!', '?', '…'])
+                .trim_end()
+                .len();
+            if start < end
+                && spans
+                    .iter()
+                    .any(|span| span.start < end && start < span.end)
+            {
+                spans.push(start..end);
+                return;
+            }
+        }
+        for m in COMMAND.find_iter(text) {
+            let overlaps = |start: usize, end: usize| {
+                spans
+                    .iter()
+                    .any(|span| span.start < end && start < span.end)
+            };
+            let masked_quote = {
+                let before = text[..m.start()].trim_end_matches(horizontal);
+                let after = text[m.end()..].trim_start_matches(boundary);
+                before
+                    .chars()
+                    .next_back()
+                    .filter(|c| OPEN.contains(c))
+                    .zip(after.chars().next().filter(|c| CLOSE.contains(c)))
+                    .is_some_and(|(open, close)| {
+                        overlaps(
+                            before.len() - open.len_utf8(),
+                            text.len() - after.len() + close.len_utf8(),
+                        )
+                    })
+            };
+            if masked_quote || m.as_str().contains(horizontal) && overlaps(m.start(), m.end()) {
+                spans.push(m.range());
+            }
+        }
+    }
+
+    /// The filter may erase quotation marks and sentence boundaries. Classify
+    /// on the original words, then place the signs in the filtered text.
+    pub(super) fn apply_after_filter(
+        &self,
+        original: &str,
+        filter: Option<&super::punctuation::PunctuationFilter>,
+        marks: &mut Vec<usize>,
+    ) -> (String, bool) {
+        let filtered = filter.map(|step| step.apply_unprotected(original));
+        if !self.enabled() || original.is_empty() {
+            return (filtered.unwrap_or_else(|| original.to_owned()), false);
+        }
+        if isolated_semicolon(original) {
+            marks.push(0);
+            return (";".to_owned(), true);
+        }
+        let text = filtered.as_deref().unwrap_or(original);
+        let mut originals = filter.map(|_| COMMAND.find_iter(original));
+        let mut commands = COMMAND
+            .find_iter(text)
+            .filter_map(|m| {
+                let raw = originals.as_mut().map_or(Some(m), Iterator::next)?;
+                let mark = sign(raw.as_str())?;
+                if is_literal(original, raw, mark) {
+                    return None;
+                }
+                // Removing a sentence boundary can join «точка. С запятой».
+                let end = if mark == '.' {
+                    m.start() + raw.len()
+                } else if attached_recognizer_dash(&text[..m.start()], &text[m.end()..], mark) {
+                    m.end() + 1
+                } else {
+                    m.end()
+                };
+                Some((m.start(), end, mark))
+            })
+            .peekable();
+
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        let mut last = None;
+        while let Some((start, mut end, mut mark)) = commands.next() {
+            while let Some(&(_, next_end, next_mark)) = commands
+                .peek()
+                .filter(|(next, ..)| after_command(&text[end..*next]).is_empty())
+            {
+                end = next_end;
+                mark = next_mark;
+                commands.next();
+            }
+            let before = &text[cursor..start];
+            let mut chunk = before.trim_end_matches(boundary);
+            if let Some(left) = chunk
+                .strip_suffix('-')
+                .filter(|s| mark == '-' || s.ends_with(horizontal))
+            {
+                chunk = left.trim_end_matches(boundary);
+            }
+            // A comma can follow the dot in «руб.», but an explicit period
+            // already supplies that dot.
+            if mark != '.'
+                && before[chunk.len()..].starts_with('.')
+                && super::is_sentence_abbreviation(chunk, &text[start..])
+            {
+                chunk = &before[..chunk.len() + 1];
+            }
+            if last == Some('.') {
                 out.push_str(&capitalize_leading_word(chunk));
             } else {
                 out.push_str(chunk);
             }
-            // The spoken command overrides punctuation guessed on either side.
-            out.truncate(out.trim_end_matches(['.', '!', '?', '…']).len());
-            out.push('.');
-            // Ensure a space after the period when more prose follows on the same line.
-            let next_char = after.chars().next();
-            if next_char.is_some_and(|c| !c.is_whitespace() && !SENTENCE_CLOSERS.contains(&c)) {
+            if mark == '—' && !out.is_empty() && !out.ends_with(is_line_break) {
                 out.push(' ');
             }
-            capitalize_next = true;
-            last_was_voice_period = true;
-            cursor = matched.end();
+            marks.push(out.len());
+            out.push(mark);
+            let after = after_command(&text[end..]);
+            if mark != '-'
+                && !after.is_empty()
+                && !after.starts_with(char::is_whitespace)
+                && !starts_with_closer(after)
+            {
+                out.push(' ');
+            }
+            cursor = text.len() - after.len();
+            last = Some(mark);
         }
-
         let tail = &text[cursor..];
-        if last_was_voice_period
-            && tail.ends_with('.')
-            && tail[..tail.len() - 1]
-                .chars()
-                .all(|c| SENTENCE_CLOSERS.contains(&c))
-        {
-            out.push_str(&tail[..tail.len() - 1]);
-            return (out, true);
+        if last.is_some() {
+            let closers = tail.strip_suffix('.').unwrap_or(tail);
+            if closers.chars().all(|c| CLOSE.contains(&c)) {
+                out.push_str(closers);
+                return (out, true);
+            }
         }
-        if !tail.trim().trim_end_matches(SENTENCE_CLOSERS).is_empty() {
-            last_was_voice_period = false;
-        }
-        if capitalize_next {
+        if last == Some('.') {
             out.push_str(&capitalize_leading_word(tail));
         } else {
             out.push_str(tail);
         }
-        (out, last_was_voice_period)
+        (out, false)
     }
 }
 
@@ -259,7 +686,7 @@ impl FormatStep for VoicePunctuation {
     }
 
     fn description(&self) -> &str {
-        "Convert spoken Russian «точка» into a period and capitalized next sentence"
+        "Convert spoken Russian punctuation commands into signs"
     }
 
     fn enabled(&self) -> bool {
@@ -271,7 +698,7 @@ impl FormatStep for VoicePunctuation {
     }
 
     fn apply_unprotected(&self, text: &str) -> String {
-        self.apply_after_filter(text, None).0
+        self.apply_after_filter(text, None, &mut Vec::new()).0
     }
 }
 
@@ -330,7 +757,7 @@ mod tests {
             ("готово точка\nдоступа нет", "готово.\nДоступа нет", false),
         ] {
             assert_eq!(
-                step.apply_after_filter(input, None),
+                step.apply_after_filter(input, None, &mut Vec::new()),
                 (expected.to_owned(), terminal),
                 "{input}"
             );

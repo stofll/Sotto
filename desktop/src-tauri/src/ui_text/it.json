@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Termina prima la registrazione in corso.",
   "Движок не ответил. Попробуйте ещё раз.": "Il motore non ha risposto. Riprova.",
   "Транскрипция отменена.": "Trascrizione annullata.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Invio al cloud interrotto: le impostazioni di riconoscimento sono cambiate durante la registrazione.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Versione portatile: scarica il nuovo ZIP e sostituisci i file dell'applicazione, conservando la cartella data.",
   "В режиме разработки обновления недоступны": "Gli aggiornamenti non sono disponibili in modalità di sviluppo",
   "обновление больше недоступно": "l'aggiornamento non è più disponibile",

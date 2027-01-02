@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -38,8 +39,11 @@ def test_paste_failure_opens_only_the_saved_entry(
     button = notice.get_by_role("button", name=action, exact=True)
     ui.emit("paste-failed", {"session_id": 8, "message": message, "history_id": None})
     expect(notice).to_be_visible()
+    expect(notice).to_have_class(re.compile(r"\bwindow-banner--error\b"))
+    expect(notice).not_to_have_class(re.compile(r"\bwindow-banner--stacked\b"))
     expect(button).to_have_count(0)
     ui.emit("paste-failed", {"session_id": 9, "message": message, "history_id": 1})
+    expect(notice).to_have_class(re.compile(r"\bwindow-banner--stacked\b"))
     button.focus()
     expect(button).to_be_focused()
     button.press("Enter")

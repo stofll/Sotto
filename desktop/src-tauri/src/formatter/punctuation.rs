@@ -20,6 +20,10 @@ static NUMERIC_NOTATION: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid numeric punctuation pattern")
 });
 
+static MAC_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b").expect("valid MAC address")
+});
+
 pub(super) struct PunctuationFilter {
     pub enabled: bool,
     pub mode: PunctuationMode,
@@ -75,6 +79,7 @@ impl FormatStep for PunctuationFilter {
                 .then_some(offset..offset + 1)
         }));
         spans.extend(NUMERIC_NOTATION.find_iter(text).map(|m| m.range()));
+        spans.extend(MAC_ADDRESS.find_iter(text).map(|m| m.range()));
         spans
     }
 
@@ -91,7 +96,7 @@ impl FormatStep for PunctuationFilter {
                 '.' => !is_sentence_abbreviation(before, after),
                 '!' | '?' | '…' => true,
                 // Brackets can carry arithmetic grouping even outside code.
-                ',' | ':' | ';' | '«' | '»' | '“' | '”' | '"' => {
+                ',' | ':' | ';' | '«' | '»' | '“' | '”' | '„' | '‹' | '›' | '"' => {
                     self.mode == PunctuationMode::None
                 }
                 '\'' | '‘' | '’' => {
@@ -151,6 +156,7 @@ fn compact_spacing(text: &str) -> String {
     let mut pending_space = false;
     let mut double_quoted = false;
     let mut single_quoted = false;
+    let mut low_quote = false;
     let mut after_opening = false;
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -166,7 +172,10 @@ fn compact_spacing(text: &str) -> String {
                     && !pending_space
                     && result.ends_with(char::is_alphanumeric)
                     && chars.peek().is_some_and(|c| c.is_alphanumeric());
-                let closing = matches!(ch, '»' | '”' | '’' | ')' | ']' | '}' | ',' | ':' | ';')
+                let closing = matches!(
+                    ch,
+                    '»' | '”' | '’' | '›' | ')' | ']' | '}' | ',' | ':' | ';'
+                ) || (ch == '“' && low_quote)
                     || (ch == '"' && double_quoted)
                     || (ch == '\'' && single_quoted && !apostrophe);
                 if pending_space
@@ -177,10 +186,13 @@ fn compact_spacing(text: &str) -> String {
                 {
                     result.push(' ');
                 }
-                after_opening = matches!(ch, '(' | '[' | '{' | '«' | '“' | '‘')
+                after_opening = matches!(ch, '(' | '[' | '{' | '«' | '„' | '‹' | '‘')
+                    || (ch == '“' && !low_quote)
                     || (ch == '"' && !double_quoted)
                     || (ch == '\'' && !single_quoted && !apostrophe);
-                if ch == '"' {
+                if matches!(ch, '„' | '“') {
+                    low_quote = ch == '„';
+                } else if ch == '"' {
                     double_quoted = !double_quoted;
                 } else if ch == '\'' && !apostrophe {
                     single_quoted = !single_quoted;

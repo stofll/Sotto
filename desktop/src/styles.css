@@ -914,6 +914,21 @@ textarea.field { height: auto; padding: 10px 12px; line-height: 1.5; resize: ver
   color: var(--ink-faint);
   letter-spacing: 0.02em;
 }
+.audio-drop__error {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-3);
+  margin-top: 10px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+  color: var(--err);
+}
+.audio-drop__error-icon { flex: 0 0 auto; }
+.audio-drop__error-copy { flex: 1 1 auto; min-width: 0; font: 500 12px/1.4 var(--font-sans); white-space: pre-wrap; }
+.audio-drop__error-close { color: color-mix(in srgb, var(--err) 82%, transparent); }
+.audio-drop__error-close:hover:not(:disabled) { background: color-mix(in srgb, var(--err) 16%, transparent); color: var(--err); }
 
 @media (max-width: 620px) {
   .audio-drop { flex-wrap: wrap; }
@@ -1990,14 +2005,21 @@ button.card { appearance: none; font: inherit; color: inherit; }
 .window-banner { margin: var(--pad-4) var(--pad-8) 0; display: flex; align-items: center; gap: var(--pad-4); }
 /* Inside a stack (the introduction) the stack's gap places the banner. */
 .card-stack > .window-banner { margin: 0; }
+.window-banner__row { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: var(--pad-3); }
+.window-banner__icon { flex: 0 0 auto; margin-top: 2px; }
 .window-banner__copy { flex: 1; min-width: 0; }
 .window-banner p { margin: var(--pad-2) 0 0; color: var(--ink-dim); font: 400 13px/1.5 var(--font-sans); }
 .window-banner progress { width: 100%; height: var(--pad-2); margin-top: var(--pad-3); accent-color: var(--accent); }
 /* Copy above the actions, the close button pinned to the corner. */
 .window-banner--stacked { position: relative; flex-direction: column; align-items: stretch; }
-.window-banner--stacked .window-banner__copy { padding-right: var(--pad-8); }
+.window-banner--stacked > .window-banner__copy,
+.window-banner--stacked > .window-banner__row { padding-right: var(--pad-8); }
 .window-banner__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pad-3); }
-.window-banner__close { position: absolute; top: var(--pad-3); right: var(--pad-3); }
+.window-banner--stacked .window-banner__close { position: absolute; top: var(--pad-2); right: var(--pad-3); }
+.window-banner--error { background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 35%, transparent); color: var(--err); gap: var(--pad-3); }
+.window-banner--error .window-banner__copy { font: 500 13px/1.45 var(--font-sans); }
+.window-banner--error .window-banner__close { color: color-mix(in srgb, var(--err) 82%, transparent); }
+.window-banner--error .window-banner__close:hover:not(:disabled) { background: color-mix(in srgb, var(--err) 16%, transparent); color: var(--err); }
 .telemetry-consent__actions { justify-content: space-between; }
 .telemetry-consent__choices { display: flex; flex-wrap: wrap; gap: var(--pad-2); }
 /* Permission recovery keeps the shell's accent notice colours. */

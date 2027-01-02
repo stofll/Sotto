@@ -1,4 +1,5 @@
 [
+  {"key": "voice_punctuation", "ru": "Голосовая пунктуация", "en": "Spoken punctuation"},
   {"key": "correct_spelling", "ru": "Исправлять опечатки", "en": "Correct spelling"},
   {"key": "split_paragraphs", "ru": "Разбивать на абзацы", "en": "Split into paragraphs"},
   {"key": "normalize_ellipsis", "ru": "Убирать многоточия пауз", "en": "Remove pause ellipses"},

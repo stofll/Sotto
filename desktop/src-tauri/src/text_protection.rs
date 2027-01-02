@@ -159,13 +159,26 @@ pub(crate) fn apply(
 /// alongside `spans`, so its exact bytes survive untouched at its new offset.
 pub(crate) fn apply_tracking(
     text: &str,
-    mut spans: Vec<Range<usize>>,
+    spans: Vec<Range<usize>>,
     tracked: Vec<Range<usize>>,
     transform: impl FnOnce(&str) -> String,
 ) -> (String, Vec<Range<usize>>) {
+    apply_with_offsets(text, spans, tracked, &mut Vec::new(), |s, _| transform(s))
+}
+
+/// Translate sorted positions emitted by a step back to the unmasked output.
+/// A step must only report bytes it inserted outside protected markers.
+pub(crate) fn apply_with_offsets(
+    text: &str,
+    mut spans: Vec<Range<usize>>,
+    tracked: Vec<Range<usize>>,
+    offsets: &mut Vec<usize>,
+    transform: impl FnOnce(&str, &mut Vec<usize>) -> String,
+) -> (String, Vec<Range<usize>>) {
+    offsets.clear();
     spans.extend(tracked.iter().cloned());
     if spans.is_empty() {
-        return (transform(text), tracked);
+        return (transform(text, offsets), tracked);
     }
     spans.sort_unstable_by_key(|span| span.start);
     let mut merged: Vec<Range<usize>> = Vec::new();
@@ -177,7 +190,7 @@ pub(crate) fn apply_tracking(
         }
     }
     if merged.is_empty() {
-        return (transform(text), tracked);
+        return (transform(text, offsets), tracked);
     }
     let mut prefix = "\u{e000}SOTTO_PROTECTED_".to_string();
     while text.contains(&prefix) {
@@ -194,10 +207,11 @@ pub(crate) fn apply_tracking(
         cursor = span.end;
     }
     masked.push_str(&text[cursor..]);
-    let result = transform(&masked);
+    let result = transform(&masked, offsets);
     let mut placements = Vec::with_capacity(originals.len());
     for (idx, (marker, _)) in originals.iter().enumerate() {
         if result.matches(marker).count() != 1 {
+            offsets.clear();
             return (text.to_string(), tracked);
         }
         let pos = result.find(marker).expect("checked single occurrence");
@@ -207,12 +221,19 @@ pub(crate) fn apply_tracking(
     let mut restored = String::with_capacity(result.len());
     let mut new_merged_starts = vec![0usize; merged.len()];
     let mut pos_cursor = 0;
+    let mut pending = offsets.iter_mut().peekable();
     for (pos, idx) in placements {
+        while let Some(offset) = pending.next_if(|offset| **offset < pos) {
+            *offset = restored.len() + (*offset - pos_cursor);
+        }
         restored.push_str(&result[pos_cursor..pos]);
         new_merged_starts[idx] = restored.len();
         let (marker, original) = &originals[idx];
         restored.push_str(original);
         pos_cursor = pos + marker.len();
+    }
+    for offset in pending {
+        *offset = restored.len() + (*offset - pos_cursor);
     }
     restored.push_str(&result[pos_cursor..]);
 

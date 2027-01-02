@@ -7,6 +7,8 @@ use std::time::Instant;
 
 #[derive(Default)]
 struct ActiveSession {
+    // A settings change may revoke a route, never redirect an in-flight job.
+    config: Option<crate::config::Config>,
     stop: Option<Instant>,
     fragments: Option<Box<crate::sherpa::EarlyFragments>>,
     fragment_pending: bool,
@@ -352,6 +354,20 @@ impl AppState {
 
     pub fn is_session_active(&self, session_id: u64) -> bool {
         crate::mutex_recover::lock(&self.active_sessions).contains_key(&session_id)
+    }
+
+    pub(crate) fn pin_session_config(&self, session_id: u64, config: &crate::config::Config) {
+        if let Some(session) =
+            crate::mutex_recover::lock(&self.active_sessions).get_mut(&session_id)
+        {
+            session.config.get_or_insert_with(|| config.clone());
+        }
+    }
+
+    pub(crate) fn session_config(&self, session_id: u64) -> Option<crate::config::Config> {
+        crate::mutex_recover::lock(&self.active_sessions)
+            .get(&session_id)
+            .and_then(|session| session.config.clone())
     }
 
     pub(crate) fn mark_stop(&self, session_id: u64, requested: Instant) {
@@ -789,6 +805,60 @@ mod tests {
         clone.cancel_session(id);
         assert!(state.is_cancelled(id));
         assert!(clone.is_cancelled(id));
+    }
+
+    #[test]
+    fn failed_dictation_keeps_its_context_after_the_next_profile_starts() {
+        let state = test_state();
+        let id = state.try_begin_dictation().unwrap();
+        state.pin_session_config(
+            id,
+            &crate::config::Config::from_json(serde_json::json!({
+                "model":"tiny", "ai_processing":{"pipeline_mode":"hybrid"}
+            })),
+        );
+        let failed = crate::dictation::finish_with_config(&state, id);
+        let next = state.try_begin_dictation().unwrap();
+        state.pin_session_config(
+            next,
+            &crate::config::Config::from_json(serde_json::json!({
+                "ai_processing":{"pipeline_mode":"cloud"}
+            })),
+        );
+        assert!(state.session_config(id).is_none());
+        assert_eq!(crate::telemetry_pipeline_mode(failed.as_ref()), "hybrid");
+        let context = crate::telemetry_post_engine_failure_context(
+            failed.as_ref(),
+            crate::telemetry::Source::Microphone,
+        );
+        assert_eq!(context.stt_model, Some("tiny"));
+    }
+
+    #[test]
+    fn transcription_config_belongs_to_one_live_session() {
+        let state = test_state();
+        let snapshot = crate::config::Config::from_json(serde_json::json!({"language":"ru"}));
+        let newer = crate::config::Config::from_json(serde_json::json!({"language":"en"}));
+        let id = state.try_begin_dictation().unwrap();
+        state.pin_session_config(id, &snapshot);
+        state.pin_session_config(id, &newer);
+        assert!(state.claim_live_session(id));
+        assert_eq!(
+            state.session_config(id).unwrap().as_value(),
+            snapshot.as_value()
+        );
+        state.finish_session(id);
+        state.pin_session_config(id, &newer);
+        assert!(state.session_config(id).is_none());
+        let file_id = state.next_session_id();
+        let guard = state.claim_file_session(file_id, Arc::new(AtomicBool::new(false)));
+        state.pin_session_config(file_id, &newer);
+        assert_eq!(
+            state.session_config(file_id).unwrap().as_value(),
+            newer.as_value()
+        );
+        drop(guard);
+        assert!(state.session_config(file_id).is_none());
     }
 
     #[test]

@@ -25,12 +25,31 @@ type Operation = { sessionId: number | null; cancelled: boolean };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Own the native session and subscription through decoding and recognition. */
+const FILE_ERROR_TTL_MS = 30_000;
+
 export function useFileTranscription() {
   const [fileStage, setFileStage] = useState<FileStage>(null);
   const [fileResult, setFileResult] = useState<TranscribeFileResult | null>(null);
-  const [fileError, setFileError] = useState("");
+  const [fileErrorState, setFileErrorState] = useState<{ text: string; seq: number }>({ text: "", seq: 0 });
   const mounted = useRef(false);
   const active = useRef<Operation | null>(null);
+
+  const setFileError = useCallback((next: string) => {
+    setFileErrorState((cur) => {
+      if (next) return { text: next, seq: cur.seq + 1 };
+      return cur.text ? { text: "", seq: cur.seq } : cur;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!fileErrorState.text) return;
+    const timer = window.setTimeout(() => {
+      setFileErrorState((cur) => (cur.seq === fileErrorState.seq ? { text: "", seq: cur.seq } : cur));
+    }, FILE_ERROR_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [fileErrorState.text, fileErrorState.seq]);
+
+  const fileError = fileErrorState.text;
 
   const cancel = useCallback(async (operation: Operation) => {
     operation.cancelled = true;
@@ -40,7 +59,7 @@ export function useFileTranscription() {
     } catch (error) {
       if (mounted.current && active.current === operation) setFileError(message(error));
     }
-  }, []);
+  }, [setFileError]);
 
   useEffect(() => {
     mounted.current = true;
@@ -78,7 +97,7 @@ export function useFileTranscription() {
       if (active.current === operation) active.current = null;
       if (mounted.current) setFileStage(null);
     }
-  }, [cancel]);
+  }, [cancel, setFileError]);
 
   async function runFileTranscription() {
     if (active.current) return;

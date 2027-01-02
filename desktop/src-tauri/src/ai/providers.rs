@@ -197,7 +197,11 @@ impl ProviderError {
 // Concrete providers
 // ---------------------------------------------------------------------------
 
+/// Automatic formatting checks its original destination for every HTTP POST.
+pub(super) type RouteCheck = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub struct AnthropicProvider {
+    pub(super) route: Option<RouteCheck>,
     go_session: Option<uuid::Uuid>,
     api_key: String,
     model: String,
@@ -223,6 +227,7 @@ impl AnthropicProvider {
             api_key: api_key.into(),
             model: model.into(),
             base_url: resolve_base_url(base_url.as_deref(), ANTHROPIC_BASE_URL),
+            route: None,
             go_session: None,
             timeout: timeout.unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
             // Same contract as OpenAI's: `None` sizes the budget to the
@@ -306,6 +311,7 @@ impl Provider for AnthropicProvider {
                     );
                     send_request(
                         with_go_session(request, this.go_session),
+                        this.route.as_ref(),
                         this.timeout,
                         "anthropic",
                         &this.model,
@@ -320,6 +326,7 @@ impl Provider for AnthropicProvider {
 }
 
 pub struct OpenAIProvider {
+    pub(super) route: Option<RouteCheck>,
     go_session: Option<uuid::Uuid>,
     api_key: String,
     model: String,
@@ -344,6 +351,7 @@ impl OpenAIProvider {
             api_key: api_key.into(),
             model: model.into(),
             base_url: resolve_base_url(base_url.as_deref(), OPENAI_BASE_URL),
+            route: None,
             go_session: None,
             timeout: timeout.unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
             // `None` means "size it to the request" — see `completion_budget`.
@@ -381,6 +389,7 @@ impl OpenAIProvider {
         );
         send_request(
             with_go_session(request, self.go_session),
+            self.route.as_ref(),
             self.timeout,
             "openai",
             &self.model,
@@ -510,6 +519,7 @@ impl Provider for OpenAIProvider {
 }
 
 pub struct GeminiProvider {
+    pub(super) route: Option<RouteCheck>,
     api_key: String,
     model: String,
     timeout: Duration,
@@ -526,6 +536,7 @@ impl GeminiProvider {
         Self {
             api_key: api_key.into(),
             model: model.into(),
+            route: None,
             timeout: timeout.unwrap_or(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
             limit: OutputLimit::Auto,
             reasoning: ReasoningMode::default(),
@@ -608,6 +619,7 @@ impl Provider for GeminiProvider {
                     );
                     send_request(
                         request,
+                        this.route.as_ref(),
                         this.timeout,
                         "gemini",
                         &this.model,
@@ -622,6 +634,7 @@ impl Provider for GeminiProvider {
 }
 
 pub struct OpenCodeGoProvider {
+    pub(super) route: Option<RouteCheck>,
     // One provider per formatting run, shared by its chunks and retries.
     session: uuid::Uuid,
     api_key: String,
@@ -643,6 +656,7 @@ impl OpenCodeGoProvider {
             api_key: api_key.into(),
             model: normalise_model(model.into()),
             session: uuid::Uuid::new_v4(),
+            route: None,
             base_url: resolve_base_url(base_url.as_deref(), OPENCODE_GO_BASE_URL),
             timeout: timeout.unwrap_or(Duration::from_secs(OPENCODE_GO_TIMEOUT_SECS)),
             limit: OutputLimit::Auto,
@@ -691,6 +705,7 @@ impl Provider for OpenCodeGoProvider {
                 )
                 .with_options(self.reasoning, self.limit);
                 inner.go_session = Some(self.session);
+                inner.route = self.route.clone();
                 return inner.complete(system_prompt, text).await;
             }
             let mut inner = OpenAIProvider::new(
@@ -702,6 +717,7 @@ impl Provider for OpenCodeGoProvider {
             )
             .with_options(self.reasoning, self.limit);
             inner.go_session = Some(self.session);
+            inner.route = self.route.clone();
             inner.complete(system_prompt, text).await
         })
     }
@@ -787,6 +803,7 @@ pub(super) fn build_request(
 /// (provider-specific).
 async fn send_request(
     builder: reqwest::RequestBuilder,
+    route: Option<&RouteCheck>,
     timeout: Duration,
     provider_name: &str,
     model: &str,
@@ -797,6 +814,13 @@ async fn send_request(
         .timeout(timeout)
         .build()
         .map_err(|error| classify_request_error(error, started.elapsed()))?;
+    // This also covers model parameter fallbacks within a single attempt.
+    if route.is_some_and(|allowed| !allowed()) {
+        return Err(ProviderError::new(
+            ProviderErrorType::ProviderFailed,
+            "AI route changed",
+        ));
+    }
     let response = match shared_client().execute(request).await {
         Ok(value) => value,
         Err(error) => {
@@ -1215,18 +1239,32 @@ mod tests {
             format!(r#"{{"text":"{}"}}"#, "x".repeat(4 * 1024 * 1024)),
         );
         let request = build_request(reqwest::Method::GET, &success, None, &[]);
-        let error = send_request(request, Duration::from_secs(5), "test", "model", "text")
-            .await
-            .unwrap_err();
+        let error = send_request(
+            request,
+            None,
+            Duration::from_secs(5),
+            "test",
+            "model",
+            "text",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.kind, ProviderErrorType::BadResponse);
         assert_eq!(error.message, "Provider response too large");
         assert!(error.response_snippet.is_none());
 
         let rejected = mock_response("HTTP/1.1 400 Bad Request", "private".repeat(10000));
         let request = build_request(reqwest::Method::GET, &rejected, None, &[]);
-        let error = send_request(request, Duration::from_secs(5), "test", "model", "text")
-            .await
-            .unwrap_err();
+        let error = send_request(
+            request,
+            None,
+            Duration::from_secs(5),
+            "test",
+            "model",
+            "text",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.http_status, Some(400));
         assert!(error.response_snippet.is_none());
     }

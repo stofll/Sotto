@@ -505,6 +505,22 @@ def test_file_can_cancel_during_decode(app, page, cancel_before_event):
     expect(page.get_by_role("button", name="Выбрать файл")).to_be_enabled()
 
 
+def test_cloud_file_never_claims_local_recognition(app, page):
+    ui = app(config={"ai_processing": {"pipeline_mode": "cloud"}})
+    ui.nav("ai")
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"hold": True})
+    page.get_by_role("button", name="Выбрать файл").click()
+    page.wait_for_function(
+        "window.__sottoTest.calls.some(x=>x.command==='transcribe_audio_file')"
+    )
+    ui.emit("file-transcription-started", {"session_id": 41, "stage": "transcribing"})
+    expect(page.get_by_text("Распознаю аудио…", exact=True)).to_be_visible()
+    expect(page.get_by_text("Файл распознаётся локальной моделью")).to_have_count(0)
+    ui.settle("transcribe_audio_file", result=FILE_RESULT)
+    expect(page.get_by_text(FILE_RESULT["text"], exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("early_event", [False, True])
 def test_leaving_ai_cancels_file_session(app, page, early_event):
     ui = app()
@@ -598,3 +614,39 @@ def test_reasoning_and_answer_limit_are_saved_on_the_profile(app, page):
     page.wait_for_function(
         "window.__sottoTest.state.config.ai_processing.llm_output_limit === 8192"
     )
+
+
+def test_file_error_banner_dismisses_by_button_and_timeout(app, page):
+    page.clock.install()
+    ui = app()
+    ui.nav("ai")
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    banner = page.locator(".audio-drop__error")
+    expect(banner).to_contain_text("Synthetic route error")
+    box = banner.bounding_box()
+    close = banner.locator(".audio-drop__error-close")
+    close_box = close.bounding_box()
+    assert (
+        abs((close_box["y"] + close_box["height"] / 2) - (box["y"] + box["height"] / 2))
+        <= 1
+    )
+    close.click()
+    expect(banner).to_have_count(0)
+
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    expect(banner).to_be_visible()
+    page.clock.run_for(25_000)
+    expect(banner).to_be_visible()
+    # Repeating the exact same error restarts the 30s auto-dismiss timer.
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    expect(banner).to_be_visible()
+    page.clock.run_for(25_000)
+    expect(banner).to_be_visible()
+    page.clock.run_for(6_000)
+    expect(banner).to_have_count(0)

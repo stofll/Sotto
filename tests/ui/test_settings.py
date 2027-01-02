@@ -194,7 +194,14 @@ def test_wayland_shortcut_fallback_does_not_replace_the_saved_preference(app, pa
 def test_submit_warning_does_not_claim_that_paste_failed(app, page):
     ui = app()
     ui.emit("submit-warning", "Synthetic Enter skipped")
+    banner = page.locator(".window-banner--error")
+    expect(banner).to_be_visible()
     expect(page.get_by_role("alert")).to_have_text("Synthetic Enter skipped")
+    card = banner.bounding_box()
+    close = banner.locator(".window-banner__close").bounding_box()
+    assert (
+        abs((close["y"] + close["height"] / 2) - (card["y"] + card["height"] / 2)) <= 1
+    )
     ui.emit("recording-started", 22)
     expect(page.get_by_text("Synthetic Enter skipped")).to_have_count(0)
 

@@ -884,13 +884,20 @@ def test_voice_punctuation_switch_is_opt_in_and_persists(app, page):
     ui = app()
     ui.nav("text")
     page.get_by_role("button", name=re.compile(r"^Очистка")).click()
-    switch = page.get_by_role("button", name="Голосовая команда «точка»", exact=True)
+    switch = page.get_by_role("button", name="Голосовая пунктуация", exact=True)
     expect(switch).to_have_attribute("aria-pressed", "false")
+    field = page.get_by_placeholder("Введите текст для проверки обработки")
+    field.fill("точка")
+    preview = page.locator(".preview-result")
+    expect(preview).to_have_text("точка")
+    ui.queue("preview_format", {"result": {"original": "точка", "formatted": "."}})
     switch.click()
     page.wait_for_function(
         "window.__sottoTest.state.config.text_formatting.voice_punctuation === true"
     )
     expect(switch).to_have_attribute("aria-pressed", "true")
+    expect(preview.get_by_text(".", exact=True)).to_be_visible()
+    expect(field).to_have_value("точка")
 
 
 def test_replacements_tabs_templates_bulk_delete_and_top_save(app, page):

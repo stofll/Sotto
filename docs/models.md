@@ -2,7 +2,7 @@
 
 ## Choose a model
 
-Open **Models**, filter by speech language, download one model and select it. Try the same short recording with two models to compare spelling and speed on your computer. All work offline on [supported desktops](platforms.md).
+In **Models**, filter by language, download a model and select it. Compare models on the same recording. All work offline on [supported desktops](platforms.md).
 
 | Need | Start with |
 | --- | --- |
@@ -16,7 +16,7 @@ Sizes below match the app's approximate catalog labels. RAM is an estimate for t
 
 ## Local engines
 
-- **Whisper** (`whisper.cpp`): catalog GGML `.bin` files plus compatible user-supplied `.bin` files in the models directory. Supports optional GPU acceleration (Vulkan on Windows, Metal on macOS). With automatic language detection, supported builds reuse the first encoded window for decoding; if a Vulkan graph fails mid-request, Sotto retries once on CPU (switching runtime status to CPU until reload without changing your saved preference).
+- **Whisper** (`whisper.cpp`) reads catalog and compatible custom GGML `.bin` files. GPU options are Vulkan on Windows and Metal on macOS. Auto reuses the first encoded window on supported builds. If Vulkan fails during decoding, Sotto retries once on CPU and stays there until reload. Your saved preference is unchanged.
 - **sherpa-onnx**: a closed catalog of verified bundles on Windows x64, macOS arm64, and Linux x86_64 (glibc), running on ONNX Runtime CPU. Arbitrary ONNX files are ignored because incompatible graphs can crash inside C++ FFI.
 - **[TinyASR](https://github.com/dkaraush/tinyasr)** (CPU) offers [38 INT4 language packs](https://huggingface.co/TelegramMessenger/TinyASR) in one catalog card. Search by language in the pack selector, then download or select a pack. Auto chooses a language within the active pack for each recording. File transcription uses only the offline decoder. The library and models are GPL-3.0-or-later.
 
@@ -108,11 +108,12 @@ The engine is chosen from each bundle's manifest in `desktop/src-tauri/src/model
 
 Key behavior and limits:
 
-- **Closed language lists:** unsupported model/language pairs are rejected before FFI rather than producing garbage (`None` in the manifest means unrestricted).
-- **Streaming live preview:** Among Sherpa models, only `SherpaStreamingTransducer` models (`Zipformer small`, `Parakeet unified`, `Nemotron 3.5`) display live draft text in the overlay. Sotto appends 0.6 s of silence padding at the same sample rate before closing a stream so look-ahead decoders do not drop the final word. If live preview drops audio, Sotto runs a full final pass on stop.
+- **Language lists.** Sotto rejects unsupported languages before FFI. Manifest `None` allows any language.
+- **Streaming preview.** Sherpa drafts require `SherpaStreamingTransducer` (Zipformer small, Parakeet unified, Nemotron 3.5). Sotto adds 0.6 s of silence at the original rate to flush the final word. Dropped audio triggers a full pass on stop.
+- **Short commands.** A model may omit isolated words or mishear numbers. Check the [formatted result](dictation-formatting.md) against the original.
 - **Long recordings & file transcription:** offline Sherpa models split long audio at pause or low-energy boundaries without sample overlap (25 s max, or 120 s for Parakeet TDT v3 and Ultra; GigaAM CTC models can also decode completed 25 s fragments in the background during dictation and recheck Russian punctuation seams). Every catalog model supports file transcription.
 - **Vocabulary hints:** Whisper and Qwen3 receive enabled dictionary terms as recognition hints (Qwen3 takes the leading whole terms fitting 1,024 UTF-8 bytes). Other Sherpa models use dictionaries only for post-recognition local correction.
-- **Silence filter:** during microphone dictation with CTC models, completely silent 16-bit recordings with no VAD speech skip isolated punctuation or `о`/`у`/`м`/`t` artifacts.
+- **Silence filter (unreleased update).** Dictation and files suppress known CTC artifacts only on digitally silent audio with no detected speech.
 - **Model notes:** Parakeet unified uses the 1120 ms buffered export (existing 560 ms installs must be re-downloaded). Parakeet Ultra is a separate CC-BY-4.0 export, not interchangeable with TDT v3. Qwen3 int8 is optional and can omit repeated phrases or make word errors on Russian speech.
 
 ## Verification and faster loading cache
@@ -121,7 +122,7 @@ Every downloaded catalog file is verified against pinned SHA-256 hashes in `mode
 
 On Windows x64 and macOS arm64, Sotto automatically prepares a compact ONNX cache (+0.65–2.04 MiB, referencing original weights) for GigaAM v3, GigaAM v4, GigaAM Multilingual v2, Parakeet TDT v3, and Parakeet Ultra after download or in the background at startup. Sotto verifies the original weights, compact graph digest, and a synthetic probe transcript before switching; incompatible or damaged caches fall back to original weights and stop retrying for that device profile.
 
-For all 17 Sherpa bundles on Windows x64, macOS arm64, and Linux x86_64, **Models → … → Prepare cache / Remove cache** lets you manage caches manually (full ORT graphs take roughly the size of one model graph; cancelling or removing disables auto-preparation until re-prepared or re-downloaded). Whisper has no ONNX cache.
+Manage Sherpa caches in **Models → … → Prepare cache / Remove cache**. A full ORT cache takes about one model graph. Cancellation or removal disables automatic preparation until manual preparation or a new download. Whisper has no ONNX cache.
 
 ## Speed hints, memory, and disk space
 

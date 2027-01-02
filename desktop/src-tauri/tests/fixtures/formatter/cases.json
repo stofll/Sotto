@@ -1,5 +1,19 @@
 [
   {
+    "id": "spoken-semicolon-before-period-command",
+    "category": "voice-punctuation",
+    "input": "слева точка с запятой справа",
+    "expected": "Слева; справа.",
+    "config": {"language":"ru","text_formatting":{"voice_punctuation":true}}
+  },
+  {
+    "id": "spoken-semicolon-literal",
+    "category": "voice-punctuation",
+    "input": "знак называется точка с запятой",
+    "expected": "Знак называется точка с запятой.",
+    "config": {"language":"ru","text_formatting":{"voice_punctuation":true}}
+  },
+  {
     "id": "dimensions-split-joined-na-and-preserve-mm",
     "category": "russian-dimensions",
     "input": "в заключении размеры 19 на5 мм",

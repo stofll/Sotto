@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Zakończ bieżące nagrywanie.",
   "Движок не ответил. Попробуйте ещё раз.": "Mechanizm rozpoznawania mowy nie odpowiedział. Spróbuj ponownie.",
   "Транскрипция отменена.": "Anulowano transkrypcję.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Wysyłanie do chmury zatrzymane: ustawienia rozpoznawania zmieniły się podczas nagrywania.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Wersja przenośna: pobierz nowy plik ZIP i zastąp pliki aplikacji, zachowując folder data.",
   "В режиме разработки обновления недоступны": "Aktualizacje są niedostępne w trybie programistycznym",
   "обновление больше недоступно": "aktualizacja nie jest już dostępna",

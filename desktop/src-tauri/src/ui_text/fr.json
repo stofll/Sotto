@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Finissez d'abord l'enregistrement courant.",
   "Движок не ответил. Попробуйте ещё раз.": "Le moteur de transcription n’a pas répondu. Réessayez.",
   "Транскрипция отменена.": "Transcription annulée.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Envoi vers le cloud arrêté : les paramètres de reconnaissance ont changé pendant l’enregistrement.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Version portable : téléchargez le nouveau fichier ZIP et remplacez les fichiers de l’application en conservant le dossier data.",
   "В режиме разработки обновления недоступны": "Les mises à jour sont indisponibles en mode développement",
   "обновление больше недоступно": "la mise à jour n'est plus disponible",

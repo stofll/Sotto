@@ -1,6 +1,6 @@
 # Numbers, dimensions, and punctuation
 
-Under **Processing → Text → Cleanup**, **Russian numbers as digits**, **Format dimensions**, **Formula dictation**, and **Spoken "точка" period command** are independent off-by-default options active for **Russian** and **Auto** dictation languages. They run locally in dictation, file transcription, and the text preview.
+Under **Processing → Text → Cleanup**, **Russian numbers as digits**, **Format dimensions**, **Formula dictation**, and **Spoken punctuation** are independent off-by-default options active for **Russian** and **Auto** dictation languages. They run locally in dictation, file transcription, and the text preview.
 
 ## Russian numbers as digits
 
@@ -55,7 +55,26 @@ The **Punctuation** selector strips punctuation locally after recognition (it do
 
 Removal modes preserve decimals, times/ratios, numeric ranges, abbreviations/initials, word hyphens, apostrophes, brackets, line breaks, and protected code/URLs/paths, and skip sentence/paragraph splitting. In **aa** casing mode, ordinary Russian words after removed sentence breaks are lowercased using the bundled dictionary (preserving proper names, acronyms, and ambiguous names like `Вера`/`Лев`).
 
-**Spoken "точка" period command** turns standalone spoken «точка» into a literal `.` and capitalizes the next word even in removal modes, while leaving idioms like «точка зрения» unchanged.
+## Spoken punctuation (unreleased)
+
+**Spoken punctuation** expands the **Spoken "точка" period command** setting. If you already enabled it, all six Russian commands will work after updating. Say a command by itself to insert a single sign at the cursor, or include it at the start or inside a phrase.
+
+| Say | Sign | Example with automatic punctuation off |
+|---|---|---|
+| точка | `.` | `готово точка далее` → `готово. Далее` |
+| запятая | `,` | `запятая но завтра дождь` → `, но завтра дождь` |
+| двоеточие | `:` | `вывод двоеточие норма` → `вывод: норма` |
+| точка с запятой | `;` | `слева точка с запятой справа` → `слева; справа` |
+| дефис | `-` | `север дефис запад` → `север-запад` |
+| тире | `—` | `результат тире норма` → `результат — норма` |
+
+The local formatter keeps spoken signs in all punctuation modes. Only a spoken period capitalizes the next sentence within the recording. The last of several adjacent commands wins. Sotto preserves quoted names, common expressions such as «точка зрения», and decimals handled by **Russian numbers as digits**. A new recording leaves text already in the editor untouched, including any previous trailing space.
+
+With **Russian numbers as digits**, a trailing command can follow a decimal (`ноль запятая ноль ноль пять запятая далее` → `0,005, далее`). If a model drops the separator, try `одна целая пять десятых` for `1,5` or `ноль целых ноль пять` for `0,05`. Always check the value and unit. From `15 мм` alone Sotto cannot tell whether you said `15` or `1,5`.
+
+With voice punctuation enabled in Russian or Auto, TinyASR EN/RU/UK and Nemotron retry an empty result once for recordings up to two seconds long. Only a standalone punctuation command can replace the empty result. The retry runs locally after recording stops. It leaves the original audio and the live preview unchanged.
+
+An entire recording or file containing just one spoken punctuation command skips automatic LLM formatting. For a semicolon alone, Sotto also accepts `точка запятой` when the recognizer drops `с`. Phrases containing other text still follow the selected LLM profile and its output punctuation policy.
 
 ## Replacements and optional LLM fidelity
 

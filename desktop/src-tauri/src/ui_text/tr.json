@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Önce devam eden kaydı bitirin.",
   "Движок не ответил. Попробуйте ещё раз.": "Motor yanıt vermedi. Tekrar deneyin.",
   "Транскрипция отменена.": "Yazıya dökme iptal edildi.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Buluta yükleme durduruldu: kayıt sırasında tanıma ayarları değişti.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Taşınabilir sürüm: Yeni ZIP dosyasını indirin ve data klasörünü koruyarak uygulama dosyalarını değiştirin.",
   "В режиме разработки обновления недоступны": "Geliştirme sürümlerinde güncelleme yapılamaz",
   "обновление больше недоступно": "Güncelleme artık mevcut değil",

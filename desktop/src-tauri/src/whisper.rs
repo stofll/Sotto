@@ -466,6 +466,66 @@ impl Job {
 /// Text and reported language of a finished local transcription.
 type Decoded = Result<(String, Option<String>), String>;
 
+/// Both decoders can return no tokens when speech starts immediately.
+/// Supply left context only on an empty final pass. Padding the first pass
+/// also changes correctly recognized words and measurements.
+fn decode_with_command_retry(
+    model: Option<&str>,
+    language: Option<&str>,
+    audio: &[f32],
+    settings: impl FnOnce() -> Option<crate::config::Config>,
+    cancelled: impl Fn() -> bool,
+    mut decode: impl FnMut(&[f32]) -> Decoded,
+) -> Decoded {
+    let first = decode(audio)?;
+    const RATE: usize = 16_000;
+    let lead_ms = match model {
+        Some("tinyasr-en-ru-uk") => 600,
+        Some("nemotron-streaming") => 400,
+        _ => return Ok(first),
+    };
+    if !first.0.is_empty()
+        || !matches!(language, None | Some("" | "auto" | "ru"))
+        || audio.is_empty()
+        || audio.len() > RATE * 2
+        || silent_pcm(audio)
+    {
+        return Ok(first);
+    }
+    if cancelled() {
+        return Err("transcribe cancelled before short speech retry".into());
+    }
+    let Some(config) = settings() else {
+        return Ok(first);
+    };
+    let fmt = &config.as_value()["text_formatting"];
+    if fmt["voice_punctuation"] != true || fmt["enabled"] == false {
+        return Ok(first);
+    }
+    let effective = crate::config::with_effective_language(config.as_value());
+    if !matches!(effective["language"].as_str(), Some("ru" | "auto")) {
+        return Ok(first);
+    }
+    let start = RATE * lead_ms / 1000;
+    let mut padded = vec![0.0; start + audio.len()];
+    padded[start..].copy_from_slice(audio);
+    let retry = decode(&padded)?;
+    if cancelled() {
+        return Err("transcribe cancelled during short speech retry".into());
+    }
+    // A shifted decode can turn «сто пять» into «15». Only recover a command
+    // that the normal formatter accepts, including the user's replacement rules.
+    if !retry.0.is_empty()
+        && crate::formatter::format_for_delivery(&effective, &retry.0)
+            .0
+            .standalone_command
+    {
+        Ok(retry)
+    } else {
+        Ok(first)
+    }
+}
+
 fn open_whisper(
     path: &std::path::Path,
     use_gpu: bool,
@@ -623,7 +683,7 @@ impl Engine {
             .preview_fed
             .take()
             .filter(|_| self.preview_session == Some(session_id));
-        let rest = preview_fed.and_then(|fed| preview_rest(fed, audio, audio_offset));
+        let mut rest = preview_fed.and_then(|fed| preview_rest(fed, audio, audio_offset));
         if self
             .sherpa
             .as_ref()
@@ -660,20 +720,36 @@ impl Engine {
         // dispatcher still gets `InferenceCompleted` and clears the registry.
         let decoded = if job.cancelled() {
             Err("transcribe cancelled before .full()".to_string())
-        } else if let Some(recognizer) = &self.tinyasr {
-            recognizer.transcribe(audio, language, || job.cancelled())
-        } else if let Some(recognizer) = self.sherpa.as_mut() {
-            decode_sherpa(
-                recognizer,
-                &job,
-                audio,
-                rest,
-                language,
-                model_id.as_deref(),
-                initial_prompt,
-            )
         } else {
-            self.decode_whisper(&job, audio, language, initial_prompt, started)
+            let app = self.app.clone();
+            decode_with_command_retry(
+                model_id.as_deref(),
+                language,
+                audio,
+                || {
+                    app.try_state::<crate::state::AppState>()?
+                        .session_config(session_id)
+                },
+                || job.cancelled(),
+                |samples| {
+                    if let Some(recognizer) = &self.tinyasr {
+                        recognizer.transcribe(samples, language, || job.cancelled())
+                    } else if let Some(recognizer) = self.sherpa.as_mut() {
+                        // A retry starts a fresh stream from the entire padded recording.
+                        decode_sherpa(
+                            recognizer,
+                            &job,
+                            samples,
+                            rest.take(),
+                            language,
+                            model_id.as_deref(),
+                            initial_prompt,
+                        )
+                    } else {
+                        self.decode_whisper(&job, samples, language, initial_prompt, started)
+                    }
+                },
+            )
         };
         let Job {
             speech_timing,
@@ -812,8 +888,16 @@ impl Engine {
         let audio_seconds = samples as f64 / 16000.0;
         let silent_pcm = silent_pcm(&request.audio);
         let model_id = Some(request.model.clone());
+        // The credential lookup and the engine queue both outlive settings
+        // changes. Recheck immediately before the first upload without marking
+        // the session user-cancelled so any opted-in WAV stays recoverable.
+        let state = self.app.state::<crate::state::AppState>();
+        let route_changed = !job.cancelled()
+            && !crate::cloud_route_is_current(&self.app, state.session_config(session_id).as_ref());
         let outcome = if job.cancelled() {
             Err("cloud transcribe cancelled before request".to_string())
+        } else if route_changed {
+            Err(crate::CLOUD_ROUTE_REVOKED_ERROR.to_string())
         } else {
             match crate::cloud_stt::transcribe_blocking(request, Arc::clone(&job.cancel_flag)) {
                 Ok(_) if job.cancelled() => {
@@ -1462,6 +1546,210 @@ pub fn resolve_model_path(model_name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command_settings() -> Option<crate::config::Config> {
+        Some(crate::config::Config::from_json(serde_json::json!({
+            "language":"ru","text_formatting":{"voice_punctuation":true}
+        })))
+    }
+
+    #[test]
+    fn short_speech_retries_only_the_empty_final_pass_once() {
+        let audio = vec![0.1; 16_000];
+        for id in ["tinyasr-en-ru-uk", "nemotron-streaming"] {
+            let mut attempts = 0;
+            let result = decode_with_command_retry(
+                Some(id),
+                Some("ru"),
+                &audio,
+                command_settings,
+                || false,
+                |input| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        assert_eq!(input, audio);
+                        return Ok((String::new(), None));
+                    }
+                    assert!(input.len() > audio.len());
+                    assert!(input.ends_with(&audio));
+                    assert!(input[..input.len() - audio.len()].iter().all(|s| *s == 0.));
+                    Ok(("Запятая".into(), Some("ru".into())))
+                },
+            )
+            .unwrap();
+            assert_eq!(result, ("Запятая".into(), Some("ru".into())));
+            assert_eq!(attempts, 2);
+        }
+    }
+
+    #[test]
+    fn short_speech_keeps_nonempty_results_errors_and_unrelated_models() {
+        let audio = vec![0.1; 12_000];
+        let model = Some("nemotron-streaming");
+        for (id, lang, input, result) in [
+            (model, "ru", audio.clone(), Ok(("15 мм".into(), None))),
+            (model, "ru", audio.clone(), Err("failed".into())),
+            (model, "ru", vec![0.; 8000], Ok((String::new(), None))),
+            (model, "ru", Vec::new(), Ok((String::new(), None))),
+            (model, "ru", vec![0.1; 32001], Ok((String::new(), None))),
+            (model, "en", audio.clone(), Ok((String::new(), None))),
+            (
+                Some("zipformer-ru-streaming"),
+                "ru",
+                audio.clone(),
+                Ok((String::new(), None)),
+            ),
+            (None, "ru", audio, Ok((String::new(), None))),
+        ] {
+            let mut attempts = 0;
+            let actual = decode_with_command_retry(
+                id,
+                Some(lang),
+                &input,
+                command_settings,
+                || false,
+                |_| {
+                    attempts += 1;
+                    result.clone()
+                },
+            );
+            assert_eq!(attempts, 1);
+            assert_eq!(actual, result);
+        }
+    }
+
+    #[test]
+    fn short_speech_does_not_invent_values_or_unrequested_words() {
+        for text in ["15", "Pra", "Дочка.", "Двоеточий.", "запятая пять", ""]
+        {
+            let mut attempts = 0;
+            let result = decode_with_command_retry(
+                Some("nemotron-streaming"),
+                Some("ru"),
+                &[0.2; 8000],
+                command_settings,
+                || false,
+                |_| {
+                    attempts += 1;
+                    Ok((
+                        if attempts == 1 {
+                            String::new()
+                        } else {
+                            text.to_owned()
+                        },
+                        None,
+                    ))
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, 2);
+            assert_eq!(result, (String::new(), None));
+        }
+    }
+
+    #[test]
+    fn short_speech_respects_session_settings_and_replacements() {
+        for config in [
+            None,
+            Some(serde_json::json!({"text_formatting":{"voice_punctuation":false}})),
+            Some(serde_json::json!({"text_formatting":{"voice_punctuation":true,"enabled":false}})),
+        ] {
+            let mut attempts = 0;
+            let result = decode_with_command_retry(
+                Some("tinyasr-en-ru-uk"),
+                None,
+                &[0.2; 6000],
+                || config.map(crate::config::Config::from_json),
+                || false,
+                |_| {
+                    attempts += 1;
+                    Ok((String::new(), None))
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, 1);
+            assert!(result.0.is_empty());
+        }
+        let config = crate::config::Config::from_json(serde_json::json!({
+            "language":"auto","text_formatting":{"voice_punctuation":true},
+            "replacement_rules":[{"find":"точка","replace":"термин"}]
+        }));
+        let mut attempts = 0;
+        let result = decode_with_command_retry(
+            Some("tinyasr-en-ru-uk"),
+            None,
+            &[0.2; 6000],
+            || Some(config),
+            || false,
+            |_| {
+                attempts += 1;
+                Ok((
+                    if attempts == 1 {
+                        String::new()
+                    } else {
+                        "точка".into()
+                    },
+                    None,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(result.0.is_empty());
+
+        // Profiles without an explicit `language` key follow the same
+        // effective language resolution as post-processing.
+        for (ui_language, model, expected_attempts, expected_text) in [
+            ("ru", "nemotron-streaming", 2, "Точка."),
+            ("de", "tinyasr-en-ru-uk", 2, "Точка."),
+            ("en", "nemotron-streaming", 1, ""),
+        ] {
+            let cfg = crate::config::Config::from_json(serde_json::json!({
+                "ui_language": ui_language,
+                "model": model,
+                "text_formatting": {"voice_punctuation": true}
+            }));
+            let mut attempts = 0;
+            let result = decode_with_command_retry(
+                Some(model),
+                None,
+                &[0.2; 6000],
+                || Some(cfg),
+                || false,
+                |_| {
+                    attempts += 1;
+                    Ok((
+                        if attempts == 1 {
+                            String::new()
+                        } else {
+                            "Точка.".into()
+                        },
+                        None,
+                    ))
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, expected_attempts, "{ui_language}/{model}");
+            assert_eq!(result.0, expected_text, "{ui_language}/{model}");
+        }
+    }
+
+    #[test]
+    fn short_speech_does_not_restart_cancelled_jobs() {
+        let stopped = std::cell::Cell::new(false);
+        let result = decode_with_command_retry(
+            Some("nemotron-streaming"),
+            Some("ru"),
+            &[0.2; 8000],
+            command_settings,
+            || stopped.get(),
+            |_| {
+                assert!(!stopped.replace(true));
+                Ok((String::new(), None))
+            },
+        );
+        assert!(result.is_err());
+    }
 
     #[test]
     fn silence_ends_at_half_a_pcm16_step_in_either_direction() {

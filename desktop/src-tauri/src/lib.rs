@@ -1164,7 +1164,9 @@ pub(crate) fn abandon_dictation(
 ) {
     crate::state::set_app_fsm(&state.app_fsm, AppFsm::Idle);
     on_recording_stopped(app, session_id, None);
-    let config = crate::config::Config::load(app).ok();
+    let config = state
+        .session_config(session_id)
+        .or_else(|| crate::config::Config::load(app).ok());
     app.state::<telemetry::Telemetry>()
         .record_failed_with_context(
             telemetry::Source::Microphone,
@@ -1173,6 +1175,23 @@ pub(crate) fn abandon_dictation(
             reason,
             telemetry_pre_engine_failure_context(config.as_ref(), telemetry::Source::Microphone),
         );
+}
+
+/// Internal engine sentinel when a queued cloud upload is blocked because the
+/// user switched cloud mode/profile before dispatch. Translated to a localized
+/// notice without marking the session user-cancelled (so opted-in WAVs survive).
+pub(crate) const CLOUD_ROUTE_REVOKED_ERROR: &str = "sotto:cloud_route_changed";
+
+pub(crate) fn cloud_route_revoked_message() -> String {
+    crate::ui_text::t(
+        "Облачная отправка остановлена: настройки распознавания изменились во время записи.",
+    )
+}
+
+pub(crate) enum DictationCommand {
+    Ready(crate::whisper::EngineCommand),
+    Cancelled,
+    CloudRouteChanged,
 }
 
 /// Trim the captured audio and wrap it in the command the engine expects.
@@ -1191,7 +1210,7 @@ pub(crate) fn build_dictation_command(
     audio: Arc<Vec<f32>>,
     cancel_flag: Arc<AtomicBool>,
     reply: tokio::sync::oneshot::Sender<Result<crate::whisper::InferenceResult, String>>,
-) -> Result<Option<crate::whisper::EngineCommand>, String> {
+) -> Result<DictationCommand, String> {
     let Some(crate::vad::PreparedDictation {
         audio,
         offset,
@@ -1203,40 +1222,42 @@ pub(crate) fn build_dictation_command(
         Arc::clone(&cancel_flag),
     )
     else {
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     };
     if cancel_flag.load(Ordering::Acquire) {
         speech_timing.resolve();
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     }
     let pipeline_mode = telemetry_pipeline_mode(config);
     if pipeline_mode != "cloud" {
-        return Ok(Some(crate::whisper::EngineCommand::Transcribe {
-            session_id,
-            audio,
-            audio_offset: offset,
-            speech_frames,
-            speech_timing,
-            cancel_flag,
-            // Configured whisper language (e.g. "ru"); None auto-detects.
-            // Without it the engine falls back to whisper.cpp's "en" default
-            // and mis-decodes non-English dictation.
-            language: config
-                .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
-                .map(str::to_owned),
-            initial_prompt: config.and_then(custom_words_prompt),
-            reply,
-        }));
+        return Ok(DictationCommand::Ready(
+            crate::whisper::EngineCommand::Transcribe {
+                session_id,
+                audio,
+                audio_offset: offset,
+                speech_frames,
+                speech_timing,
+                cancel_flag,
+                // Configured whisper language (e.g. "ru"); None auto-detects.
+                // Without it the engine falls back to whisper.cpp's "en" default
+                // and mis-decodes non-English dictation.
+                language: config
+                    .and_then(|cfg| crate::config::explicit_language(cfg.as_value()))
+                    .map(str::to_owned),
+                initial_prompt: config.and_then(custom_words_prompt),
+                reply,
+            },
+        ));
     }
     // A cloud-configured user has no local model loaded, so sending
     // `Transcribe` would fail with «модель не загружена» for a reason that
     // has nothing to do with their setup.
-    let request = build_cloud_stt_request(app, &audio);
+    let request = build_cloud_stt_request(app, config, &audio);
     if cancel_flag.load(Ordering::Acquire) {
         speech_timing.resolve();
-        return Ok(None);
+        return Ok(DictationCommand::Cancelled);
     }
-    let request = request.map_err(|error| {
+    let Some(request) = request.map_err(|error| {
         log::error!(
             "session {session_id}: cloud STT setup failed: {}",
             error.message
@@ -1250,15 +1271,21 @@ pub(crate) fn build_dictation_command(
                 telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
             );
         error.message
-    })?;
-    Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
-        session_id,
-        audio,
-        speech_timing,
-        cancel_flag,
-        request,
-        reply,
-    }))
+    })?
+    else {
+        speech_timing.resolve();
+        return Ok(DictationCommand::CloudRouteChanged);
+    };
+    Ok(DictationCommand::Ready(
+        crate::whisper::EngineCommand::TranscribeCloud {
+            session_id,
+            audio,
+            speech_timing,
+            cancel_flag,
+            request,
+            reply,
+        },
+    ))
 }
 
 /// Everything that should happen when capture begins, beyond starting the
@@ -1269,7 +1296,9 @@ pub(crate) fn build_dictation_command(
 pub(crate) fn on_recording_started(app: &AppHandle, restore: Option<CaptureRestore>) {
     let state = app.state::<AppState>();
     let session_id = state.dictation_id();
-    let config = crate::config::Config::load(app).ok();
+    let config = state
+        .session_config(session_id)
+        .or_else(|| crate::config::Config::load(app).ok());
     let model = config.as_ref().and_then(|cfg| {
         if state.is_cancelled(session_id) {
             return None;
@@ -2159,6 +2188,9 @@ pub(crate) enum DictationDelivery {
     IgnoredForeign,
     /// The user cancelled a live dictation. Nothing is inserted.
     Cancelled,
+    /// The cloud destination changed before upload. Upload is blocked, any
+    /// opted-in WAV stays on disk, and the user gets a clear notice.
+    CloudRouteChanged,
     /// Silence. The overlay shows an empty result, not a paste.
     Empty(telemetry::FailureReason),
     /// The engine failed. The message goes to the overlay as is.
@@ -2168,7 +2200,7 @@ pub(crate) enum DictationDelivery {
 }
 
 /// A missed VAD segment alone cannot distinguish silence from a short word.
-/// Limit suppression to the single-letter artifacts observed on silent CTC input.
+/// Limit suppression to observed artifacts on digitally silent CTC input.
 fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> bool {
     if !inference.silent_pcm
         || inference.speech_seconds.is_some()
@@ -2177,12 +2209,15 @@ fn is_silence_noise_artifact(inference: &crate::whisper::InferenceResult) -> boo
     {
         return false;
     }
+    let v4_silence = inference.model_id.as_deref() == Some("gigaam-v4")
+        && matches!(inference.text.trim(), "Oe" | "Д.");
     let mut chars = inference.text.chars().filter(|ch| ch.is_alphanumeric());
     // Speech language: known silence artifacts, optionally followed by punctuation.
-    if !matches!(
-        chars.next(),
-        None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
-    ) || chars.next().is_some()
+    if !v4_silence
+        && (!matches!(
+            chars.next(),
+            None | Some('о' | 'О' | 'у' | 'У' | 'м' | 'М' | 't' | 'T')
+        ) || chars.next().is_some())
     {
         return false;
     }
@@ -2216,6 +2251,9 @@ pub(crate) fn dictation_delivery(
     match classify_completion(cancelled, result) {
         Completion::Cancelled => DictationDelivery::Cancelled,
         Completion::Empty(reason) => DictationDelivery::Empty(reason),
+        Completion::Failed(message) if message == CLOUD_ROUTE_REVOKED_ERROR => {
+            DictationDelivery::CloudRouteChanged
+        }
         Completion::Failed(message) => DictationDelivery::Failed(message),
         Completion::Transcribed(inference) if is_silence_noise_artifact(&inference) => {
             DictationDelivery::Empty(telemetry::FailureReason::EmptySilent)
@@ -2254,6 +2292,57 @@ fn llm_should_run(ai: Option<&Value>) -> bool {
         .and_then(Value::as_str)
         .unwrap_or("local")
         == "hybrid"
+}
+
+/// Compare only destination fields. Switching a text-only profile or editing
+/// the UI must not cancel an unrelated voice request.
+fn same_network_route(expected: &Value, current: Option<&Value>) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    fn field<'a>(ai: &'a Value, key: &str) -> Option<&'a str> {
+        ai.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    fn base_url(ai: &Value) -> Option<&str> {
+        field(ai, "base_url").map(|url| url.trim_end_matches('/'))
+    }
+    fn profile(ai: &Value) -> Option<&str> {
+        field(ai, "active_profile_id").or_else(|| field(ai, "profile_id"))
+    }
+    fn model(ai: &Value) -> Option<&str> {
+        match field(ai, "pipeline_mode")? {
+            "cloud" => field(ai, "stt_model").or_else(|| field(ai, "model")),
+            "hybrid" => field(ai, "model"),
+            _ => None,
+        }
+    }
+    matches!(field(expected, "pipeline_mode"), Some("cloud" | "hybrid"))
+        && field(expected, "pipeline_mode") == field(current, "pipeline_mode")
+        && field(expected, "provider") == field(current, "provider")
+        && base_url(expected) == base_url(current)
+        && field(expected, "api_key_ref") == field(current, "api_key_ref")
+        && profile(expected) == profile(current)
+        && model(expected) == model(current)
+}
+
+fn route_is_current(app: &AppHandle, expected: &Value) -> bool {
+    let current = crate::config::Config::load(app).ok();
+    same_network_route(
+        expected,
+        current.as_ref().and_then(|c| ai_processing_config(c).ok()),
+    )
+}
+
+fn cloud_route_is_current(app: &AppHandle, snapshot: Option<&crate::config::Config>) -> bool {
+    snapshot
+        .and_then(|c| ai_processing_config(c).ok())
+        .is_some_and(|ai| {
+            ai.get("pipeline_mode").and_then(Value::as_str) == Some("cloud")
+                && route_is_current(app, ai)
+        })
 }
 
 /// Resolve the configured pipeline for a telemetry outcome.  Unknown or
@@ -2437,11 +2526,29 @@ pub(crate) fn ai_processing_json(status: Option<&crate::ai::step::AiStatus>) -> 
 /// so the paste still happens.
 pub(crate) async fn post_process_transcription(
     app: &AppHandle,
+    config: Option<&crate::config::Config>,
     inference: &crate::whisper::InferenceResult,
     may_run_long: bool,
 ) -> ProcessedTranscription {
+    let app = app.clone();
+    process_with_config(
+        config.cloned(),
+        inference,
+        may_run_long,
+        move |expected| route_is_current(&app, expected),
+        crate::secret_store::load_key,
+    )
+    .await
+}
+
+async fn process_with_config(
+    config: Option<crate::config::Config>,
+    inference: &crate::whisper::InferenceResult,
+    may_run_long: bool,
+    route_current: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    load_key: impl AsyncFnOnce(&str) -> Result<Option<String>, String>,
+) -> ProcessedTranscription {
     let raw_text = inference.text.trim().to_string();
-    let config = crate::config::Config::load(app).ok();
 
     // 1. Local formatting. The Cleanup switch gates automatic edits;
     //    dictionaries and explicit replacements keep their own switches.
@@ -2449,7 +2556,11 @@ pub(crate) async fn post_process_transcription(
     //    The shared formatter classifies intentional empty results after
     //    protecting code and replacement matches. Incidental empty cleanup
     //    falls back to raw text; hallucinations and explicit deletions do not.
-    let (formatted_text, format_counts, format_elapsed) = match &config {
+    let unformatted = || crate::formatter::FormattedText {
+        text: raw_text.clone(),
+        standalone_command: false,
+    };
+    let (formatted, format_counts, format_elapsed) = match &config {
         Some(cfg) => {
             let config = cfg.clone();
             let text = raw_text.clone();
@@ -2458,31 +2569,33 @@ pub(crate) async fn post_process_transcription(
             let started = std::time::Instant::now();
             let (formatted, counts) = tauri::async_runtime::spawn_blocking(move || {
                 let effective = crate::config::with_effective_language(config.as_value());
-                crate::formatter::format_transcription_with_counts(&effective, &text)
+                crate::formatter::format_for_delivery(&effective, &text)
             })
             .await
-            .unwrap_or_else(|_| (raw_text.clone(), Default::default()));
+            .unwrap_or_else(|_| (unformatted(), Default::default()));
             (formatted, counts, started.elapsed())
         }
-        None => (
-            raw_text.clone(),
-            Default::default(),
-            std::time::Duration::ZERO,
-        ),
+        None => (unformatted(), Default::default(), std::time::Duration::ZERO),
     };
 
     // 2. LLM cleanup step — hybrid mode only, see `llm_should_run`.
     let ai_value = config
         .as_ref()
         .and_then(|c| ai_processing_config(c).ok().cloned());
-    let run_llm = llm_should_run(ai_value.as_ref());
-    let (final_text, ai_status, late_answer) = match &ai_value {
+    let system_prompt = ai_value
+        .as_ref()
+        .and_then(|ai| ai.get("system_prompt").and_then(serde_json::Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let formatted_text = formatted.text;
+    let run_llm = !formatted.standalone_command && llm_should_run(ai_value.as_ref());
+    let (final_text, ai_status, late_answer) = match ai_value {
         // Nothing survived the hallucination filter — there is no text to
         // clean up, and sending an empty prompt would only burn a request
         // and invite the model to invent a reply.
         _ if formatted_text.is_empty() => (String::new(), None, None),
-        Some(ai_val) if run_llm => {
-            let mut ai_cfg = crate::ai::step::AiConfig::from_ai_processing(ai_val);
+        Some(ai_val) if run_llm && route_current(&ai_val) => {
+            let mut ai_cfg = crate::ai::step::AiConfig::from_ai_processing(&ai_val);
             ai_cfg.language = speech_language(config.as_ref());
             ai_cfg.audio_duration_seconds = Some(inference.audio_seconds);
             ai_cfg.may_run_long = may_run_long;
@@ -2494,18 +2607,19 @@ pub(crate) async fn post_process_transcription(
             let api_key = if ai_cfg.api_key_ref.is_empty() {
                 None
             } else {
-                crate::secret_store::load_key(&ai_cfg.api_key_ref)
-                    .await
-                    .ok()
-                    .flatten()
+                load_key(&ai_cfg.api_key_ref).await.ok().flatten()
             };
-            let outcome = crate::ai::ai_process_text_with_status(
+            match crate::ai::step::process_automatically(
                 &formatted_text,
                 &ai_cfg,
                 api_key.as_deref(),
+                move || route_current(&ai_val),
             )
-            .await;
-            (outcome.text, Some(outcome.status), outcome.late)
+            .await
+            {
+                Some(outcome) => (outcome.text, Some(outcome.status), outcome.late),
+                None => (formatted_text.clone(), None, None),
+            }
         }
         _ => (formatted_text.clone(), None, None),
     };
@@ -2517,11 +2631,6 @@ pub(crate) async fn post_process_transcription(
         llm_seconds,
     );
     let ai_json = ai_processing_json(ai_status.as_ref());
-    let system_prompt = ai_value
-        .as_ref()
-        .and_then(|ai| ai.get("system_prompt").and_then(serde_json::Value::as_str))
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string);
 
     ProcessedTranscription {
         raw_text,
@@ -2602,10 +2711,13 @@ impl CloudRequestError {
 
 pub(crate) fn build_cloud_stt_request(
     app: &AppHandle,
+    snapshot: Option<&crate::config::Config>,
     audio: &Arc<Vec<f32>>,
-) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
-    let config = crate::config::Config::load(app).map_err(CloudRequestError::technical)?;
-    cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key)
+) -> Result<Option<crate::cloud_stt::CloudSttRequest>, CloudRequestError> {
+    let Some(config) = snapshot.filter(|cfg| cloud_route_is_current(app, Some(cfg))) else {
+        return Ok(None);
+    };
+    cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key).map(Some)
 }
 
 fn cloud_stt_request_from_config(
@@ -2616,6 +2728,9 @@ fn cloud_stt_request_from_config(
     let ai = config
         .get("ai_processing")
         .ok_or_else(|| CloudRequestError::config("missing ai_processing config"))?;
+    if ai.get("pipeline_mode").and_then(Value::as_str) != Some("cloud") {
+        return Err(CloudRequestError::config("cloud STT is not enabled"));
+    }
     let provider = ai
         .get("provider")
         .and_then(serde_json::Value::as_str)
@@ -2743,6 +2858,19 @@ mod cloud_stt_request_tests {
     }
 
     #[test]
+    fn cloud_request_never_reads_a_key_for_a_different_mode() {
+        let audio = Arc::new(Vec::new());
+        for mode in [json!("local"), json!("hybrid"), json!(null)] {
+            let mut config = cloud_config();
+            config["ai_processing"]["pipeline_mode"] = mode;
+            assert!(cloud_stt_request_from_config(&config, &audio, |_| {
+                panic!("unexpected key lookup outside cloud mode")
+            })
+            .is_err());
+        }
+    }
+
+    #[test]
     fn cloud_request_still_requires_a_saved_key() {
         let audio = Arc::new(Vec::new());
         let error =
@@ -2768,6 +2896,48 @@ mod cloud_stt_request_tests {
 mod llm_gate_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn voice_routes_reject_new_destinations_but_ignore_unrelated_preferences() {
+        for mode in ["hybrid", "cloud"] {
+            let ai = json!({"pipeline_mode":mode,"active_profile_id":"one","provider":"compatible",
+                "model":"chat","stt_model":"speech","api_key_ref":"slot",
+                "base_url":"https://speech.example.test/v1"});
+            assert!(!same_network_route(&ai, None));
+            assert!(!same_network_route(&ai, Some(&json!({}))));
+            for key in [
+                "pipeline_mode",
+                "active_profile_id",
+                "provider",
+                "api_key_ref",
+                "base_url",
+                if mode == "cloud" {
+                    "stt_model"
+                } else {
+                    "model"
+                },
+            ] {
+                let mut changed = ai.clone();
+                changed[key] = json!("different");
+                assert!(!same_network_route(&ai, Some(&changed)), "{mode} {key}");
+            }
+            let mut unrelated = ai.clone();
+            unrelated["text_profile_id"] = json!("other");
+            unrelated["base_url"] = json!("https://speech.example.test/v1/");
+            unrelated[if mode == "cloud" {
+                "model"
+            } else {
+                "stt_model"
+            }] = json!("other");
+            assert!(same_network_route(&ai, Some(&unrelated)));
+
+            let legacy = json!({"pipeline_mode":mode,"provider":"openai",
+                "model":"chat","stt_model":"speech","api_key_ref":"slot"});
+            let saved = json!({"pipeline_mode":mode,"provider":"openai","base_url":"",
+                "active_profile_id":"","model":"chat","stt_model":"speech","api_key_ref":"slot"});
+            assert!(same_network_route(&legacy, Some(&saved)));
+        }
+    }
 
     /// A live dictation with `pipeline_mode: "hybrid"` must go to the LLM —
     /// this is exactly the case that broke when the main hotkey carried its own
@@ -2815,6 +2985,259 @@ mod completion_tests {
             speech_seconds: None,
             silent_pcm: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_mode_switch_cannot_redirect_an_in_flight_transcript() {
+        use serde_json::json;
+        let ai = json!({"pipeline_mode":"hybrid","provider":"compatible",
+            "api_key_ref":"slot","model":"test","system_prompt":"test",
+            "base_url":"http://127.0.0.1:1/v1"});
+        let mut local = ai.clone();
+        local["pipeline_mode"] = json!("local");
+        let cfg = |route: &Value| {
+            crate::config::Config::from_json(json!({
+                "language":"ru", "text_formatting":{"voice_punctuation":true}, "ai_processing":route
+            }))
+        };
+        let audio = inference("готово запятая далее");
+        for file in [false, true] {
+            for (start, now) in [(&local, &ai), (&ai, &local)] {
+                let now = now.clone();
+                let result = process_with_config(
+                    Some(cfg(start)),
+                    &audio,
+                    file,
+                    move |expected| same_network_route(expected, Some(&now)),
+                    async |_| panic!("unexpected key lookup after a route change"),
+                )
+                .await;
+                assert_eq!(result.final_text, "Готово, далее.");
+                assert!(result.ai_status.is_none());
+            }
+            let selected = Arc::new(AtomicBool::new(true));
+            let route = selected.clone();
+            let result = process_with_config(
+                Some(cfg(&ai)),
+                &audio,
+                file,
+                move |_| route.load(Ordering::Acquire),
+                async |_| {
+                    selected.store(false, Ordering::Release);
+                    Ok(Some("synthetic-key".into()))
+                },
+            )
+            .await;
+            assert!(!selected.load(Ordering::Acquire));
+            assert_eq!(result.final_text, "Готово, далее.");
+            assert!(result.ai_status.is_none() && result.late_answer.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_hybrid_route_stops_retries_parameter_fallbacks_and_further_parts() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (provider, model, status, body, repeats, max_requests) in [
+            ("compatible", "test", "200 OK", "invalid JSON", 1, 1),
+            (
+                "opencode-go",
+                "minimax-m2.5",
+                "200 OK",
+                "invalid JSON",
+                1,
+                1,
+            ),
+            (
+                "openai",
+                "test",
+                "400 Bad Request",
+                "unsupported temperature",
+                1,
+                1,
+            ),
+            // Up to three chunks can already be in flight on the first response.
+            (
+                "opencode-go",
+                "test",
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"done"}}]}"#,
+                200,
+                3,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let selected = Arc::new(AtomicBool::new(true));
+            let route = selected.clone();
+            let config = crate::config::Config::from_json(serde_json::json!({
+                "language":"en", "text_formatting":{"enabled":false},
+                "ai_processing":{"pipeline_mode":"hybrid","provider":provider,"model":model,
+                    "api_key_ref":"test","system_prompt":"Keep","llm_min_duration_seconds":0,
+                    "llm_output_limit":256, "base_url":format!("http://{}/v1",listener.local_addr().unwrap())}
+            }));
+            let audio = inference(&"A synthetic sentence. ".repeat(repeats));
+            let run = process_with_config(
+                Some(config),
+                &audio,
+                repeats > 1,
+                move |_| route.load(Ordering::Acquire),
+                async |_| Ok(Some("test-key".into())),
+            );
+            let mut requests = 0;
+            let serve = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    assert!(socket.read(&mut request).await.unwrap() > 0);
+                    requests += 1;
+                    assert!(requests <= max_requests, "sent after revocation: {body}");
+                    selected.store(false, Ordering::Release);
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = serve => unreachable!(),
+                result = tokio::time::timeout(std::time::Duration::from_secs(5), run) => result.unwrap(),
+            };
+            assert!(requests > 0);
+            assert_eq!(result.final_text, result.formatted_text);
+            assert!(result.ai_status.is_none() && result.late_answer.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_standalone_spoken_commands_bypass_automatic_llm() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = serde_json::json!({
+            "language":"ru",
+            "text_formatting":{"voice_punctuation":true,"capitalize_sentences":false,"final_punctuation":false},
+            "ai_processing":{"pipeline_mode":"hybrid","provider":"compatible","model":"test",
+                "api_key_ref":"test","system_prompt":"Keep the input","llm_min_duration_seconds":0,
+                "base_url":format!("http://{}/v1",listener.local_addr().unwrap())}
+        });
+        for mode in ["automatic", "none", "no_sentence_breaks"] {
+            cfg["text_formatting"]["punctuation_mode"] = mode.into();
+            let config = crate::config::Config::from_json(cfg.clone());
+            for (input, expected) in [
+                ("Точка.", "."),
+                ("Запятая", ","),
+                ("двоеточие", ":"),
+                ("точка с запятой", ";"),
+                ("точка запятой", ";"),
+                ("дефис", "-"),
+                ("тире", "—"),
+            ] {
+                for file in [false, true] {
+                    let result = process_with_config(
+                        Some(config.clone()),
+                        &inference(input),
+                        file,
+                        |_| true,
+                        async |_| panic!("unexpected key lookup for {input}"),
+                    )
+                    .await;
+                    assert_eq!(result.final_text, expected);
+                    assert!(result.ai_status.is_none() && result.late_answer.is_none());
+                    if !file {
+                        assert!(is_deliverable(&result.final_text));
+                        for trailing_space in [false, true] {
+                            let options = clipboard::DeliveryOptions {
+                                trailing_space,
+                                ..Default::default()
+                            };
+                            let suffix = if trailing_space { " " } else { "" };
+                            assert_eq!(
+                                clipboard::apply_delivery_text(&result.final_text, options),
+                                format!("{expected}{suffix}")
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        for (input, reply) in [
+            ("вывод двоеточие норма точка", "вывод: норма."),
+            ("запятая но завтра дождь", ", но завтра дождь"),
+        ] {
+            let config = crate::config::Config::from_json(cfg.clone());
+            let audio = inference(input);
+            let run = process_with_config(
+                Some(config),
+                &audio,
+                false,
+                |_| true,
+                async |_| Ok(Some("test-key".into())),
+            );
+            let respond = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                assert!(socket.read(&mut request).await.unwrap() > 0);
+                let body =
+                    serde_json::json!({"choices":[{"message":{"content":reply}}]}).to_string();
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(run, respond)
+            })
+            .await
+            .unwrap();
+            let status = result.ai_status.unwrap();
+            assert!(status.used);
+            assert_eq!(status.attempts, 1);
+            assert_eq!(result.final_text, reply.trim_end_matches('.'));
+        }
+        cfg["replacement_rules"] = serde_json::json!([{"find":"знак","replace":";"}]);
+        for dedupe in [false, true] {
+            cfg["text_formatting"]["remove_duplicates"] = dedupe.into();
+            for input in [
+                "знак",
+                "точка зрения",
+                "запятая запятая",
+                "точка запятая",
+                "эээ точка",
+                "«точка»",
+            ] {
+                let config = crate::config::Config::from_json(cfg.clone());
+                let result = process_with_config(
+                    Some(config),
+                    &inference(input),
+                    false,
+                    |_| true,
+                    async |_| Ok(None),
+                )
+                .await;
+                assert_eq!(
+                    result.ai_status.unwrap().skipped_reason,
+                    "missing_api_key",
+                    "{input}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn revoked_cloud_route_is_distinct_from_user_cancellation() {
+        assert!(matches!(
+            dictation_delivery(
+                false,
+                true,
+                false,
+                Err(CLOUD_ROUTE_REVOKED_ERROR.to_string())
+            ),
+            DictationDelivery::CloudRouteChanged
+        ));
+        assert!(matches!(
+            dictation_delivery(
+                false,
+                true,
+                true,
+                Err(CLOUD_ROUTE_REVOKED_ERROR.to_string())
+            ),
+            DictationDelivery::Cancelled
+        ));
     }
 
     /// The dispatcher's first promise: a cancelled session is not inserted. This
@@ -2901,7 +3324,7 @@ mod completion_tests {
             result.silent_pcm = crate::whisper::silent_pcm(&[0.0; 128]);
             result
         };
-        for noise in ["о", "О.", "у", "м", "t", "..."] {
+        for noise in ["о", "О.", "у", "м", "t", "...", "Oe", "Д."] {
             let delivery = dictation_delivery(false, true, false, Ok(ctc(noise)));
             // Without the Sherpa catalogue this ID can name a local Whisper file.
             if cfg!(sotto_sherpa) {
@@ -2916,13 +3339,13 @@ mod completion_tests {
                 assert!(matches!(delivery, DictationDelivery::Ready(_)), "{noise:?}");
             }
         }
-        for text in ["A", "ок"] {
+        for text in ["A", "ок", "Далее", "Oen"] {
             assert!(matches!(
                 dictation_delivery(false, true, false, Ok(ctc(text))),
                 DictationDelivery::Ready(_)
             ));
         }
-        let mut quiet = ctc("о");
+        let mut quiet = ctc("Д.");
         quiet.silent_pcm = crate::whisper::silent_pcm(&[0.0, 0.0001, -0.0001]);
         assert!(matches!(
             dictation_delivery(false, true, false, Ok(quiet)),

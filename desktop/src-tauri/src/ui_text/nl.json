@@ -63,6 +63,7 @@
   "Завершите текущую запись.": "Maak eerst de huidige opname af.",
   "Движок не ответил. Попробуйте ещё раз.": "De transcriptie-engine reageerde niet. Probeer het opnieuw.",
   "Транскрипция отменена.": "Transcriptie geannuleerd.",
+  "Облачная отправка остановлена: настройки распознавания изменились во время записи.": "Upload naar de cloud gestopt: de herkenningsinstellingen zijn tijdens de opname gewijzigd.",
   "Портативная версия: скачайте новый ZIP и замените файлы приложения, сохранив папку data.": "Draagbare versie: download het nieuwe ZIP-bestand en vervang de appbestanden. Behoud de map data.",
   "В режиме разработки обновления недоступны": "Updates zijn niet beschikbaar in de ontwikkelmodus",
   "обновление больше недоступно": "de update is niet meer beschikbaar",

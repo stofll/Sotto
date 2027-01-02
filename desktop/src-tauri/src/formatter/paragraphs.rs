@@ -35,6 +35,7 @@ pub(crate) fn is_sentence_abbreviation(before_period: &str, after_period: &str) 
     }
 
     match word.to_lowercase().as_str() {
+        "доб" => next.starts_with(|ch: char| ch.is_ascii_digit()),
         "рис" => {
             let mut words = previous_words();
             next.starts_with(|ch: char| ch.is_ascii_digit())
