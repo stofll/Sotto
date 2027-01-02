@@ -755,7 +755,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Przy każdym pokazaniu i ukryciu nakładki zapisuje w dzienniku style i listę okien. Służy wyłącznie do diagnozowania migającej ramki systemowej. Dziennik zawiera tytuły otwartych okien.",
   "Расшифровать аудиофайл": "Transkrybuj plik audio",
   "поддерживается drag-and-drop": "możesz przeciągnąć plik",
-  "Файл распознаётся локальной моделью": "Plik jest przetwarzany przez model lokalny",
   "Выбрать файл": "Wybierz plik",
   "Это не аудиофайл. Поддерживаются {p0}.": "To nie jest plik audio. Obsługiwane formaty: {p0}.",
   "Читаю файл…": "Odczytywanie pliku…",

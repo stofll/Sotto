@@ -777,7 +777,7 @@ export function AiPage({ config, apiKeys, onConfigChanged, onNavigate }: Props) 
                 {fileStage === null ? t("Расшифровать аудиофайл") : (fileStage === "decoding" ? t("Читаю файл…") : t("Распознаю аудио…"))}
                 {fileStage === null && <span className="audio-drop__note">{t("поддерживается drag-and-drop")}</span>}
               </strong>
-              <span className="audio-drop__formats">{fileStage === null ? AUDIO_EXTENSIONS.join(", ") : t("Файл распознаётся локальной моделью")}</span>
+              <span className="audio-drop__formats">{AUDIO_EXTENSIONS.join(", ")}</span>
             </div>
             <div className="audio-drop__actions">
               {fileStage !== null

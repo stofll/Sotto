@@ -755,7 +755,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Při každém zobrazení a skrytí překryvu zapisuje do protokolu styly a seznam oken. Slouží pouze k diagnostice blikajícího systémového rámečku. Do protokolu se zapisují názvy otevřených oken.",
   "Расшифровать аудиофайл": "Přepsat zvukový soubor",
   "поддерживается drag-and-drop": "soubor lze přetáhnout",
-  "Файл распознаётся локальной моделью": "Soubor zpracovává místní model",
   "Выбрать файл": "Vybrat soubor",
   "Это не аудиофайл. Поддерживаются {p0}.": "Toto není zvukový soubor. Podporované formáty: {p0}.",
   "Читаю файл…": "Načítání souboru…",

@@ -753,7 +753,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Consigne les styles et la liste des fenêtres à chaque affichage ou masquage de la fenêtre flottante. Utile uniquement pour diagnostiquer un cadre système qui clignote. Les titres des fenêtres ouvertes figurent dans les journaux.",
   "Расшифровать аудиофайл": "Transcrire un fichier audio",
   "поддерживается drag-and-drop": "prise en charge par glisser-déposer",
-  "Файл распознаётся локальной моделью": "Le fichier est transcrit par le modèle local",
   "Выбрать файл": "Choisir un fichier",
   "Это не аудиофайл. Поддерживаются {p0}.": "Ce fichier n’est pas un fichier audio. Formats pris en charge : {p0}.",
   "Читаю файл…": "Lecture du fichier…",

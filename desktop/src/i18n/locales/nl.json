@@ -753,7 +753,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Legt vensterstijlen en de vensterlijst vast telkens wanneer de overlay verschijnt of verdwijnt. Alleen nodig om een knipperend systeemkader te onderzoeken. De titels van geopende vensters komen in het logboek.",
   "Расшифровать аудиофайл": "Audiobestand transcriberen",
   "поддерживается drag-and-drop": "Slepen en neerzetten wordt ondersteund",
-  "Файл распознаётся локальной моделью": "Het bestand wordt getranscribeerd door het lokale model",
   "Выбрать файл": "Bestand kiezen",
   "Это не аудиофайл. Поддерживаются {p0}.": "Dat is geen audiobestand. Ondersteund: {p0}.",
   "Читаю файл…": "Bestand wordt gelezen…",

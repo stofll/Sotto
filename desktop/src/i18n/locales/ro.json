@@ -755,7 +755,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Scrie în jurnal stilurile și lista ferestrelor la fiecare afișare și ascundere a suprapunerii. Folosește această opțiune doar pentru a investiga pâlpâirea cadrului de sistem. Jurnalul va include titlurile ferestrelor deschise.",
   "Расшифровать аудиофайл": "Transcrie un fișier audio",
   "поддерживается drag-and-drop": "Poți trage și plasa fișierul aici",
-  "Файл распознаётся локальной моделью": "Fișierul este transcris de modelul local",
   "Выбрать файл": "Alege un fișier",
   "Это не аудиофайл. Поддерживаются {p0}.": "Acesta nu este un fișier audio. Formate acceptate: {p0}.",
   "Читаю файл…": "Se citește fișierul…",

@@ -1164,7 +1164,9 @@ pub(crate) fn abandon_dictation(
 ) {
     crate::state::set_app_fsm(&state.app_fsm, AppFsm::Idle);
     on_recording_stopped(app, session_id, None);
-    let config = crate::config::Config::load(app).ok();
+    let config = state
+        .session_config(session_id)
+        .or_else(|| crate::config::Config::load(app).ok());
     app.state::<telemetry::Telemetry>()
         .record_failed_with_context(
             telemetry::Source::Microphone,
@@ -1231,12 +1233,12 @@ pub(crate) fn build_dictation_command(
     // A cloud-configured user has no local model loaded, so sending
     // `Transcribe` would fail with «модель не загружена» for a reason that
     // has nothing to do with their setup.
-    let request = build_cloud_stt_request(app, &audio);
+    let request = build_cloud_stt_request(app, config, &audio);
     if cancel_flag.load(Ordering::Acquire) {
         speech_timing.resolve();
         return Ok(None);
     }
-    let request = request.map_err(|error| {
+    let Some(request) = request.map_err(|error| {
         log::error!(
             "session {session_id}: cloud STT setup failed: {}",
             error.message
@@ -1250,7 +1252,11 @@ pub(crate) fn build_dictation_command(
                 telemetry_pre_engine_failure_context(config, telemetry::Source::Microphone),
             );
         error.message
-    })?;
+    })?
+    else {
+        speech_timing.resolve();
+        return Ok(None);
+    };
     Ok(Some(crate::whisper::EngineCommand::TranscribeCloud {
         session_id,
         audio,
@@ -2256,6 +2262,57 @@ fn llm_should_run(ai: Option<&Value>) -> bool {
         == "hybrid"
 }
 
+/// Compare only destination fields. Switching a text-only profile or editing
+/// the UI must not cancel an unrelated voice request.
+fn same_network_route(expected: &Value, current: Option<&Value>) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    fn field<'a>(ai: &'a Value, key: &str) -> Option<&'a str> {
+        ai.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    fn base_url(ai: &Value) -> Option<&str> {
+        field(ai, "base_url").map(|url| url.trim_end_matches('/'))
+    }
+    fn profile(ai: &Value) -> Option<&str> {
+        field(ai, "active_profile_id").or_else(|| field(ai, "profile_id"))
+    }
+    fn model(ai: &Value) -> Option<&str> {
+        match field(ai, "pipeline_mode")? {
+            "cloud" => field(ai, "stt_model").or_else(|| field(ai, "model")),
+            "hybrid" => field(ai, "model"),
+            _ => None,
+        }
+    }
+    matches!(field(expected, "pipeline_mode"), Some("cloud" | "hybrid"))
+        && field(expected, "pipeline_mode") == field(current, "pipeline_mode")
+        && field(expected, "provider") == field(current, "provider")
+        && base_url(expected) == base_url(current)
+        && field(expected, "api_key_ref") == field(current, "api_key_ref")
+        && profile(expected) == profile(current)
+        && model(expected) == model(current)
+}
+
+fn route_is_current(app: &AppHandle, expected: &Value) -> bool {
+    let current = crate::config::Config::load(app).ok();
+    same_network_route(
+        expected,
+        current.as_ref().and_then(|c| ai_processing_config(c).ok()),
+    )
+}
+
+fn cloud_route_is_current(app: &AppHandle, snapshot: Option<&crate::config::Config>) -> bool {
+    snapshot
+        .and_then(|c| ai_processing_config(c).ok())
+        .is_some_and(|ai| {
+            ai.get("pipeline_mode").and_then(Value::as_str) == Some("cloud")
+                && route_is_current(app, ai)
+        })
+}
+
 /// Resolve the configured pipeline for a telemetry outcome.  Unknown or
 /// malformed values are reported as `local` here, matching the safe runtime
 /// default used by the recording path.
@@ -2437,14 +2494,16 @@ pub(crate) fn ai_processing_json(status: Option<&crate::ai::step::AiStatus>) -> 
 /// so the paste still happens.
 pub(crate) async fn post_process_transcription(
     app: &AppHandle,
+    config: Option<&crate::config::Config>,
     inference: &crate::whisper::InferenceResult,
     may_run_long: bool,
 ) -> ProcessedTranscription {
-    let config = crate::config::Config::load(app).ok();
+    let app = app.clone();
     process_with_config(
-        config,
+        config.cloned(),
         inference,
         may_run_long,
+        move |expected| route_is_current(&app, expected),
         crate::secret_store::load_key,
     )
     .await
@@ -2454,6 +2513,7 @@ async fn process_with_config(
     config: Option<crate::config::Config>,
     inference: &crate::whisper::InferenceResult,
     may_run_long: bool,
+    route_current: impl Fn(&Value) -> bool + Send + Sync + 'static,
     load_key: impl AsyncFnOnce(&str) -> Result<Option<String>, String>,
 ) -> ProcessedTranscription {
     let raw_text = inference.text.trim().to_string();
@@ -2497,13 +2557,13 @@ async fn process_with_config(
         .map(str::to_string);
     let formatted_text = formatted.text;
     let run_llm = !formatted.standalone_command && llm_should_run(ai_value.as_ref());
-    let (final_text, ai_status, late_answer) = match &ai_value {
+    let (final_text, ai_status, late_answer) = match ai_value {
         // Nothing survived the hallucination filter — there is no text to
         // clean up, and sending an empty prompt would only burn a request
         // and invite the model to invent a reply.
         _ if formatted_text.is_empty() => (String::new(), None, None),
-        Some(ai_val) if run_llm => {
-            let mut ai_cfg = crate::ai::step::AiConfig::from_ai_processing(ai_val);
+        Some(ai_val) if run_llm && route_current(&ai_val) => {
+            let mut ai_cfg = crate::ai::step::AiConfig::from_ai_processing(&ai_val);
             ai_cfg.language = speech_language(config.as_ref());
             ai_cfg.audio_duration_seconds = Some(inference.audio_seconds);
             ai_cfg.may_run_long = may_run_long;
@@ -2517,13 +2577,17 @@ async fn process_with_config(
             } else {
                 load_key(&ai_cfg.api_key_ref).await.ok().flatten()
             };
-            let outcome = crate::ai::ai_process_text_with_status(
+            match crate::ai::step::process_automatically(
                 &formatted_text,
                 &ai_cfg,
                 api_key.as_deref(),
+                move || route_current(&ai_val),
             )
-            .await;
-            (outcome.text, Some(outcome.status), outcome.late)
+            .await
+            {
+                Some(outcome) => (outcome.text, Some(outcome.status), outcome.late),
+                None => (formatted_text.clone(), None, None),
+            }
         }
         _ => (formatted_text.clone(), None, None),
     };
@@ -2615,10 +2679,13 @@ impl CloudRequestError {
 
 pub(crate) fn build_cloud_stt_request(
     app: &AppHandle,
+    snapshot: Option<&crate::config::Config>,
     audio: &Arc<Vec<f32>>,
-) -> Result<crate::cloud_stt::CloudSttRequest, CloudRequestError> {
-    let config = crate::config::Config::load(app).map_err(CloudRequestError::technical)?;
-    cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key)
+) -> Result<Option<crate::cloud_stt::CloudSttRequest>, CloudRequestError> {
+    let Some(config) = snapshot.filter(|cfg| cloud_route_is_current(app, Some(cfg))) else {
+        return Ok(None);
+    };
+    cloud_stt_request_from_config(config.as_value(), audio, crate::secret_store::get_key).map(Some)
 }
 
 fn cloud_stt_request_from_config(
@@ -2629,6 +2696,9 @@ fn cloud_stt_request_from_config(
     let ai = config
         .get("ai_processing")
         .ok_or_else(|| CloudRequestError::config("missing ai_processing config"))?;
+    if ai.get("pipeline_mode").and_then(Value::as_str) != Some("cloud") {
+        return Err(CloudRequestError::config("cloud STT is not enabled"));
+    }
     let provider = ai
         .get("provider")
         .and_then(serde_json::Value::as_str)
@@ -2756,6 +2826,19 @@ mod cloud_stt_request_tests {
     }
 
     #[test]
+    fn cloud_request_never_reads_a_key_for_a_different_mode() {
+        let audio = Arc::new(Vec::new());
+        for mode in [json!("local"), json!("hybrid"), json!(null)] {
+            let mut config = cloud_config();
+            config["ai_processing"]["pipeline_mode"] = mode;
+            assert!(cloud_stt_request_from_config(&config, &audio, |_| {
+                panic!("unexpected key lookup outside cloud mode")
+            })
+            .is_err());
+        }
+    }
+
+    #[test]
     fn cloud_request_still_requires_a_saved_key() {
         let audio = Arc::new(Vec::new());
         let error =
@@ -2781,6 +2864,48 @@ mod cloud_stt_request_tests {
 mod llm_gate_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn voice_routes_reject_new_destinations_but_ignore_unrelated_preferences() {
+        for mode in ["hybrid", "cloud"] {
+            let ai = json!({"pipeline_mode":mode,"active_profile_id":"one","provider":"compatible",
+                "model":"chat","stt_model":"speech","api_key_ref":"slot",
+                "base_url":"https://speech.example.test/v1"});
+            assert!(!same_network_route(&ai, None));
+            assert!(!same_network_route(&ai, Some(&json!({}))));
+            for key in [
+                "pipeline_mode",
+                "active_profile_id",
+                "provider",
+                "api_key_ref",
+                "base_url",
+                if mode == "cloud" {
+                    "stt_model"
+                } else {
+                    "model"
+                },
+            ] {
+                let mut changed = ai.clone();
+                changed[key] = json!("different");
+                assert!(!same_network_route(&ai, Some(&changed)), "{mode} {key}");
+            }
+            let mut unrelated = ai.clone();
+            unrelated["text_profile_id"] = json!("other");
+            unrelated["base_url"] = json!("https://speech.example.test/v1/");
+            unrelated[if mode == "cloud" {
+                "model"
+            } else {
+                "stt_model"
+            }] = json!("other");
+            assert!(same_network_route(&ai, Some(&unrelated)));
+
+            let legacy = json!({"pipeline_mode":mode,"provider":"openai",
+                "model":"chat","stt_model":"speech","api_key_ref":"slot"});
+            let saved = json!({"pipeline_mode":mode,"provider":"openai","base_url":"",
+                "active_profile_id":"","model":"chat","stt_model":"speech","api_key_ref":"slot"});
+            assert!(same_network_route(&legacy, Some(&saved)));
+        }
+    }
 
     /// A live dictation with `pipeline_mode: "hybrid"` must go to the LLM —
     /// this is exactly the case that broke when the main hotkey carried its own
@@ -2831,6 +2956,124 @@ mod completion_tests {
     }
 
     #[tokio::test]
+    async fn a_mode_switch_cannot_redirect_an_in_flight_transcript() {
+        use serde_json::json;
+        let ai = json!({"pipeline_mode":"hybrid","provider":"compatible",
+            "api_key_ref":"slot","model":"test","system_prompt":"test",
+            "base_url":"http://127.0.0.1:1/v1"});
+        let mut local = ai.clone();
+        local["pipeline_mode"] = json!("local");
+        let cfg = |route: &Value| {
+            crate::config::Config::from_json(json!({
+                "language":"ru", "text_formatting":{"voice_punctuation":true}, "ai_processing":route
+            }))
+        };
+        let audio = inference("готово запятая далее");
+        for file in [false, true] {
+            for (start, now) in [(&local, &ai), (&ai, &local)] {
+                let now = now.clone();
+                let result = process_with_config(
+                    Some(cfg(start)),
+                    &audio,
+                    file,
+                    move |expected| same_network_route(expected, Some(&now)),
+                    async |_| panic!("unexpected key lookup after a route change"),
+                )
+                .await;
+                assert_eq!(result.final_text, "Готово, далее.");
+                assert!(result.ai_status.is_none());
+            }
+            let selected = Arc::new(AtomicBool::new(true));
+            let route = selected.clone();
+            let result = process_with_config(
+                Some(cfg(&ai)),
+                &audio,
+                file,
+                move |_| route.load(Ordering::Acquire),
+                async |_| {
+                    selected.store(false, Ordering::Release);
+                    Ok(Some("synthetic-key".into()))
+                },
+            )
+            .await;
+            assert!(!selected.load(Ordering::Acquire));
+            assert_eq!(result.final_text, "Готово, далее.");
+            assert!(result.ai_status.is_none() && result.late_answer.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_hybrid_route_stops_retries_parameter_fallbacks_and_further_parts() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (provider, model, status, body, repeats, max_requests) in [
+            ("compatible", "test", "200 OK", "invalid JSON", 1, 1),
+            (
+                "opencode-go",
+                "minimax-m2.5",
+                "200 OK",
+                "invalid JSON",
+                1,
+                1,
+            ),
+            (
+                "openai",
+                "test",
+                "400 Bad Request",
+                "unsupported temperature",
+                1,
+                1,
+            ),
+            // Up to three chunks can already be in flight on the first response.
+            (
+                "opencode-go",
+                "test",
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"done"}}]}"#,
+                200,
+                3,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let selected = Arc::new(AtomicBool::new(true));
+            let route = selected.clone();
+            let config = crate::config::Config::from_json(serde_json::json!({
+                "language":"en", "text_formatting":{"enabled":false},
+                "ai_processing":{"pipeline_mode":"hybrid","provider":provider,"model":model,
+                    "api_key_ref":"test","system_prompt":"Keep","llm_min_duration_seconds":0,
+                    "llm_output_limit":256, "base_url":format!("http://{}/v1",listener.local_addr().unwrap())}
+            }));
+            let audio = inference(&"A synthetic sentence. ".repeat(repeats));
+            let run = process_with_config(
+                Some(config),
+                &audio,
+                repeats > 1,
+                move |_| route.load(Ordering::Acquire),
+                async |_| Ok(Some("test-key".into())),
+            );
+            let mut requests = 0;
+            let serve = async {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    assert!(socket.read(&mut request).await.unwrap() > 0);
+                    requests += 1;
+                    assert!(requests <= max_requests, "sent after revocation: {body}");
+                    selected.store(false, Ordering::Release);
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            };
+            let result = tokio::select! {
+                _ = serve => unreachable!(),
+                result = tokio::time::timeout(std::time::Duration::from_secs(5), run) => result.unwrap(),
+            };
+            assert!(requests > 0);
+            assert_eq!(result.final_text, result.formatted_text);
+            assert!(result.ai_status.is_none() && result.late_answer.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn only_standalone_spoken_commands_bypass_automatic_llm() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2858,6 +3101,7 @@ mod completion_tests {
                         Some(config.clone()),
                         &inference(input),
                         file,
+                        |_| true,
                         async |_| panic!("unexpected key lookup for {input}"),
                     )
                     .await;
@@ -2887,9 +3131,13 @@ mod completion_tests {
         ] {
             let config = crate::config::Config::from_json(cfg.clone());
             let audio = inference(input);
-            let run = process_with_config(Some(config), &audio, false, async |_| {
-                Ok(Some("test-key".into()))
-            });
+            let run = process_with_config(
+                Some(config),
+                &audio,
+                false,
+                |_| true,
+                async |_| Ok(Some("test-key".into())),
+            );
             let respond = async {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
@@ -2921,9 +3169,14 @@ mod completion_tests {
                 "«точка»",
             ] {
                 let config = crate::config::Config::from_json(cfg.clone());
-                let result =
-                    process_with_config(Some(config), &inference(input), false, async |_| Ok(None))
-                        .await;
+                let result = process_with_config(
+                    Some(config),
+                    &inference(input),
+                    false,
+                    |_| true,
+                    async |_| Ok(None),
+                )
+                .await;
                 assert_eq!(
                     result.ai_status.unwrap().skipped_reason,
                     "missing_api_key",

@@ -751,7 +751,6 @@
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Gösterge her açıldığında ve kapandığında pencere stillerini ve listesini günlüğe kaydeder. Yalnızca yanıp sönen sistem çerçevesini incelemek içindir. Açık pencerelerin başlıkları günlüklere girer.",
   "Расшифровать аудиофайл": "Ses dosyasını yazıya dök",
   "поддерживается drag-and-drop": "sürükleyip bırakabilirsiniz",
-  "Файл распознаётся локальной моделью": "Dosyayı yerel model yazıya döker",
   "Выбрать файл": "Bir dosya seçin",
   "Это не аудиофайл. Поддерживаются {p0}.": "Bu bir ses dosyası değil. Desteklenen biçimler: {p0}.",
   "Читаю файл…": "Dosya okunuyor…",

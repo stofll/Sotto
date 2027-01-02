@@ -622,6 +622,9 @@ async fn transcribe_file_inner(
     let session_id = state.next_session_id();
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let session_guard = state.claim_file_session(session_id, Arc::clone(&cancel_flag));
+    if let Some(config) = config {
+        state.pin_session_config(session_id, config);
+    }
     let _ = app.emit(
         "file-transcription-started",
         serde_json::json!({ "session_id": session_id, "stage": "decoding" }),
@@ -678,8 +681,9 @@ async fn transcribe_file_inner(
         // command is about to take ownership of. The API key comes from the
         // system credential store, which may block.
         let (request_app, request_audio) = (app.clone(), Arc::clone(&audio));
+        let snapshot = config.cloned();
         let request = tokio::task::spawn_blocking(move || {
-            crate::build_cloud_stt_request(&request_app, &request_audio)
+            crate::build_cloud_stt_request(&request_app, snapshot.as_ref(), &request_audio)
         })
         .await
         .map_err(|error| {
@@ -695,7 +699,8 @@ async fn transcribe_file_inner(
                 error.reason,
                 error.message,
             )
-        })?;
+        })?
+        .ok_or_else(|| file_cancelled(crate::telemetry::FailureStage::Queue))?;
         crate::whisper::EngineCommand::TranscribeCloud {
             session_id,
             audio,
@@ -740,13 +745,6 @@ async fn transcribe_file_inner(
         )
     })?;
     let inference = file_inference_result(inference, state.is_cancelled(session_id))?;
-    if inference.text.trim().is_empty() {
-        return Err(FileFailure::new(
-            crate::telemetry::FailureStage::Stt,
-            crate::telemetry::FailureReason::empty(&inference),
-            crate::ui_text::t("В файле не распознана речь."),
-        ));
-    }
 
     // The engine is genuinely free from here on — what remains is local
     // formatting and, in hybrid mode, an LLM round-trip that can take the
@@ -754,7 +752,7 @@ async fn transcribe_file_inner(
     // user's dictation for no reason at all.
     drop(engine_claim);
     let processed = await_file_processing(
-        crate::post_process_transcription(app, &inference, true),
+        crate::post_process_transcription(app, config, &inference, true),
         state.wait_cancelled(session_id),
     )
     .await
@@ -787,7 +785,15 @@ fn file_inference_result(
     if cancelled {
         return Err(file_cancelled(crate::telemetry::FailureStage::Stt));
     }
-    result.map_err(FileFailure::from)
+    let inference = result.map_err(FileFailure::from)?;
+    if inference.text.trim().is_empty() {
+        return Err(FileFailure::new(
+            crate::telemetry::FailureStage::Stt,
+            crate::telemetry::FailureReason::empty(&inference),
+            crate::ui_text::t("В файле не распознана речь."),
+        ));
+    }
+    Ok(inference)
 }
 
 async fn await_file_processing<T>(
@@ -821,11 +827,8 @@ pub(crate) async fn cancel_audio_file(
 mod tests {
     use super::*;
 
-    /// A finished file stays in the file panel: the outcome that
-    /// `record_file_run` reports is not a paste and not a dictation.
-    #[test]
-    fn a_finished_file_is_not_pasted() {
-        let inference = crate::whisper::InferenceResult {
+    fn file_sample() -> crate::whisper::InferenceResult {
+        crate::whisper::InferenceResult {
             session_id: 7,
             text: "готовый текст".to_string(),
             language: Some("ru".to_string()),
@@ -836,7 +839,14 @@ mod tests {
             audio_seconds: 4.0,
             speech_seconds: None,
             silent_pcm: false,
-        };
+        }
+    }
+
+    /// A finished file stays in the file panel: the outcome that
+    /// `record_file_run` reports is not a paste and not a dictation.
+    #[test]
+    fn a_finished_file_is_not_pasted() {
+        let inference = file_sample();
         let config = crate::config::Config::from_json(serde_json::json!({"device":"gpu"}));
         let outcome = file_transcription_outcome(
             "local",

@@ -26,7 +26,7 @@ use super::long_text;
 use super::model_params::{OutputLimit, ReasoningMode};
 use super::providers::{
     answer_tokens, AnthropicProvider, GeminiProvider, OpenAIProvider, OpenCodeGoProvider, Provider,
-    ProviderError, ProviderErrorType, CHARS_PER_TOKEN,
+    ProviderError, ProviderErrorType, RouteCheck, CHARS_PER_TOKEN,
 };
 #[cfg(test)]
 use super::providers::{CompletionFuture, ProviderInfo};
@@ -346,6 +346,40 @@ pub async fn ai_process_text_with_status(
     config: &AiConfig,
     api_key: Option<&str>,
 ) -> CallOutcome {
+    process_with_route(text, config, api_key, None).await
+}
+
+/// A revoked automatic job uses the entire local result. Drop the remaining
+/// parts and pending requests even if another chunk is still waiting for a reply.
+pub(crate) async fn process_automatically(
+    text: &str,
+    config: &AiConfig,
+    api_key: Option<&str>,
+    route_current: impl Fn() -> bool + Send + Sync + 'static,
+) -> Option<CallOutcome> {
+    let (revoked, mut changes) = tokio::sync::watch::channel(false);
+    let signal = revoked.clone();
+    let allowed = Arc::new(move || {
+        if !route_current() {
+            signal.send_replace(true);
+        }
+        // A parallel chunk may have revoked the same job while we checked.
+        !*signal.borrow()
+    });
+    tokio::select! {
+        biased;
+        _ = changes.changed() => None,
+        outcome = process_with_route(text, config, api_key, Some(allowed)) =>
+            (!*revoked.borrow()).then_some(outcome),
+    }
+}
+
+async fn process_with_route(
+    text: &str,
+    config: &AiConfig,
+    api_key: Option<&str>,
+    route: Option<RouteCheck>,
+) -> CallOutcome {
     let status = AiStatus {
         telemetry_service: Some(match config.provider.as_str() {
             // The Gemini adapter ignores `base_url` and always calls the one
@@ -424,6 +458,7 @@ pub async fn ai_process_text_with_status(
             config,
             api_key,
             attempt_budget(config, longest),
+            route,
         ));
         return process_in_parts(&parts, config, provider, &rendered_system, status).await;
     }
@@ -431,7 +466,8 @@ pub async fn ai_process_text_with_status(
 
     let budget = attempt_budget(config, text);
     let http_timeout = config.late_answer.request_timeout(budget);
-    let provider: Arc<dyn Provider> = Arc::from(build_provider(config, api_key, http_timeout));
+    let provider: Arc<dyn Provider> =
+        Arc::from(build_provider(config, api_key, http_timeout, route));
     finish_with_provider(
         text,
         config,
@@ -986,31 +1022,39 @@ fn max_request_chars(config: &AiConfig) -> usize {
     usize::try_from(tokens).unwrap_or(usize::MAX) * CHARS_PER_TOKEN
 }
 
-fn build_provider(config: &AiConfig, api_key: &str, timeout: Duration) -> Box<dyn Provider> {
+fn build_provider(
+    config: &AiConfig,
+    api_key: &str,
+    timeout: Duration,
+    route: Option<RouteCheck>,
+) -> Box<dyn Provider> {
     let base_url = config.base_url.as_deref().map(str::to_string);
     let (key, model) = (api_key.to_string(), config.model.clone());
     let (reasoning, limit) = (config.reasoning, config.output_limit);
     match config.provider.as_str() {
-        "openai" => Box::new(
-            OpenAIProvider::new(key, model, base_url, Some(timeout), None)
-                .for_openai_api()
-                .with_options(reasoning, limit),
-        ),
-        "compatible" => Box::new(
-            OpenAIProvider::new(key, model, base_url, Some(timeout), None)
-                .with_options(reasoning, limit),
-        ),
-        "opencode-go" => Box::new(
-            OpenCodeGoProvider::new(key, model, base_url, Some(timeout))
-                .with_options(reasoning, limit),
-        ),
-        "gemini" => {
-            Box::new(GeminiProvider::new(key, model, Some(timeout)).with_options(reasoning, limit))
+        "openai" | "compatible" => {
+            let mut provider = OpenAIProvider::new(key, model, base_url, Some(timeout), None);
+            if config.provider == "openai" {
+                provider = provider.for_openai_api();
+            }
+            provider.route = route;
+            Box::new(provider.with_options(reasoning, limit))
         }
-        _ => Box::new(
-            AnthropicProvider::new(key, model, base_url, Some(timeout), None)
-                .with_options(reasoning, limit),
-        ),
+        "opencode-go" => {
+            let mut provider = OpenCodeGoProvider::new(key, model, base_url, Some(timeout));
+            provider.route = route;
+            Box::new(provider.with_options(reasoning, limit))
+        }
+        "gemini" => {
+            let mut provider = GeminiProvider::new(key, model, Some(timeout));
+            provider.route = route;
+            Box::new(provider.with_options(reasoning, limit))
+        }
+        _ => {
+            let mut provider = AnthropicProvider::new(key, model, base_url, Some(timeout), None);
+            provider.route = route;
+            Box::new(provider.with_options(reasoning, limit))
+        }
     }
 }
 
@@ -1807,7 +1851,7 @@ mod tests {
             ("something-unknown", "anthropic"), // fallback arm
         ] {
             cfg.provider = provider.to_string();
-            let built = build_provider(&cfg, "sk-test", Duration::from_secs(12));
+            let built = build_provider(&cfg, "sk-test", Duration::from_secs(12), None);
             assert_eq!(built.name(), expected_name, "provider {provider}");
         }
     }

@@ -812,6 +812,16 @@ impl Engine {
         let audio_seconds = samples as f64 / 16000.0;
         let silent_pcm = silent_pcm(&request.audio);
         let model_id = Some(request.model.clone());
+        // The credential lookup and the engine queue both outlive settings
+        // changes. Recheck immediately before the first upload.
+        let state = self.app.state::<crate::state::AppState>();
+        if !job.cancelled()
+            && !crate::cloud_route_is_current(&self.app, state.session_config(session_id).as_ref())
+        {
+            state.request_cancel(session_id);
+            job.cancel_flag
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         let outcome = if job.cancelled() {
             Err("cloud transcribe cancelled before request".to_string())
         } else {

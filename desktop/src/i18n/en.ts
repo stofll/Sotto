@@ -800,7 +800,6 @@ export const en: Record<string, string | string[]> = {
   "Писать в лог стили и список окон на каждом показе и скрытии оверлея. Нужно только для разбора мигающей системной рамки; в логи попадают заголовки открытых окон.": "Log window styles and the window list on every overlay show and hide. Only needed when investigating the flashing system frame; the titles of open windows end up in the logs.",
   "Расшифровать аудиофайл": "Transcribe an audio file",
   "поддерживается drag-and-drop": "drag-and-drop supported",
-  "Файл распознаётся локальной моделью": "The file is being transcribed by the local model",
   "Выбрать файл": "Pick a file",
   "Это не аудиофайл. Поддерживаются {p0}.": "That is not an audio file. Supported: {p0}.",
   "Читаю файл…": "Reading the file…",

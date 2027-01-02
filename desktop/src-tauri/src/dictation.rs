@@ -27,6 +27,13 @@ pub fn finish(state: &AppState, session_id: u64) {
     state.finish_session(session_id);
 }
 
+/// Snapshot the original reporting context before releasing the session.
+pub(crate) fn finish_with_config(state: &AppState, session_id: u64) -> Option<Config> {
+    let config = state.session_config(session_id);
+    finish(state, session_id);
+    config
+}
+
 fn failed(app: &AppHandle, state: &AppState, session_id: u64, message: &str) {
     report_failure(app, state, session_id, message, false)
 }
@@ -52,7 +59,7 @@ fn cancelled(app: &AppHandle, state: &AppState, session_id: u64) {
     state.recorder.detach_live_tap();
     crate::output_volume::restore();
     let _ = app.emit("whisper-cancelled", session_id);
-    let config = crate::config::Config::load(app).ok();
+    let config = state.session_config(session_id);
     app.state::<telemetry::Telemetry>()
         .record_cancelled_with_context(
             telemetry::Source::Microphone,
@@ -87,6 +94,7 @@ pub(crate) fn start_with_config(
     let session_id = state
         .try_begin_dictation()
         .ok_or_else(crate::engine_busy_message)?;
+    state.pin_session_config(session_id, &config);
     crate::clipboard::clear_target();
     crate::clipboard::capture_target();
     state.toggle_armed.store(
@@ -197,7 +205,9 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
             return;
         }
         Err(error) => {
-            let config = crate::config::Config::load(app).ok();
+            let config = state
+                .session_config(session_id)
+                .or_else(|| crate::config::Config::load(app).ok());
             app.state::<telemetry::Telemetry>()
                 .record_failed_with_context(
                     telemetry::Source::Microphone,
@@ -227,7 +237,7 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
     let prepare_started = Instant::now();
     crate::on_recording_stopped(app, session_id, Some(&audio));
     let (reply, _rx) = oneshot::channel();
-    let config = Config::load(app).ok();
+    let config = state.session_config(session_id);
     let command =
         crate::build_dictation_command(app, config.as_ref(), session_id, audio, flag, reply);
     log::info!(
@@ -242,6 +252,9 @@ fn stop_on_worker(app: &AppHandle, state: &AppState, session_id: u64, requested:
     let command = match command {
         Ok(Some(command)) => command,
         Ok(None) => {
+            // A revoked cloud route also cancels the recording. Mark it
+            // before finish() decides whether to keep the pending WAV.
+            state.request_cancel(session_id);
             cancelled(app, state, session_id);
             return;
         }

@@ -119,9 +119,8 @@ impl Dispatcher {
             DictationDelivery::Empty(reason) => {
                 log::info!("session {session_id} empty transcription");
                 let _ = self.app.emit("whisper-empty", session_id);
-                dictation::finish(&self.state, session_id);
                 crate::sounds::play(&self.app, crate::sounds::Cue::Error);
-                self.record_failed(telemetry::FailureStage::Stt, reason);
+                self.finish_failed(session_id, telemetry::FailureStage::Stt, reason);
             }
             DictationDelivery::Failed(message) => {
                 crate::sounds::play(&self.app, crate::sounds::Cue::Error);
@@ -131,8 +130,8 @@ impl Dispatcher {
                     "whisper-failed",
                     serde_json::json!({ "session_id": session_id, "message": message }),
                 );
-                dictation::finish(&self.state, session_id);
-                self.record_failed(
+                self.finish_failed(
+                    session_id,
                     telemetry::FailureStage::Stt,
                     telemetry::FailureReason::EngineError,
                 );
@@ -145,8 +144,7 @@ impl Dispatcher {
     /// tell the UI, release the session, then record it.
     fn report_cancelled(&self, session_id: u64) {
         let _ = self.app.emit("whisper-cancelled", session_id);
-        dictation::finish(&self.state, session_id);
-        let config = crate::config::Config::load(&self.app).ok();
+        let config = dictation::finish_with_config(&self.state, session_id);
         self.telemetry.record_cancelled_with_context(
             telemetry::Source::Microphone,
             &telemetry_pipeline_mode(config.as_ref()),
@@ -154,8 +152,13 @@ impl Dispatcher {
         );
     }
 
-    fn record_failed(&self, stage: telemetry::FailureStage, reason: telemetry::FailureReason) {
-        let config = crate::config::Config::load(&self.app).ok();
+    fn finish_failed(
+        &self,
+        session_id: u64,
+        stage: telemetry::FailureStage,
+        reason: telemetry::FailureReason,
+    ) {
+        let config = dictation::finish_with_config(&self.state, session_id);
         self.telemetry.record_failed_with_context(
             telemetry::Source::Microphone,
             &telemetry_pipeline_mode(config.as_ref()),
@@ -178,10 +181,11 @@ impl Dispatcher {
         // Local formatting + optional LLM cleanup: the final text to paste and
         // the raw/formatted stages + AI status the history diff needs. In
         // hybrid mode the paste is intentionally delayed by the LLM round-trip.
+        let session_config = self.state.session_config(session_id);
         let processed = tokio::select! {
             biased;
             _ = self.state.wait_cancelled(session_id) => None,
-            result = post_process_transcription(&self.app, &inference, false) => Some(result),
+            result = post_process_transcription(&self.app, session_config.as_ref(), &inference, false) => Some(result),
         };
         if self.state.is_cancelled(session_id) {
             self.report_cancelled(session_id);
@@ -200,9 +204,9 @@ impl Dispatcher {
         if !is_deliverable(&processed.final_text) {
             log::info!("session {session_id} produced only hallucinations, skipping paste");
             let _ = self.app.emit("whisper-empty", session_id);
-            dictation::finish(&self.state, session_id);
             crate::sounds::play(&self.app, crate::sounds::Cue::Error);
-            self.record_failed(
+            self.finish_failed(
+                session_id,
                 telemetry::FailureStage::PostProcess,
                 telemetry::FailureReason::EmptyAfterProcessing,
             );
@@ -216,12 +220,11 @@ impl Dispatcher {
         if !self.state.begin_commit(session_id) {
             if self.state.is_cancelled(session_id) {
                 let _ = self.app.emit("whisper-cancelled", session_id);
-                let config = crate::config::Config::load(&self.app).ok();
                 self.telemetry.record_cancelled_with_context(
                     telemetry::Source::Microphone,
-                    &telemetry_pipeline_mode(config.as_ref()),
+                    &telemetry_pipeline_mode(session_config.as_ref()),
                     telemetry_post_engine_failure_context(
-                        config.as_ref(),
+                        session_config.as_ref(),
                         telemetry::Source::Microphone,
                     ),
                 );
@@ -250,8 +253,8 @@ impl Dispatcher {
                 })
             }),
             telemetry: DictationTelemetry::capture(
-                config.as_ref(),
-                &telemetry_pipeline_mode(config.as_ref()),
+                session_config.as_ref(),
+                &telemetry_pipeline_mode(session_config.as_ref()),
                 &inference,
                 processed.ai_status.clone(),
                 processed.format_counts,

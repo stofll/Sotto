@@ -505,6 +505,22 @@ def test_file_can_cancel_during_decode(app, page, cancel_before_event):
     expect(page.get_by_role("button", name="Выбрать файл")).to_be_enabled()
 
 
+def test_cloud_file_never_claims_local_recognition(app, page):
+    ui = app(config={"ai_processing": {"pipeline_mode": "cloud"}})
+    ui.nav("ai")
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"hold": True})
+    page.get_by_role("button", name="Выбрать файл").click()
+    page.wait_for_function(
+        "window.__sottoTest.calls.some(x=>x.command==='transcribe_audio_file')"
+    )
+    ui.emit("file-transcription-started", {"session_id": 41, "stage": "transcribing"})
+    expect(page.get_by_text("Распознаю аудио…", exact=True)).to_be_visible()
+    expect(page.get_by_text("Файл распознаётся локальной моделью")).to_have_count(0)
+    ui.settle("transcribe_audio_file", result=FILE_RESULT)
+    expect(page.get_by_text(FILE_RESULT["text"], exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize("early_event", [False, True])
 def test_leaving_ai_cancels_file_session(app, page, early_event):
     ui = app()
