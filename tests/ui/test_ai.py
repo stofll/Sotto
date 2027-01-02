@@ -614,3 +614,39 @@ def test_reasoning_and_answer_limit_are_saved_on_the_profile(app, page):
     page.wait_for_function(
         "window.__sottoTest.state.config.ai_processing.llm_output_limit === 8192"
     )
+
+
+def test_file_error_banner_dismisses_by_button_and_timeout(app, page):
+    page.clock.install()
+    ui = app()
+    ui.nav("ai")
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    banner = page.locator(".audio-drop__error")
+    expect(banner).to_contain_text("Synthetic route error")
+    box = banner.bounding_box()
+    close = banner.locator(".audio-drop__error-close")
+    close_box = close.bounding_box()
+    assert (
+        abs((close_box["y"] + close_box["height"] / 2) - (box["y"] + box["height"] / 2))
+        <= 1
+    )
+    close.click()
+    expect(banner).to_have_count(0)
+
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    expect(banner).to_be_visible()
+    page.clock.run_for(25_000)
+    expect(banner).to_be_visible()
+    # Repeating the exact same error restarts the 30s auto-dismiss timer.
+    ui.queue("pick_audio_file", {"result": "/synthetic/sample.wav"})
+    ui.queue("transcribe_audio_file", {"error": "Synthetic route error"})
+    page.get_by_role("button", name="Выбрать файл").click()
+    expect(banner).to_be_visible()
+    page.clock.run_for(25_000)
+    expect(banner).to_be_visible()
+    page.clock.run_for(6_000)
+    expect(banner).to_have_count(0)

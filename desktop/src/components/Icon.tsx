@@ -16,6 +16,7 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
     case "wand": return <svg {...props}><path d="M11 3l1 1M14 6l-1-1M9 5l1 1M3 13l8-8 1 1-8 8z"/><path d="M5 3v2M4 4h2M12 9v2M11 10h2"/></svg>;
     case "chart": return <svg {...props}><path d="M2 14h12"/><path d="M4 10v3M7 6v7M10 8v5M13 4v9"/></svg>;
     case "info": return <svg {...props}><circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 5v.01"/></svg>;
+    case "alert": return <svg {...props}><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.01"/></svg>;
     case "cpu": return <svg {...props}><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 6h4v4H6zM6 1.5v1.5M10 1.5v1.5M6 13v1.5M10 13v1.5M1.5 6h1.5M1.5 10h1.5M13 6h1.5M13 10h1.5"/></svg>;
     case "server": return <svg {...props}><rect x="2.5" y="2.5" width="11" height="4" rx="1"/><rect x="2.5" y="9.5" width="11" height="4" rx="1"/><path d="M5 4.5h.01M5 11.5h.01M8 6.5v3"/></svg>;
     case "gpu": return <svg {...props}><rect x="1.5" y="4" width="13" height="7" rx="1"/><circle cx="5" cy="7.5" r="1.5"/><circle cx="10" cy="7.5" r="1.5"/><path d="M3 11v2M12 11v2"/></svg>;

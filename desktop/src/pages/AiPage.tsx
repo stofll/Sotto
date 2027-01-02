@@ -790,7 +790,18 @@ export function AiPage({ config, apiKeys, onConfigChanged, onNavigate }: Props) 
             </div>
           </div>
           {fileError && (
-            <div style={{ marginTop: 10, font: "500 11px/1.45 var(--font-mono)", color: "var(--err)", whiteSpace: "pre-wrap" }}>{fileError}</div>
+            <div className="audio-drop__error">
+              <Icon name="alert" size={14} className="audio-drop__error-icon" aria-hidden="true"/>
+              <span className="audio-drop__error-copy" role="alert">{fileError}</span>
+              <button
+                className="btn btn--ghost btn--icon btn--sm audio-drop__error-close"
+                type="button"
+                aria-label={t("Закрыть уведомление")}
+                onClick={() => setFileError("")}
+              >
+                <Icon name="x" size={14}/>
+              </button>
+            </div>
           )}
           {fileResult && (
             <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
